@@ -1048,6 +1048,38 @@ def suggest_specialist_for_task(task_text: str, members) -> str | None:
     return best_agent if best_score > 0 else None
 
 
+# A specialist the guard already sent work to this many times in the current turn is
+# not redirected to again: it evidently cannot finish the task (e.g. docking x7 loops).
+MAX_SPECIALIST_REDIRECTS = 2
+
+
+def _agent_key(name: str) -> str:
+    """Normalise a graph node name ("protein_design") or display name ("ProteinDesign")."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def count_agent_visits(messages, agent: str) -> int:
+    """How many separate times ``agent`` was given the floor in ``messages``.
+
+    A visit is one contiguous block of that agent's AI replies (its own tool-call rounds
+    and ToolMessages included); any other speaker or human/supervisor message ends it.
+    Counting raw AIMessages instead would treat one visit with N tool rounds as N visits.
+    """
+    key = _agent_key(agent)
+    visits = 0
+    in_visit = False
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            continue
+        is_agent_reply = isinstance(msg, AIMessage) and (
+            _agent_key(str(getattr(msg, "name", "") or "")) == key
+        )
+        if is_agent_reply and not in_visit:
+            visits += 1
+        in_visit = is_agent_reply
+    return visits
+
+
 def check_coder_routing_guard(messages, members, task_text: str = "") -> tuple[str | None, str]:
     """Redirect a code-agent route when a specialist or existing results can serve.
 
@@ -1073,13 +1105,8 @@ def check_coder_routing_guard(messages, members, task_text: str = "") -> tuple[s
         # without completing the task (prevents repeated routing loops like docking x7).
         from bioagents.agents.supervisor_completion import current_turn_start
 
-        prior_specialist_turns = sum(
-            1
-            for msg in messages[current_turn_start(messages) :]
-            if isinstance(msg, AIMessage)
-            and str(getattr(msg, "name", "") or "").lower() == specialist.lower()
-        )
-        if prior_specialist_turns >= 2:
+        prior_visits = count_agent_visits(messages[current_turn_start(messages) :], specialist)
+        if prior_visits >= MAX_SPECIALIST_REDIRECTS:
             return None, ""
         return specialist, (
             f"Agent '{specialist}' already holds tools matching this task, so it runs "
