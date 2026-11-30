@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Any
@@ -73,23 +74,38 @@ _SINGLE_ATOM_SMILES_RE = re.compile(r"^\[?[A-Z][a-z]?(?:[+-]\d*|\d*[+-])?\]?$")
 _ENUM_MISMATCH_RE = re.compile(r"'([^']+)' is not one of \[([^\]]+)\]")
 
 
-def _is_degenerate_smiles(smiles: str) -> bool:
-    """Return True for empty strings, bare atoms/inorganic ions, or <2-heavy-atom fragments (#98)."""
+def _classify_smiles(smiles: str) -> str:
+    """Classify a generated SMILES as ``"ok"``, ``"degenerate"`` or ``"unparsable"`` (#98).
+
+    A bare atom or inorganic ion is degenerate output from the generator; a string RDKit
+    cannot parse is a different problem, and conflating the two hid how many molecules
+    were dropped and why.
+    """
     s = (smiles or "").strip()
-    if not s or _SINGLE_ATOM_SMILES_RE.fullmatch(s):
-        return True
+    if not s:
+        return "unparsable"
+    if _SINGLE_ATOM_SMILES_RE.fullmatch(s):
+        return "degenerate"
     try:
         from rdkit import Chem
-
-        mol = Chem.MolFromSmiles(s)
-        if mol is None or mol.GetNumHeavyAtoms() < 2:
-            return True
     except ImportError:
         # Lightweight fallback when RDKit is not installed in the host process.
-        letters = re.findall(r"[A-Za-z]", s)
-        if len(letters) < 2:
-            return True
-    return False
+        return "degenerate" if len(re.findall(r"[A-Za-z]", s)) < 2 else "ok"
+    from rdkit import RDLogger
+
+    RDLogger.DisableLog("rdApp.error")
+    try:
+        mol = Chem.MolFromSmiles(s)
+    finally:
+        RDLogger.EnableLog("rdApp.error")
+    if mol is None:
+        return "unparsable"
+    return "degenerate" if mol.GetNumHeavyAtoms() < 2 else "ok"
+
+
+def _is_degenerate_smiles(smiles: str) -> bool:
+    """Return True for empty strings, bare atoms/inorganic ions, or unusable fragments (#98)."""
+    return _classify_smiles(smiles) != "ok"
 
 
 def _extract_smiles_from_entry(entry: Any) -> str | None:
@@ -134,13 +150,18 @@ def _postprocess_genmol_result(result: Any) -> Any:
     degenerate_count = 0
     duplicate_count = 0
 
+    unparsable_count = 0
     for item in raw_items:
         smi = _extract_smiles_from_entry(item)
         if smi is None:
             valid_unique.append(item)
             continue
-        if _is_degenerate_smiles(smi):
+        verdict = _classify_smiles(smi)
+        if verdict == "degenerate":
             degenerate_count += 1
+            continue
+        if verdict == "unparsable":
+            unparsable_count += 1
             continue
         if smi in seen:
             duplicate_count += 1
@@ -154,6 +175,7 @@ def _postprocess_genmol_result(result: Any) -> Any:
         "total_returned": total_returned,
         "unique_valid_count": unique_valid_count,
         "degenerate_filtered_count": degenerate_count,
+        "unparsable_filtered_count": unparsable_count,
         "duplicate_count": duplicate_count,
     }
     if total_returned >= 20 and (
@@ -220,31 +242,66 @@ def _is_genmol_tool(tool_name: str) -> bool:
     return "genmol" in (tool_name or "").lower()
 
 
-_HF_INFERENCE_AUTH_FAILED = False
+# A 401/403 from HuggingFace Inference is remembered so a 19-mutation loop does not
+# repeat hundreds of doomed round-trips, but only for a while: a rotated token or a
+# transient permission blip must not disable the remote scorer for the whole process.
+_HF_AUTH_FAILURE_TTL_SEC = 900.0
+_HF_INFERENCE_AUTH_FAILED_AT: float | None = None
+
+# An auth failure must be stated as one; the mere mention of the provider is not enough.
+_HF_AUTH_STATUS_MARKERS = ("403", "401")
+_HF_AUTH_PHRASES = (
+    "forbidden",
+    "unauthorized",
+    "sufficient permissions",
+    "not authorized",
+    "invalid credentials",
+    "authentication",
+)
+
+
+def _hf_inference_auth_blocked() -> bool:
+    """True while a recent HuggingFace Inference auth failure is still remembered."""
+    if _HF_INFERENCE_AUTH_FAILED_AT is None:
+        return False
+    return (time.monotonic() - _HF_INFERENCE_AUTH_FAILED_AT) < _HF_AUTH_FAILURE_TTL_SEC
+
+
+def _remember_hf_inference_auth_failure() -> None:
+    global _HF_INFERENCE_AUTH_FAILED_AT
+    _HF_INFERENCE_AUTH_FAILED_AT = time.monotonic()
+
+
+def _reset_hf_inference_auth_failure() -> None:
+    """Forget the remembered auth failure (used by tests and after a successful call)."""
+    global _HF_INFERENCE_AUTH_FAILED_AT
+    _HF_INFERENCE_AUTH_FAILED_AT = None
 
 
 def _is_hf_inference_auth_error(result: Any) -> bool:
-    """Detect HuggingFace Inference Providers HTTP 401/403 permission failures (issue #96)."""
+    """Detect a HuggingFace Inference Providers HTTP 401/403 permission failure (issue #96).
+
+    Only failed results qualify. A successful response that happens to name the provider
+    ("scored via HuggingFace Inference Providers") must not latch the local fallback.
+    """
     if isinstance(result, dict):
-        err_text = str(result.get("error") or result.get("message") or "")
-        if not err_text and result.get("status") != "error":
+        status = str(result.get("status") or "").strip().lower()
+        err_text = str(result.get("error") or "")
+        if not err_text and status in ("error", "failed", "failure"):
+            err_text = str(result.get("message") or "")
+        if not err_text:
             return False
     elif isinstance(result, str):
         err_text = result
     else:
         return False
+
     lowered = err_text.lower()
-    return any(
-        needle in lowered
-        for needle in (
-            "http 403",
-            "http 401",
-            "403 forbidden",
-            "401 unauthorized",
-            "inference providers",
-            "sufficient permissions",
-        )
+    has_status = any(
+        re.search(rf"(?:^|[^0-9]){code}(?:[^0-9]|$)", lowered) for code in _HF_AUTH_STATUS_MARKERS
     )
+    has_phrase = any(phrase in lowered for phrase in _HF_AUTH_PHRASES)
+    return has_status and has_phrase
 
 
 def _esm2_score_missense_local_fallback(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -679,7 +736,6 @@ class ToolUniverseWrapper:
             )
         with selection_scope(selection):
             try:
-                global _HF_INFERENCE_AUTH_FAILED
                 from bioagents.tools.tool_catalog import describe_tool
 
                 schema: dict[str, Any] | None = None
@@ -688,7 +744,7 @@ class ToolUniverseWrapper:
                 except Exception:
                     schema = None
                 effective_args = _normalize_schema_enum_args(arguments, schema)
-                if backend == "ESM2_score_missense_variant" and _HF_INFERENCE_AUTH_FAILED:
+                if backend == "ESM2_score_missense_variant" and _hf_inference_auth_blocked():
                     result = _esm2_score_missense_local_fallback(effective_args)
                     return self._format_response({"tool": public, "result": result})
                 client = self._ensure_client()
@@ -711,7 +767,7 @@ class ToolUniverseWrapper:
                             _tool_time_budget(backend),
                         )
                 if backend == "ESM2_score_missense_variant" and _is_hf_inference_auth_error(result):
-                    _HF_INFERENCE_AUTH_FAILED = True
+                    _remember_hf_inference_auth_failure()
                     logger.warning(
                         "ESM2_score_missense_variant hit HuggingFace Inference auth error; "
                         "falling back to local ESM scorer."
@@ -1191,9 +1247,21 @@ class ToolUniverseWrapper:
             return self._format_response({"tool": tool_name, "result": result})
 
         try:
-            global _HF_INFERENCE_AUTH_FAILED
-            effective_args = parsed_args
-            if tool_name == "ESM2_score_missense_variant" and _HF_INFERENCE_AUTH_FAILED:
+            # Align 'qed' with the schema's 'QED' before the call, like the other dispatch
+            # path, so a case slip does not cost a round-trip (#100). This path runs the SDK
+            # tool directly, so its schema comes straight from the SDK entry.
+            schema: dict[str, Any] | None = None
+            try:
+                from bioagents.tools.tool_catalog import sdk_entries
+
+                entry = sdk_entries().get(tool_name)
+                if isinstance(entry, dict):
+                    candidate = entry.get("parameter")
+                    schema = candidate if isinstance(candidate, dict) else None
+            except Exception:
+                logger.debug("No SDK schema for '%s'; skipping enum normalisation.", tool_name)
+            effective_args = _normalize_schema_enum_args(parsed_args, schema)
+            if tool_name == "ESM2_score_missense_variant" and _hf_inference_auth_blocked():
                 result = _esm2_score_missense_local_fallback(effective_args)
                 return self._format_response({"tool": tool_name, "result": result})
             client = self._ensure_client()
@@ -1217,7 +1285,7 @@ class ToolUniverseWrapper:
                         _tool_time_budget(tool_name),
                     )
             if tool_name == "ESM2_score_missense_variant" and _is_hf_inference_auth_error(result):
-                _HF_INFERENCE_AUTH_FAILED = True
+                _remember_hf_inference_auth_failure()
                 logger.warning(
                     "ESM2_score_missense_variant hit HuggingFace Inference auth error; "
                     "falling back to local ESM scorer."
