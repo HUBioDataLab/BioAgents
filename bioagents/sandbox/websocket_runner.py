@@ -99,6 +99,11 @@ def execution_timeout_seconds() -> float:
 #: Grace period to wait for a missing ``execute_reply`` after a matching ``busy`` -> ``idle``
 #: transition on IOPub before returning captured outputs instead of hanging until cell timeout.
 _IDLE_GRACE_SEC = 5.0
+_UNCONFIRMED_COMPLETION_NOTE = (
+    "\n[SANDBOX NOTE: the kernel went idle but its execution reply was not received; "
+    "completion of this cell is unconfirmed. Verify expected files/variables before "
+    "relying on its results.]"
+)
 #: Minimum cell timeout budget required to enable the idle-grace fallback (keeps fast tests strict).
 _IDLE_GRACE_MIN_BUDGET_SEC = 10.0
 
@@ -180,6 +185,7 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
         saw_reply = False
         saw_busy = False
         idle_since: float | None = None
+        reply_missing = False
         while not saw_reply:
             now = time.monotonic()
             remaining = deadline - now
@@ -191,11 +197,7 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
             if budget >= _IDLE_GRACE_MIN_BUDGET_SEC and saw_busy and idle_since is not None:
                 grace_remaining = _IDLE_GRACE_SEC - (now - idle_since)
                 if grace_remaining <= 0:
-                    logger.log(
-                        f"Jupyter kernel transitioned busy->idle for request {msg_id[:8]} "
-                        f"but no execute_reply arrived within {_IDLE_GRACE_SEC:g}s; "
-                        "completing with captured outputs."
-                    )
+                    reply_missing = True
                     break
                 wait_timeout = min(remaining, grace_remaining)
             try:
@@ -203,11 +205,7 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
             except Empty as exc:
                 if budget >= _IDLE_GRACE_MIN_BUDGET_SEC and saw_busy and idle_since is not None:
                     if (time.monotonic() - idle_since) >= (_IDLE_GRACE_SEC - 1e-3):
-                        logger.log(
-                            f"Jupyter kernel transitioned busy->idle for request {msg_id[:8]} "
-                            f"but no execute_reply arrived within {_IDLE_GRACE_SEC:g}s; "
-                            "completing with captured outputs."
-                        )
+                        reply_missing = True
                         break
                     continue
                 raise TimeoutError(
@@ -279,12 +277,24 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
                         )
                 elif kind == "execute_reply" and status != "ok":
                     raise RemoteExecutionError(f"Unexpected execute_reply status: {status!r}")
-        return CodeOutput(output=result, logs="".join(outputs), is_final_answer=is_final_answer)
+        logs = "".join(outputs)
+        if reply_missing:
+            # The kernel went idle but the shell reply (and with it the final status) was
+            # lost. Errors normally arrive on IOPub first, but an aborted request or a
+            # shell-only failure would not, so say plainly that success is unconfirmed.
+            logger.log_error(
+                f"Jupyter kernel went idle for request {msg_id[:8]} but no execute_reply "
+                f"arrived within {_IDLE_GRACE_SEC:g}s; returning captured outputs as "
+                "unconfirmed."
+            )
+            logs += _UNCONFIRMED_COMPLETION_NOTE
+        return CodeOutput(output=result, logs=logs, is_final_answer=is_final_answer)
     except Exception as exc:
         # AgentError already logs itself in its constructor; avoid duplicate error echoes (issue #94).
         if not isinstance(exc, AgentError):
             logger.log_error(f"Code execution failed: {exc}")
-        if outputs and not isinstance(exc, AgentError):
+        if outputs:
+            # stdout printed before the failure is not part of the error text, so keep it.
             logger.log_error("Captured execution output:\n" + "".join(outputs)[-4000:])
         raise
     finally:

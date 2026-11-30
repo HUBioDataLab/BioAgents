@@ -161,6 +161,14 @@ class ResilientKernelMixin:
         with contextlib.suppress(requests.RequestException):
             requests.post(f"{self.base_url}/api/kernels/{self.kernel_id}/interrupt", timeout=5)
 
+    def _shutdown_kernel(self, kernel_id: str | None) -> None:
+        if not kernel_id:
+            return
+        try:
+            requests.delete(f"{self.base_url}/api/kernels/{kernel_id}", timeout=10)
+        except requests.RequestException as exc:
+            logger.warning("Could not shut down unresponsive kernel %s: %s", kernel_id, exc)
+
     def _restart_kernel(self) -> None:
         """Restart the same kernel and only clear failure after setup succeeds."""
         response = requests.post(
@@ -201,6 +209,9 @@ class ResilientKernelMixin:
                 if not self._kernel_alive():
                     self._recover_kernel()
                     return
+                # The probe usually queues behind an earlier cell that already timed out
+                # and whose result was abandoned; interrupt it so the probe can run.
+                self._interrupt_kernel()
                 retry_timeout = max(CELL_SETUP_TIMEOUT_SEC * 2.0, 60.0)
                 logger.warning(
                     "Sandbox session probe timed out after %gs on a live kernel; retrying once (%gs).",
@@ -229,6 +240,9 @@ class ResilientKernelMixin:
             )
             return
         self._recoveries += 1
+        # A kernel that stopped answering may still be alive and holding GPU/CPU memory
+        # (e.g. a long Boltz cell): shut it down before starting its replacement.
+        self._shutdown_kernel(self.kernel_id)
         try:
             new_id = self._create_kernel()
         except Exception as exc:  # gateway gone too: nothing left to try

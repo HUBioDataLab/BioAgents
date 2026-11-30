@@ -461,6 +461,43 @@ def test_busy_then_idle_completes_after_grace_when_execute_reply_missing(monkeyp
             message("status", {"execution_state": "idle"}),
         ]
     )
-    out = runner.run_code_over_websocket("print('done')", socket, Mock(), timeout=1.0)
-    assert out.logs == "done\n"
+    logger = Mock()
+    out = runner.run_code_over_websocket("print('done')", socket, logger, timeout=1.0)
+    assert out.logs.startswith("done\n")
+    assert "completion of this cell is unconfirmed" in out.logs
+    logger.log_error.assert_called()
     assert socket.aborted.is_set()
+
+
+def test_probe_timeout_on_live_kernel_interrupts_then_retries(executor, monkeypatch):
+    executor._tools_code = "final_answer = restored_tool"
+    probe = Mock(side_effect=[TimeoutError("busy"), True])
+    monkeypatch.setattr(executor, "_final_answer_defined", probe)
+    monkeypatch.setattr(executor, "_kernel_alive", lambda: True)
+    interrupt = Mock()
+    recover = Mock()
+    monkeypatch.setattr(executor, "_interrupt_kernel", interrupt)
+    monkeypatch.setattr(executor, "_recover_kernel", recover)
+
+    executor._ensure_session()
+
+    interrupt.assert_called_once()
+    recover.assert_not_called()
+    assert probe.call_count == 2
+
+
+def test_recovery_shuts_down_the_unresponsive_kernel(executor, monkeypatch):
+    import requests
+
+    executor._tools_code = "final_answer = restored_tool"
+    monkeypatch.setattr(executor, "_create_kernel", lambda: "fresh")
+    monkeypatch.setattr(executor, "_apply_setup", lambda: None)
+    delete = Mock()
+    monkeypatch.setattr(requests, "delete", delete)
+
+    executor._recover_kernel()
+
+    delete.assert_called_once()
+    assert delete.call_args.args[0].endswith("/api/kernels/test")
+    assert executor.kernel_id == "fresh"
+    assert executor.ws_url.endswith("/api/kernels/fresh/channels")
