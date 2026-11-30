@@ -1,11 +1,12 @@
 """Generic benchmark runner for BioAgents workflow."""
 
 import logging
+import re
 import textwrap
 import time
 from typing import Any
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from bioagents.benchmarks.models import BenchmarkResult, STELLATask
 from bioagents.benchmarks.use_case_models import (
@@ -522,11 +523,15 @@ def _extract_message_text(msg: Any) -> str:
 
 
 def _select_raw_output(all_messages: list) -> str | None:
-    """Prefer the last substantive AIMessage over trailing ToolMessages or engagement markers."""
+    """Prefer the last substantive AIMessage over trailing tool/system messages or markers.
+
+    SystemMessages (e.g. the supervisor's ``[TIMEOUT]`` stamp) are status notes, not the
+    answer, so they are skipped here and judged by :func:`_outcome_signals_incomplete`.
+    """
     if not all_messages:
         return None
     for msg in reversed(all_messages):
-        if isinstance(msg, (HumanMessage, ToolMessage)):
+        if isinstance(msg, (HumanMessage, ToolMessage, SystemMessage)):
             continue
         text = _extract_message_text(msg).strip()
         if not text or text.startswith("[ENGAGEMENT_PENDING]"):
@@ -535,44 +540,65 @@ def _select_raw_output(all_messages: list) -> str | None:
     return _extract_message_text(all_messages[-1])
 
 
+# Honest non-completion statements in a final report. Anchored to the work itself so
+# ordinary scientific prose ("the trial did not complete enrollment") does not match.
+_INCOMPLETE_REPORT_PATTERNS = (
+    re.compile(r"final status:\s*(?:partial|incomplete|failed)", re.IGNORECASE),
+    re.compile(r"\bcapability_unavailable\b", re.IGNORECASE),
+    re.compile(r"\bzero of the required\b", re.IGNORECASE),
+    re.compile(r"\bnothing was (?:computed|executed|run)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:this|the|my|our) (?:task|analysis|workflow|pipeline|request|computation"
+        r"|calculation|code|script|run|job)s? (?:was|were|did|could) (?:not|never) "
+        r"(?:be )?(?:complete|completed|executed|run|performed|finished)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:was|were) never (?:actually )?executed\b", re.IGNORECASE),
+)
+
+
+def _trailing_status_messages(all_messages: list) -> list:
+    """Messages emitted after the last substantive AI answer (status stamps, FINISH notes)."""
+    trailing: list = []
+    for msg in reversed(all_messages):
+        if isinstance(msg, (HumanMessage, ToolMessage)):
+            continue
+        if isinstance(msg, SystemMessage):
+            trailing.append(msg)
+            continue
+        text = _extract_message_text(msg).strip()
+        if not text or text.startswith("[ENGAGEMENT_PENDING]"):
+            continue
+        break
+    return trailing
+
+
 def _outcome_signals_incomplete(
     all_messages: list,
     raw_output: str | None,
 ) -> str | None:
-    """Detect terminal failure/unavailability signals that contradict a clean FINISH (issue #87)."""
-    from bioagents.agents.supervisor_completion import has_completion_marker
+    """Detect terminal failure/unavailability signals that contradict a clean FINISH (issue #87).
+
+    Structured failure stamps (``[TIMEOUT]``, ``PARTIAL RESULT``, non-completed
+    ``[CODER_STATUS: ...]`` ...) on the final answer or on the status messages that follow
+    it always win, even when an earlier sub-step delivered a completion marker: one
+    finished sub-step must not mask a run that ended on a timeout or failure.
+    Free-text phrases are only consulted when no completion marker exists.
+    """
+    from bioagents.agents.supervisor_completion import has_completion_marker, is_failure_content
+
+    output = raw_output or ""
+    if is_failure_content(output):
+        return "Final answer carries a failure/timeout status marker."
+
+    for msg in _trailing_status_messages(all_messages):
+        if is_failure_content(_extract_message_text(msg)):
+            return "Run ended on a timeout/failure status after the last answer."
 
     if has_completion_marker(all_messages):
         return None
 
-    output_lower = (raw_output or "").lower()
-    if any(
-        marker in output_lower
-        for marker in (
-            "[coder_status: max_steps]",
-            "[coder_status: sandbox_unrecoverable]",
-            "[coder_status: parse_loop]",
-            "[coder_status: import_denied]",
-            "[coder_status: import_failed]",
-            "[coder_status: repeated_code]",
-        )
-    ):
-        return "Code agent terminated with a failure status marker."
-
-    if any(
-        phrase in output_lower
-        for phrase in (
-            "final status: partial",
-            "capability_unavailable",
-            "could not be executed",
-            "zero of the required",
-            "did not complete",
-            "was not completed",
-            "was never executed",
-            "were never executed",
-            "nothing was computed",
-        )
-    ):
+    if any(pattern.search(output) for pattern in _INCOMPLETE_REPORT_PATTERNS):
         return "Final report indicates missing capabilities or partial completion."
 
     return None
@@ -644,6 +670,7 @@ def run_use_case(
     timed_out = False
     interrupted = False
     invalid_update = False
+    signalled_incomplete = False
     error_message: str | None = None
     agent_flow: list[str] = []
     agent_steps: list[AgentStep] = []
@@ -776,6 +803,7 @@ def run_use_case(
             and not timed_out
             and not invalid_update
             and has_completion_marker(all_messages)
+            and _outcome_signals_incomplete(all_messages, raw_output) is None
         ):
             # Verified completed work already finished before a spurious post-completion interrupt (#87).
             workflow_completed = True
@@ -786,6 +814,7 @@ def run_use_case(
             if incomplete_reason:
                 workflow_completed = False
                 error_message = incomplete_reason
+                signalled_incomplete = True
             else:
                 workflow_completed = True
 
@@ -823,7 +852,7 @@ def run_use_case(
         total_steps,
         max_steps,
         timed_out,
-        interrupted or invalid_update,
+        interrupted or invalid_update or signalled_incomplete,
     )
 
     return RunResult(

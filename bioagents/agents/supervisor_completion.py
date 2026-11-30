@@ -44,6 +44,7 @@ _FAILURE_TAGS = (
     "[AGENT_ERROR]",
     "[NO_OUTPUT]",
     "PARTIAL RESULT",
+    "SUB-AGENT TIMEOUT",
 )
 
 _FAILURE_LANGUAGE = re.compile(
@@ -98,10 +99,14 @@ def current_turn_start(messages) -> int:
     return 0
 
 
-def _is_failure(content: str) -> bool:
+def is_failure_content(content: str) -> bool:
+    """True when ``content`` carries a forced-return / error stamp or a non-completed status."""
     if any(tag in content for tag in _FAILURE_TAGS):
         return True
     return "[CODER_STATUS:" in content and COMPLETION_MARKER not in content
+
+
+_is_failure = is_failure_content
 
 
 def _has_delivered_final_answer(msg) -> bool:
