@@ -191,3 +191,43 @@ def test_selection_denial_reports_wrong_agent_for_tool() -> None:
     tool_msg = denial["messages"][0]
     assert "wrong_agent_for_tool" in tool_msg.content
     assert "docking" in tool_msg.content
+
+
+def test_successful_retry_after_non_transient_failure_is_not_a_loop() -> None:
+    """#90: an identical retry that succeeds after a failed attempt is a retry, not a loop."""
+    args = {"query": "capivasertib AKT1"}
+    messages: list = [HumanMessage(content="Search PubMed")]
+    messages.append(_make_tool_call("search_pubmed", args, "c0"))
+    messages.append(
+        ToolMessage(
+            content='{"status": "error", "error": "NCBI returned an empty body"}',
+            tool_call_id="c0",
+            name="search_pubmed",
+        )
+    )
+    messages.append(_make_tool_call("search_pubmed", args, "c1"))
+    messages.append(
+        ToolMessage(content='{"pmids": ["1", "2"]}', tool_call_id="c1", name="search_pubmed")
+    )
+
+    is_loop, _ = _detect_consecutive_duplicate_calls(messages, "Genomics")
+    assert is_loop is False
+
+
+def test_identical_failing_call_hits_the_retry_ceiling() -> None:
+    args = {"sequence": "ACDEFGHIKL"}
+    messages: list = [HumanMessage(content="Run blast")]
+    for i in range(2 * MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS + 1):
+        messages.append(_make_tool_call("run_blast_search", args, f"c{i}"))
+        messages.append(
+            ToolMessage(
+                content="HTTP status 429: Too Many Requests",
+                tool_call_id=f"c{i}",
+                name="run_blast_search",
+                status="error",
+            )
+        )
+
+    is_loop, desc = _detect_consecutive_duplicate_calls(messages, "Genomics")
+    assert is_loop is True
+    assert "retry ceiling" in desc
