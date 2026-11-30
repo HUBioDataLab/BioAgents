@@ -446,3 +446,39 @@ def test_prepared_messages_forward_only_subagent_summary_kwargs():
     coder = next(m for m in prepared if isinstance(m, AIMessage))
 
     assert set(coder.additional_kwargs) == {"subagent_summary"}
+
+
+def test_snapshot_existing_outputs_keeps_prior_deliverable_versions(tmp_path):
+    import os
+
+    from bioagents.sandbox.coder_helpers import (
+        PREVIOUS_RUNS_DIR,
+        build_task_with_output_dir,
+        list_recent_artifacts,
+    )
+
+    out = tmp_path / "001_task"
+    out.mkdir()
+    metrics = out / "molecule_metrics.csv"
+    metrics.write_text("smiles\n" + "C\n" * 103)
+    os.utime(metrics, (1_000_000, 1_000_000))
+
+    task = build_task_with_output_dir("q", [], str(out))
+    backup = out / PREVIOUS_RUNS_DIR / "molecule_metrics.v1000000.csv"
+
+    assert backup.read_text().count("\n") == 104
+    assert PREVIOUS_RUNS_DIR in task
+    assert "molecule_metrics.csv" in task
+    assert (
+        ".previous_runs/molecule_metrics"
+        not in task.split("[EXISTING OUTPUT FILES]")[1].split("Copies")[0]
+    )
+
+    # A rerun overwrites the deliverable: the earlier version is still preserved.
+    metrics.write_text("smiles\n" + "X\n" * 140)
+    os.utime(metrics, (2_000_000, 2_000_000))
+    build_task_with_output_dir("q", [], str(out))
+
+    versions = sorted(p.name for p in (out / PREVIOUS_RUNS_DIR).iterdir())
+    assert versions == ["molecule_metrics.v1000000.csv", "molecule_metrics.v2000000.csv"]
+    assert all(PREVIOUS_RUNS_DIR not in p for p in list_recent_artifacts(str(out), since=0))

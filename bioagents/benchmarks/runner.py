@@ -640,6 +640,8 @@ def _find_missing_deliverables(
         found = False
         for root in search_roots:
             for candidate in root.rglob(name):
+                if any(part.startswith(".") for part in candidate.relative_to(root).parts):
+                    continue  # backups (.previous_runs) and handoff files are not deliverables
                 try:
                     fresh = candidate.is_file() and candidate.stat().st_mtime >= since
                 except OSError:

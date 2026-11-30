@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
@@ -269,6 +270,63 @@ def extract_available_data(messages: list) -> list[str]:
     return available_data
 
 
+PREVIOUS_RUNS_DIR = ".previous_runs"
+_SNAPSHOT_MAX_FILE_BYTES = 50_000_000
+_SNAPSHOT_MAX_FILES = 200
+_SNAPSHOT_KEEP_VERSIONS = 3
+
+
+def _is_hidden(path: Path, root: Path) -> bool:
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    return any(part.startswith(".") for part in parts)
+
+
+def _prune_versions(backup_dir: Path, stem: str, suffix: str) -> None:
+    versions = sorted(backup_dir.glob(f"{stem}.v*{suffix}"), key=lambda p: p.name, reverse=True)
+    for stale in versions[_SNAPSHOT_KEEP_VERSIONS:]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+
+
+def snapshot_existing_outputs(output_path: Path) -> int:
+    """Copy the current deliverables to ``.previous_runs/`` before a code agent runs (#102).
+
+    A rerun overwrote a better deliverable (103 filtered molecules replaced by a
+    junk-laden 140-row CSV) with no way back. Each distinct version of a file (by
+    mtime) is copied once, the last few versions are kept, and very large files are
+    skipped. Returns how many files are currently backed up in this call.
+    """
+    backup_root = output_path / PREVIOUS_RUNS_DIR
+    saved = 0
+    seen = 0
+    try:
+        candidates = output_path.rglob("*")
+        for src in candidates:
+            if seen >= _SNAPSHOT_MAX_FILES:
+                break
+            if _is_hidden(src, output_path) or not src.is_file():
+                continue
+            seen += 1
+            stat = src.stat()
+            if stat.st_size > _SNAPSHOT_MAX_FILE_BYTES:
+                continue
+            rel = src.relative_to(output_path)
+            backup_dir = backup_root / rel.parent
+            version = f"{rel.stem}.v{int(stat.st_mtime)}{rel.suffix}"
+            target = backup_dir / version
+            if not target.exists():
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+                _prune_versions(backup_dir, rel.stem, rel.suffix)
+            saved += 1
+    except OSError as exc:
+        logger.warning("Could not snapshot existing outputs in %s: %s", output_path, exc)
+    return saved
+
+
 def build_task_with_output_dir(
     original_query: str | None,
     available_data: list[str],
@@ -342,14 +400,16 @@ def build_task_with_output_dir(
 
         task += f"\n\nIMPORTANT: Save all output files (images, data files, CSV, JSON, etc.) to this directory: {output_path_str}"
 
+        preserved = snapshot_existing_outputs(output_path)
         existing_files: list[str] = []
         with contextlib.suppress(OSError):
             # Iterate lazily: output dirs can hold thousands of files (e.g. Boltz runs).
             for p in output_path.rglob("*"):
-                if p.is_file():
-                    with contextlib.suppress(OSError):
-                        rel = p.relative_to(output_path)
-                        existing_files.append(f"- {rel} ({p.stat().st_size:,} bytes)")
+                if _is_hidden(p, output_path) or not p.is_file():
+                    continue
+                with contextlib.suppress(OSError):
+                    rel = p.relative_to(output_path)
+                    existing_files.append(f"- {rel} ({p.stat().st_size:,} bytes)")
                 if len(existing_files) >= 20:
                     break
         existing_files.sort()
@@ -357,8 +417,15 @@ def build_task_with_output_dir(
             task += (
                 "\n\n[EXISTING OUTPUT FILES]\n"
                 "Inspect and reconcile these pre-existing files before overwriting deliverables "
-                "or writing new metrics files:\n" + "\n".join(existing_files)
+                "or writing new metrics files. Only replace a deliverable when your new "
+                "version is at least as good (compare row counts and quality filters), and "
+                "keep a single consistent set of metrics files:\n" + "\n".join(existing_files)
             )
+            if preserved:
+                task += (
+                    f"\nCopies of these files as they are now were saved under "
+                    f"{output_path_str}/{PREVIOUS_RUNS_DIR}/ (read-only backup)."
+                )
 
     with contextlib.suppress(Exception):
         from bioagents.sandbox.checkpoint import describe_checkpoints
@@ -602,6 +669,8 @@ def list_recent_artifacts(output_dir: str | None, since: float, limit: int = 40)
     recent: list[tuple[float, str]] = []
     try:
         for path in root.rglob("*"):
+            if _is_hidden(path, root):  # e.g. .previous_runs backups, .handoff
+                continue
             try:
                 if path.is_file() and path.stat().st_mtime >= since:
                     recent.append((path.stat().st_mtime, str(path)))
