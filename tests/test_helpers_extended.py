@@ -1,5 +1,6 @@
 """Tests for extended helper functions added in Phase 0."""
 
+from pathlib import Path
 from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -361,11 +362,16 @@ def test_persist_handoff_context_writes_under_sandbox_dir(tmp_path, monkeypatch)
     monkeypatch.setenv("BIOAGENTS_SANDBOX_DIR", str(tmp_path))
     rel_path = persist_handoff_context(msgs)
     assert rel_path is not None
-    saved = tmp_path / "_handoff_context.json"
+    saved = Path(rel_path) if Path(rel_path).is_absolute() else Path.cwd() / rel_path
     assert saved.is_file()
+    assert saved.parent == tmp_path / ".handoff"
     payload = json.loads(saved.read_text(encoding="utf-8"))
     assert payload["entry_count"] == 2
     assert payload["entries"][0]["name"] == "genmol"
+
+    # Concurrent runs share BIOAGENTS_SANDBOX_DIR: each call must get its own file.
+    other = persist_handoff_context(msgs)
+    assert other is not None and other != rel_path
 
 
 def test_esm_position_logprobs_caches_per_handle():

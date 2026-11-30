@@ -3,12 +3,16 @@
 import contextlib
 import importlib.util
 import json
+import logging
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CODER_IMPORTS = [
     "pandas",
@@ -126,25 +130,39 @@ _HANDOFF_ENTRY_MAX_CHARS = 50_000
 _HANDOFF_TOTAL_MAX_CHARS = 250_000
 
 
+_HANDOFF_DIR_NAME = ".handoff"
+_HANDOFF_KEEP_FILES = 50
+
+
 def _to_project_relative(path: Path) -> str:
     """Return a path relative to project cwd when inside it (works in Docker /app and host)."""
     try:
-        project_root = Path.cwd()
-        if path.is_absolute():
-            rel_path = os.path.relpath(str(path), project_root)
-            return str(path) if ".." in rel_path else rel_path
-    except Exception:
+        return str(path.resolve().relative_to(Path.cwd().resolve()))
+    except (ValueError, OSError):
         return str(path)
-    return str(path)
+
+
+def _prune_handoff_files(handoff_dir: Path) -> None:
+    """Keep only the most recent handoff files so the directory cannot grow without bound."""
+    try:
+        files = sorted(handoff_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for stale in files[_HANDOFF_KEEP_FILES:]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
 
 
 def persist_handoff_context(messages: list) -> str | None:
     """Persist prior agent tool outputs and reports for code agents outside output_dir.
 
-    Writes ``_handoff_context.json`` under ``BIOAGENTS_SANDBOX_DIR`` (per-run isolated,
-    mounted inside Docker, and strictly outside ``default/001_<task>/`` so it never
-    pollutes deliverable artifact counts). Returns a project-relative path, or ``None``
-    when ``BIOAGENTS_SANDBOX_DIR`` is unset or no prior outputs exist.
+    Writes a uniquely named JSON file under ``BIOAGENTS_SANDBOX_DIR/.handoff/`` (mounted
+    inside Docker, hidden from workspace artifact listings, and strictly outside
+    ``default/001_<task>/`` so it never pollutes deliverable artifact counts). Each call
+    gets its own file: the sandbox base directory is shared by concurrent runs, and a
+    fixed filename let one run's agent load another run's outputs. Returns a
+    project-relative path, or ``None`` when ``BIOAGENTS_SANDBOX_DIR`` is unset or no
+    prior outputs exist.
     """
     sandbox_dir_raw = os.getenv("BIOAGENTS_SANDBOX_DIR", "").strip()
     if not sandbox_dir_raw or not messages:
@@ -199,13 +217,17 @@ def persist_handoff_context(messages: list) -> str | None:
         return None
 
     try:
-        base = Path(sandbox_dir_raw)
-        base.mkdir(parents=True, exist_ok=True)
-        target = base / "_handoff_context.json"
+        handoff_dir = Path(sandbox_dir_raw) / _HANDOFF_DIR_NAME
+        handoff_dir.mkdir(parents=True, exist_ok=True)
+        target = handoff_dir / f"handoff_{uuid.uuid4().hex}.json"
         payload = {"entry_count": len(entries), "entries": entries}
-        target.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+        _prune_handoff_files(handoff_dir)
         return _to_project_relative(target)
-    except OSError:
+    except OSError as exc:
+        logger.warning("Could not persist code-agent handoff context: %s", exc)
         return None
 
 
