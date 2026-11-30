@@ -1,9 +1,11 @@
 """Generic benchmark runner for BioAgents workflow."""
 
 import logging
+import os
 import re
 import textwrap
 import time
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -604,6 +606,54 @@ def _outcome_signals_incomplete(
     return None
 
 
+def _deliverable_roots() -> list[Path]:
+    """Directories a run's deliverables can land in (sandbox workspace, artifact dir)."""
+    roots: list[Path] = []
+    try:
+        from bioagents.sandbox.sandbox_manager import get_sandbox
+
+        roots.append(Path(get_sandbox().workdir))
+    except Exception:
+        logger.debug("Sandbox workspace unavailable for deliverable check.", exc_info=True)
+    for env_name in ("BIOAGENTS_ARTIFACTS_DIR", "BIOAGENTS_OUTPUT_DIR"):
+        raw = os.getenv(env_name, "").strip()
+        if raw:
+            roots.append(Path(raw))
+    roots.append(Path("generated_artifacts"))
+    return [root for root in dict.fromkeys(r.resolve() for r in roots) if root.is_dir()]
+
+
+def _find_missing_deliverables(
+    patterns: list[str], since: float, roots: list[Path] | None = None
+) -> list[str]:
+    """Patterns from ``expected_output_files`` with no matching file written after ``since``.
+
+    Only files modified during the run count, so leftovers from an earlier run cannot
+    satisfy a deliverable this run never produced.
+    """
+    if not patterns:
+        return []
+    search_roots = _deliverable_roots() if roots is None else roots
+    missing: list[str] = []
+    for pattern in patterns:
+        name = Path(pattern).name or pattern
+        found = False
+        for root in search_roots:
+            for candidate in root.rglob(name):
+                try:
+                    fresh = candidate.is_file() and candidate.stat().st_mtime >= since
+                except OSError:
+                    continue
+                if fresh and (name == pattern or candidate.match(pattern)):
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            missing.append(pattern)
+    return missing
+
+
 def _derive_failure_mode(
     workflow_completed: bool,
     error_message: str | None,
@@ -844,6 +894,15 @@ def run_use_case(
     finally:
         set_workflow_deadline(None)
 
+    missing_deliverables = _find_missing_deliverables(
+        use_case.expected_output_files, since=start_time
+    )
+    if missing_deliverables and workflow_completed:
+        # FINISH without the mandated files is not success (issue #87).
+        workflow_completed = False
+        signalled_incomplete = True
+        error_message = "Missing required deliverables: " + ", ".join(missing_deliverables)
+
     tool_calls = _extract_tool_calls_from_messages(all_messages, agent_steps=agent_steps)
     token_usage = _extract_token_usage_from_messages(all_messages)
     failure_mode = _derive_failure_mode(
@@ -855,7 +914,7 @@ def run_use_case(
         interrupted or invalid_update or signalled_incomplete,
     )
 
-    return RunResult(
+    result = RunResult(
         use_case_id=use_case.id,
         use_case_name=use_case.name,
         prompt=use_case.prompt,
@@ -870,4 +929,17 @@ def run_use_case(
         error_message=error_message,
         failure_mode=failure_mode,
         token_usage=token_usage,
+        missing_deliverables=missing_deliverables,
     )
+    # Every run gets at least the deterministic heuristic score, so harnesses that call
+    # run_use_case directly never report judge_score=null; run_experiment may replace it
+    # with an LLM judge's score.
+    try:
+        from bioagents.benchmarks.judge import heuristic_score
+
+        result.judge_score, result.judge_reasoning, result.judge_breakdown = heuristic_score(
+            use_case, result
+        )
+    except Exception:
+        logger.warning("Heuristic scoring failed for '%s'.", use_case.name, exc_info=True)
+    return result

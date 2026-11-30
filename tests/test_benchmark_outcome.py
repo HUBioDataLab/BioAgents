@@ -85,3 +85,58 @@ def test_signalled_incomplete_maps_to_incomplete_not_exception():
     )
 
     assert mode == FailureMode.INCOMPLETE
+
+
+def test_missing_deliverables_only_counts_files_written_during_the_run(tmp_path):
+    import os
+    import time
+
+    from bioagents.benchmarks.runner import _find_missing_deliverables
+
+    stale = tmp_path / "old" / "task_result.json"
+    stale.parent.mkdir()
+    stale.write_text("{}")
+    past = time.time() - 3600
+    os.utime(stale, (past, past))
+    start = time.time() - 1
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "ranking.csv").write_text("a,b\n")
+
+    missing = _find_missing_deliverables(
+        ["task_result.json", "results/*.csv", "selected.csv"], since=start, roots=[tmp_path]
+    )
+
+    assert missing == ["task_result.json", "selected.csv"]
+
+
+def test_heuristic_score_penalises_missing_deliverables():
+    from bioagents.benchmarks.judge import heuristic_score
+    from bioagents.benchmarks.use_case_models import RunResult, UseCase
+
+    use_case = UseCase(
+        id="t",
+        name="t",
+        prompt="p",
+        expected_output_files=["a.csv", "b.json"],
+        expected_output_contains=["RMSD"],
+    )
+    base = {
+        "use_case_id": "t",
+        "use_case_name": "t",
+        "prompt": "p",
+        "execution_time": 1.0,
+        "total_steps": 3,
+        "workflow_completed": True,
+        "agent_flow": [],
+        "tool_calls": [],
+        "final_messages": [],
+        "raw_output": "RMSD 1.2 " * 100,
+    }
+
+    full, _, _ = heuristic_score(use_case, RunResult(**base))
+    half, reasoning, _ = heuristic_score(
+        use_case, RunResult(**base, missing_deliverables=["b.json"])
+    )
+
+    assert half == full / 2
+    assert "Missing: b.json" in reasoning
