@@ -58,6 +58,11 @@ from bioagents.sandbox.websocket_runner import RemoteExecutionError, run_code_ov
 
 logger = logging.getLogger(__name__)
 
+# Extra setup budget per MB of setup code (mostly base64-pickled variables).
+SETUP_SECONDS_PER_MB = 10.0
+# Setup code up to this size (tools + guard + small variables) uses the plain setup budget.
+SETUP_FREE_MB = 1.0
+
 #: Marker put at the start of the final answer when the sandbox is unrecoverable.
 SANDBOX_UNRECOVERABLE_MARKER = "[CODER_STATUS: sandbox_unrecoverable]"
 
@@ -134,9 +139,13 @@ class ResilientKernelMixin:
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
             if key != "session_id"
         ]
-        query.append(("session_id", uuid.uuid4().hex))
+        session_id = uuid.uuid4().hex
+        query.append(("session_id", session_id))
         target = urlunsplit(parts._replace(query=urlencode(query)))
-        return create_connection(target, timeout=30)
+        ws = create_connection(target, timeout=30)
+        with contextlib.suppress(Exception):
+            ws._bioagents_session_id = session_id
+        return ws
 
     def _create_kernel(self) -> str:
         return str(_create_kernel_http(f"{self.base_url}/api/kernels", self.logger))
@@ -157,6 +166,14 @@ class ResilientKernelMixin:
         with contextlib.suppress(requests.RequestException):
             requests.post(f"{self.base_url}/api/kernels/{self.kernel_id}/interrupt", timeout=5)
 
+    def _shutdown_kernel(self, kernel_id: str | None) -> None:
+        if not kernel_id:
+            return
+        try:
+            requests.delete(f"{self.base_url}/api/kernels/{kernel_id}", timeout=10)
+        except requests.RequestException as exc:
+            logger.warning("Could not shut down unresponsive kernel %s: %s", kernel_id, exc)
+
     def _restart_kernel(self) -> None:
         """Restart the same kernel and only clear failure after setup succeeds."""
         response = requests.post(
@@ -174,15 +191,24 @@ class ResilientKernelMixin:
             part for part in (kernel_guard_code(), self._tools_code, self._variables_code) if part
         )
 
+    def _setup_timeout(self, code: str) -> float:
+        """Setup budget that grows with the payload (pickled variables can be large).
+
+        A fixed 30 s budget timed out on large variable payloads, and every recovery then
+        replayed the same payload under the same budget until the sandbox went fatal.
+        """
+        extra_mb = max(0.0, len(code) / 1_000_000 - SETUP_FREE_MB)
+        return CELL_SETUP_TIMEOUT_SEC + extra_mb * SETUP_SECONDS_PER_MB
+
     def _apply_setup(self) -> None:
         # A short user-cell budget must not prevent a cold kernel from restoring
         # tools after restart. Setup has its own bounded recovery budget.
-        self._raw_execute(self.setup_code(), timeout=CELL_SETUP_TIMEOUT_SEC)
+        code = self.setup_code()
+        self._raw_execute(code, timeout=self._setup_timeout(code))
 
-    def _final_answer_defined(self) -> bool:
-        probe = self._raw_execute(
-            "print('final_answer' in globals())", timeout=CELL_SETUP_TIMEOUT_SEC
-        )
+    def _final_answer_defined(self, timeout: float | None = None) -> bool:
+        probe_timeout = CELL_SETUP_TIMEOUT_SEC if timeout is None else timeout
+        probe = self._raw_execute("print('final_answer' in globals())", timeout=probe_timeout)
         return "True" in (probe.logs or "")
 
     def _ensure_session(self) -> None:
@@ -190,7 +216,29 @@ class ResilientKernelMixin:
         if not self._tools_code:
             return  # send_tools not called yet: nothing to restore
         try:
-            if self._final_answer_defined():
+            try:
+                defined = self._final_answer_defined()
+            except TimeoutError:
+                # A transient 30s probe timeout under heavy CPU/GPU load must not
+                # wipe a healthy kernel and blame the user's cell (issue #92).
+                if not self._kernel_alive():
+                    self._recover_kernel()
+                    return
+                # The probe usually queues behind an earlier cell that already timed out
+                # and whose result was abandoned; interrupt it so the probe can run.
+                self._interrupt_kernel()
+                retry_timeout = max(CELL_SETUP_TIMEOUT_SEC * 2.0, 60.0)
+                logger.warning(
+                    "Sandbox session probe timed out after %gs on a live kernel; retrying once (%gs).",
+                    CELL_SETUP_TIMEOUT_SEC,
+                    retry_timeout,
+                )
+                try:
+                    defined = self._final_answer_defined(timeout=retry_timeout)
+                except TimeoutError:
+                    self._recover_kernel()
+                    return
+            if defined:
                 return
             self.kernel_restarts += 1
             self.logger.log("final_answer missing from kernel namespace; restoring agent setup")
@@ -207,6 +255,9 @@ class ResilientKernelMixin:
             )
             return
         self._recoveries += 1
+        # A kernel that stopped answering may still be alive and holding GPU/CPU memory
+        # (e.g. a long Boltz cell): shut it down before starting its replacement.
+        self._shutdown_kernel(self.kernel_id)
         try:
             new_id = self._create_kernel()
         except Exception as exc:  # gateway gone too: nothing left to try
@@ -285,7 +336,18 @@ class ResilientKernelMixin:
                     raise AgentError(
                         f"Kernel recovery failed; retry on the next step: {exc}", self.logger
                     ) from exc
-            self._ensure_session()
+            try:
+                self._ensure_session()
+            except TimeoutError as exc:
+                # Restoring the session timed out before the agent's code ran: say so,
+                # instead of reporting a 30 s setup budget as the cell's own timeout (#92).
+                # Kernel state is kept; the next step re-probes the session.
+                raise AgentError(
+                    "Sandbox session setup timed out before your code ran; your code was "
+                    "NOT executed and did not cause this. Re-run the same code on the next "
+                    f"step. ({exc})",
+                    self.logger,
+                ) from exc
             if self.fatal_error:
                 return self._fatal_output()
             output = self._raw_execute(code)
@@ -396,8 +458,10 @@ class ResilientDockerExecutor(ResilientKernelMixin, DockerExecutor):
             "locals().update(vars_dict)\n"
         )
         try:
-            self._raw_execute(self._variables_code, timeout=CELL_SETUP_TIMEOUT_SEC)
-        except (KernelGoneError, GatewayUnreachableError, KernelRestartedError):
+            self._raw_execute(
+                self._variables_code, timeout=self._setup_timeout(self._variables_code)
+            )
+        except (KernelGoneError, GatewayUnreachableError, KernelRestartedError, TimeoutError):
             self._recover_kernel()  # setup_code() replays the variables on the new kernel
 
     def run_code_raise_errors(self, code: str) -> CodeOutput:

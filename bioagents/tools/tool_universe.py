@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Any
@@ -56,6 +57,7 @@ _TOOL_BUDGETS_SEC: tuple[tuple[str, float], ...] = (
     ("vina", 1800.0),
     ("dock", 1800.0),
     ("chembl", 300.0),
+    ("genmol", 60.0),
 )
 
 _LONG_RUNNING_TOOL_MARKERS = ("blast",)
@@ -66,6 +68,306 @@ _OVERRIDDEN_TOOLS: dict[str, tuple[str, str]] = {
     "BLAST_protein_search": ("bioagents.tools.genomics_tools", "blast_protein_search_compat"),
     "BLAST_nucleotide_search": ("bioagents.tools.genomics_tools", "blast_protein_search_compat"),
 }
+
+
+_SINGLE_ATOM_SMILES_RE = re.compile(r"^\[?[A-Z][a-z]?(?:[+-]\d*|\d*[+-])?\]?$")
+_ENUM_MISMATCH_RE = re.compile(r"'([^']+)' is not one of \[([^\]]+)\]")
+
+
+def _classify_smiles(smiles: str) -> str:
+    """Classify a generated SMILES as ``"ok"``, ``"degenerate"`` or ``"unparsable"`` (#98).
+
+    A bare atom or inorganic ion is degenerate output from the generator; a string RDKit
+    cannot parse is a different problem, and conflating the two hid how many molecules
+    were dropped and why.
+    """
+    s = (smiles or "").strip()
+    if not s:
+        return "unparsable"
+    if _SINGLE_ATOM_SMILES_RE.fullmatch(s):
+        return "degenerate"
+    try:
+        from rdkit import Chem
+    except ImportError:
+        # Lightweight fallback when RDKit is not installed in the host process.
+        return "degenerate" if len(re.findall(r"[A-Za-z]", s)) < 2 else "ok"
+    from rdkit import RDLogger
+
+    RDLogger.DisableLog("rdApp.error")
+    try:
+        mol = Chem.MolFromSmiles(s)
+    finally:
+        RDLogger.EnableLog("rdApp.error")
+    if mol is None:
+        return "unparsable"
+    return "degenerate" if mol.GetNumHeavyAtoms() < 2 else "ok"
+
+
+def _is_degenerate_smiles(smiles: str) -> bool:
+    """Return True for empty strings, bare atoms/inorganic ions, or unusable fragments (#98)."""
+    return _classify_smiles(smiles) != "ok"
+
+
+def _extract_smiles_from_entry(entry: Any) -> str | None:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        for key in ("smiles", "SMILES", "molecule", "canonical_smiles"):
+            val = entry.get(key)
+            if isinstance(val, str):
+                return val
+    return None
+
+
+def _postprocess_genmol_result(result: Any) -> Any:
+    """Filter degenerate atoms/ions, dedupe SMILES, and flag mode collapse for genmol (#98)."""
+    if not isinstance(result, dict):
+        return result
+
+    target_container = result
+    list_key: str | None = None
+    for candidate_container in (
+        result,
+        result.get("data") if isinstance(result.get("data"), dict) else None,
+    ):
+        if not isinstance(candidate_container, dict):
+            continue
+        for key in ("molecules", "smiles", "generated_molecules"):
+            if isinstance(candidate_container.get(key), list):
+                target_container = candidate_container
+                list_key = key
+                break
+        if list_key is not None:
+            break
+
+    if list_key is None:
+        return result
+
+    raw_items: list[Any] = target_container[list_key]
+    total_returned = len(raw_items)
+    seen: set[str] = set()
+    valid_unique: list[Any] = []
+    degenerate_count = 0
+    duplicate_count = 0
+
+    unparsable_count = 0
+    for item in raw_items:
+        smi = _extract_smiles_from_entry(item)
+        if smi is None:
+            valid_unique.append(item)
+            continue
+        verdict = _classify_smiles(smi)
+        if verdict == "degenerate":
+            degenerate_count += 1
+            continue
+        if verdict == "unparsable":
+            unparsable_count += 1
+            continue
+        if smi in seen:
+            duplicate_count += 1
+            continue
+        seen.add(smi)
+        valid_unique.append(item)
+
+    target_container[list_key] = valid_unique
+    unique_valid_count = len(valid_unique)
+    summary: dict[str, Any] = {
+        "total_returned": total_returned,
+        "unique_valid_count": unique_valid_count,
+        "degenerate_filtered_count": degenerate_count,
+        "unparsable_filtered_count": unparsable_count,
+        "duplicate_count": duplicate_count,
+    }
+    if total_returned >= 20 and (
+        unique_valid_count < 5 or (unique_valid_count / total_returned) <= 0.10
+    ):
+        summary["mode_collapse_warning"] = (
+            f"Severe mode collapse detected ({unique_valid_count} unique valid molecules out of "
+            f"{total_returned} returned; {degenerate_count} degenerate single-atom/ion fragments "
+            "filtered). Broaden the mask/temperature or switch generation strategy rather than "
+            "repeating the same call in a loop."
+        )
+    result["genmol_quality_summary"] = summary
+    return result
+
+
+def _normalize_schema_enum_args(
+    arguments: dict[str, Any], schema: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Case-insensitively align string arguments with JSON-schema enum values (#100)."""
+    if not isinstance(arguments, dict) or not isinstance(schema, dict):
+        return arguments
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return arguments
+    updated = dict(arguments)
+    for key, val in arguments.items():
+        if not isinstance(val, str):
+            continue
+        prop = props.get(key)
+        if not isinstance(prop, dict):
+            continue
+        enum_vals = prop.get("enum")
+        if not isinstance(enum_vals, list) or val in enum_vals:
+            continue
+        val_lower = val.lower()
+        for allowed in enum_vals:
+            if isinstance(allowed, str) and allowed.lower() == val_lower:
+                updated[key] = allowed
+                break
+    return updated
+
+
+def _fix_enum_arg_from_error(arguments: dict[str, Any], error_text: str) -> dict[str, Any] | None:
+    """If an error reports `'val' is not one of [...]`, return case-corrected arguments (#100)."""
+    match = _ENUM_MISMATCH_RE.search(error_text or "")
+    if not match:
+        return None
+    bad_val = match.group(1)
+    allowed_raw = match.group(2)
+    allowed = [tok.strip().strip("'\"") for tok in allowed_raw.split(",") if tok.strip()]
+    replacement = next((a for a in allowed if a.lower() == bad_val.lower()), None)
+    if replacement is None or replacement == bad_val:
+        return None
+    updated = dict(arguments)
+    changed = False
+    for key, val in arguments.items():
+        if isinstance(val, str) and val == bad_val:
+            updated[key] = replacement
+            changed = True
+    return updated if changed else None
+
+
+def _is_genmol_tool(tool_name: str) -> bool:
+    return "genmol" in (tool_name or "").lower()
+
+
+# A 401/403 from HuggingFace Inference is remembered so a 19-mutation loop does not
+# repeat hundreds of doomed round-trips, but only for a while: a rotated token or a
+# transient permission blip must not disable the remote scorer for the whole process.
+_HF_AUTH_FAILURE_TTL_SEC = 900.0
+_HF_INFERENCE_AUTH_FAILED_AT: float | None = None
+
+# An auth failure must be stated as one; the mere mention of the provider is not enough.
+_HF_AUTH_STATUS_MARKERS = ("403", "401")
+_HF_AUTH_PHRASES = (
+    "forbidden",
+    "unauthorized",
+    "sufficient permissions",
+    "not authorized",
+    "invalid credentials",
+    "authentication",
+)
+
+
+def _hf_inference_auth_blocked() -> bool:
+    """True while a recent HuggingFace Inference auth failure is still remembered."""
+    if _HF_INFERENCE_AUTH_FAILED_AT is None:
+        return False
+    return (time.monotonic() - _HF_INFERENCE_AUTH_FAILED_AT) < _HF_AUTH_FAILURE_TTL_SEC
+
+
+def _remember_hf_inference_auth_failure() -> None:
+    global _HF_INFERENCE_AUTH_FAILED_AT
+    _HF_INFERENCE_AUTH_FAILED_AT = time.monotonic()
+
+
+def _reset_hf_inference_auth_failure() -> None:
+    """Forget the remembered auth failure (used by tests and after a successful call)."""
+    global _HF_INFERENCE_AUTH_FAILED_AT
+    _HF_INFERENCE_AUTH_FAILED_AT = None
+
+
+def _is_hf_inference_auth_error(result: Any) -> bool:
+    """Detect a HuggingFace Inference Providers HTTP 401/403 permission failure (issue #96).
+
+    Only failed results qualify. A successful response that happens to name the provider
+    ("scored via HuggingFace Inference Providers") must not latch the local fallback.
+    """
+    if isinstance(result, dict):
+        status = str(result.get("status") or "").strip().lower()
+        err_text = str(result.get("error") or "")
+        if not err_text and status in ("error", "failed", "failure"):
+            err_text = str(result.get("message") or "")
+        if not err_text:
+            return False
+    elif isinstance(result, str):
+        err_text = result
+    else:
+        return False
+
+    lowered = err_text.lower()
+    has_status = any(
+        re.search(rf"(?:^|[^0-9]){code}(?:[^0-9]|$)", lowered) for code in _HF_AUTH_STATUS_MARKERS
+    )
+    has_phrase = any(phrase in lowered for phrase in _HF_AUTH_PHRASES)
+    return has_status and has_phrase
+
+
+def _esm2_score_missense_local_fallback(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Score a missense variant locally via bioagents.tools.esm_tools when HF Inference 403s."""
+    import math
+
+    from bioagents.tools.esm_tools import score_mutations_esm
+
+    raw_seq = str(arguments.get("sequence") or "")
+    seq = "".join(
+        line.strip() for line in raw_seq.splitlines() if line.strip() and not line.startswith(">")
+    ).upper()
+    raw_pos = arguments.get("position")
+    mutant = str(arguments.get("mutant") or "").strip().upper()
+    wild_type = arguments.get("wild_type")
+    model_id = str(arguments.get("model_id") or "").strip() or "esm1b"
+
+    try:
+        position = int(raw_pos)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return {"status": "error", "error": f"Invalid position: {raw_pos!r}"}
+    if not seq or position < 1 or position > len(seq):
+        return {
+            "status": "error",
+            "error": f"Position {position} is out of range for sequence of length {len(seq)}.",
+        }
+    wt = seq[position - 1]
+    if wild_type is not None and str(wild_type).strip():
+        expected_wt = str(wild_type).strip().upper()
+        if expected_wt != wt:
+            return {
+                "status": "error",
+                "error": f"Wild-type mismatch at position {position}: sequence has '{wt}', got '{expected_wt}'.",
+            }
+    if not mutant or len(mutant) != 1:
+        return {"status": "error", "error": f"Invalid mutant residue: {mutant!r}"}
+
+    raw_out = score_mutations_esm.invoke(
+        {"sequence": seq, "mutations": f"{wt}{position}{mutant}", "model": model_id}
+    )
+    parsed = json.loads(raw_out) if isinstance(raw_out, str) else raw_out
+    if not isinstance(parsed, dict) or parsed.get("status") != "success":
+        return {
+            "status": "error",
+            "error": (parsed.get("error") if isinstance(parsed, dict) else str(parsed))
+            or "Local ESM mutation scoring failed.",
+        }
+    mutations = parsed.get("mutations") or []
+    if not mutations:
+        return {"status": "error", "error": "Local ESM scorer returned no scored mutations."}
+    entry = mutations[0]
+    llr = float(entry["score"])
+    return {
+        "status": "success",
+        "variant": entry["mutation"],
+        "wild_type": entry["wild_type"],
+        "mutant": entry["mutant"],
+        "p_wild_type": round(math.exp(float(entry["wt_logprob"])), 6),
+        "p_mutant": round(math.exp(float(entry["mt_logprob"])), 6),
+        "log_likelihood_ratio": llr,
+        "direction": "disfavored" if llr < 0 else "favored",
+        "model": parsed.get("model"),
+        "backend": parsed.get("backend"),
+        "device": parsed.get("device"),
+        "fallback_from": "hf_inference_auth_error",
+    }
 
 
 def _timeout_report(tool_name: str, seconds: float, arguments: dict[str, Any]) -> str:
@@ -434,13 +736,60 @@ class ToolUniverseWrapper:
             )
         with selection_scope(selection):
             try:
+                from bioagents.tools.tool_catalog import describe_tool
+
+                schema: dict[str, Any] | None = None
+                try:
+                    schema = describe_tool(public, selection).get("schema")
+                except Exception:
+                    schema = None
+                effective_args = _normalize_schema_enum_args(arguments, schema)
+                if backend == "ESM2_score_missense_variant" and _hf_inference_auth_blocked():
+                    result = _esm2_score_missense_local_fallback(effective_args)
+                    return self._format_response({"tool": public, "result": result})
                 client = self._ensure_client()
                 result = self._resolve_result(
-                    client.run({"name": backend, "arguments": arguments}),
+                    client.run({"name": backend, "arguments": effective_args}),
                     _tool_time_budget(backend),
                 )
+                if isinstance(result, (dict, str)):
+                    err_probe = (
+                        str(result.get("error") or result.get("message") or "")
+                        if isinstance(result, dict)
+                        else result
+                    )
+                    fixed_args = _fix_enum_arg_from_error(effective_args, err_probe)
+                    if fixed_args is not None:
+                        logger.info("Retrying '%s' after case-normalizing enum arguments.", public)
+                        effective_args = fixed_args
+                        result = self._resolve_result(
+                            client.run({"name": backend, "arguments": effective_args}),
+                            _tool_time_budget(backend),
+                        )
+                if backend == "ESM2_score_missense_variant" and _is_hf_inference_auth_error(result):
+                    _remember_hf_inference_auth_failure()
+                    logger.warning(
+                        "ESM2_score_missense_variant hit HuggingFace Inference auth error; "
+                        "falling back to local ESM scorer."
+                    )
+                    result = _esm2_score_missense_local_fallback(effective_args)
+                if _is_genmol_tool(backend) or _is_genmol_tool(public):
+                    result = _postprocess_genmol_result(result)
                 return self._format_response({"tool": public, "result": result})
             except Exception as exc:
+                fixed_args = _fix_enum_arg_from_error(arguments, str(exc))
+                if fixed_args is not None:
+                    try:
+                        client = self._ensure_client()
+                        retry_result = self._resolve_result(
+                            client.run({"name": backend, "arguments": fixed_args}),
+                            _tool_time_budget(backend),
+                        )
+                        if _is_genmol_tool(backend) or _is_genmol_tool(public):
+                            retry_result = _postprocess_genmol_result(retry_result)
+                        return self._format_response({"tool": public, "result": retry_result})
+                    except Exception as retry_exc:
+                        exc = retry_exc
                 return self._format_response({"tool": public, "status": "error", "error": str(exc)})
 
     @staticmethod
@@ -898,13 +1247,66 @@ class ToolUniverseWrapper:
             return self._format_response({"tool": tool_name, "result": result})
 
         try:
+            # Align 'qed' with the schema's 'QED' before the call, like the other dispatch
+            # path, so a case slip does not cost a round-trip (#100). This path runs the SDK
+            # tool directly, so its schema comes straight from the SDK entry.
+            schema: dict[str, Any] | None = None
+            try:
+                from bioagents.tools.tool_catalog import sdk_entries
+
+                entry = sdk_entries().get(tool_name)
+                if isinstance(entry, dict):
+                    candidate = entry.get("parameter")
+                    schema = candidate if isinstance(candidate, dict) else None
+            except Exception:
+                logger.debug("No SDK schema for '%s'; skipping enum normalisation.", tool_name)
+            effective_args = _normalize_schema_enum_args(parsed_args, schema)
+            if tool_name == "ESM2_score_missense_variant" and _hf_inference_auth_blocked():
+                result = _esm2_score_missense_local_fallback(effective_args)
+                return self._format_response({"tool": tool_name, "result": result})
             client = self._ensure_client()
             payload = {
                 "name": tool_name,
-                "arguments": parsed_args,
+                "arguments": effective_args,
             }
             result = self._resolve_result(client.run(payload), _tool_time_budget(tool_name))
+            if isinstance(result, (dict, str)):
+                err_probe = (
+                    str(result.get("error") or result.get("message") or "")
+                    if isinstance(result, dict)
+                    else result
+                )
+                fixed_args = _fix_enum_arg_from_error(effective_args, err_probe)
+                if fixed_args is not None:
+                    logger.info("Retrying '%s' after case-normalizing enum arguments.", tool_name)
+                    effective_args = fixed_args
+                    result = self._resolve_result(
+                        client.run({"name": tool_name, "arguments": effective_args}),
+                        _tool_time_budget(tool_name),
+                    )
+            if tool_name == "ESM2_score_missense_variant" and _is_hf_inference_auth_error(result):
+                _remember_hf_inference_auth_failure()
+                logger.warning(
+                    "ESM2_score_missense_variant hit HuggingFace Inference auth error; "
+                    "falling back to local ESM scorer."
+                )
+                result = _esm2_score_missense_local_fallback(effective_args)
+            if _is_genmol_tool(tool_name):
+                result = _postprocess_genmol_result(result)
         except Exception as exc:
+            fixed_args = _fix_enum_arg_from_error(parsed_args, str(exc))
+            if fixed_args is not None:
+                try:
+                    client = self._ensure_client()
+                    retry_result = self._resolve_result(
+                        client.run({"name": tool_name, "arguments": fixed_args}),
+                        _tool_time_budget(tool_name),
+                    )
+                    if _is_genmol_tool(tool_name):
+                        retry_result = _postprocess_genmol_result(retry_result)
+                    return self._format_response({"tool": tool_name, "result": retry_result})
+                except Exception as retry_exc:
+                    exc = retry_exc
             logger.warning("ToolUniverse SDK execution failed for '%s': %s", tool_name, exc)
             return self._format_response(
                 {

@@ -449,3 +449,82 @@ def test_setup_has_its_own_budget_when_user_cells_have_short_timeout(executor, m
     monkeypatch.setattr(executor, "_raw_execute", execute)
     executor._apply_setup()
     assert execute.call_args.kwargs["timeout"] == 30
+
+
+def test_busy_then_idle_completes_after_grace_when_execute_reply_missing(monkeypatch):
+    monkeypatch.setattr(runner, "_IDLE_GRACE_SEC", 0.05)
+    monkeypatch.setattr(runner, "_IDLE_GRACE_MIN_BUDGET_SEC", 0.1)
+    socket = FakeSocket(
+        [
+            message("status", {"execution_state": "busy"}),
+            message("stream", {"text": "done\n"}),
+            message("status", {"execution_state": "idle"}),
+        ]
+    )
+    logger = Mock()
+    out = runner.run_code_over_websocket("print('done')", socket, logger, timeout=1.0)
+    assert out.logs.startswith("done\n")
+    assert "completion of this cell is unconfirmed" in out.logs
+    logger.log_error.assert_called()
+    assert socket.aborted.is_set()
+
+
+def test_probe_timeout_on_live_kernel_interrupts_then_retries(executor, monkeypatch):
+    executor._tools_code = "final_answer = restored_tool"
+    probe = Mock(side_effect=[TimeoutError("busy"), True])
+    monkeypatch.setattr(executor, "_final_answer_defined", probe)
+    monkeypatch.setattr(executor, "_kernel_alive", lambda: True)
+    interrupt = Mock()
+    recover = Mock()
+    monkeypatch.setattr(executor, "_interrupt_kernel", interrupt)
+    monkeypatch.setattr(executor, "_recover_kernel", recover)
+
+    executor._ensure_session()
+
+    interrupt.assert_called_once()
+    recover.assert_not_called()
+    assert probe.call_count == 2
+
+
+def test_recovery_shuts_down_the_unresponsive_kernel(executor, monkeypatch):
+    import requests
+
+    executor._tools_code = "final_answer = restored_tool"
+    monkeypatch.setattr(executor, "_create_kernel", lambda: "fresh")
+    monkeypatch.setattr(executor, "_apply_setup", lambda: None)
+    delete = Mock()
+    monkeypatch.setattr(requests, "delete", delete)
+
+    executor._recover_kernel()
+
+    delete.assert_called_once()
+    assert delete.call_args.args[0].endswith("/api/kernels/test")
+    assert executor.kernel_id == "fresh"
+    assert executor.ws_url.endswith("/api/kernels/fresh/channels")
+
+
+def test_session_setup_timeout_is_not_blamed_on_the_cell(executor, monkeypatch):
+    executor._tools_code = "final_answer = restored_tool"
+
+    def slow_setup():
+        raise TimeoutError("Jupyter execution exceeded 30s")
+
+    monkeypatch.setattr(executor, "_ensure_session", slow_setup)
+    execute = Mock()
+    monkeypatch.setattr(executor, "_raw_execute", execute)
+
+    with pytest.raises(AgentError, match="NOT executed"):
+        executor.resilient_run("work()")
+
+    execute.assert_not_called()
+    assert executor._execution_failure is None
+
+
+def test_setup_timeout_grows_with_variable_payload(executor):
+    from bioagents.sandbox.resilient_executor import CELL_SETUP_TIMEOUT_SEC
+
+    small = executor._setup_timeout("x = 1")
+    large = executor._setup_timeout("x" * 5_000_000)
+
+    assert small == CELL_SETUP_TIMEOUT_SEC
+    assert large == pytest.approx(CELL_SETUP_TIMEOUT_SEC + 40.0, abs=0.01)

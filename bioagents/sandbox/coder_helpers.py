@@ -2,12 +2,18 @@
 
 import contextlib
 import importlib.util
+import json
+import logging
 import os
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CODER_IMPORTS = [
     "pandas",
@@ -121,6 +127,111 @@ def extract_current_instruction(messages: list) -> str | None:
     return None
 
 
+_HANDOFF_ENTRY_MAX_CHARS = 50_000
+_HANDOFF_TOTAL_MAX_CHARS = 250_000
+
+
+_HANDOFF_DIR_NAME = ".handoff"
+_HANDOFF_KEEP_FILES = 50
+
+
+def _to_project_relative(path: Path) -> str:
+    """Return a path relative to project cwd when inside it (works in Docker /app and host)."""
+    try:
+        return str(path.resolve().relative_to(Path.cwd().resolve()))
+    except (ValueError, OSError):
+        return str(path)
+
+
+def _prune_handoff_files(handoff_dir: Path) -> None:
+    """Keep only the most recent handoff files so the directory cannot grow without bound."""
+    try:
+        files = sorted(handoff_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for stale in files[_HANDOFF_KEEP_FILES:]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+
+
+def persist_handoff_context(messages: list) -> str | None:
+    """Persist prior agent tool outputs and reports for code agents outside output_dir.
+
+    Writes a uniquely named JSON file under ``BIOAGENTS_SANDBOX_DIR/.handoff/`` (mounted
+    inside Docker, hidden from workspace artifact listings, and strictly outside
+    ``default/001_<task>/`` so it never pollutes deliverable artifact counts). Each call
+    gets its own file: the sandbox base directory is shared by concurrent runs, and a
+    fixed filename let one run's agent load another run's outputs. Returns a
+    project-relative path, or ``None`` when ``BIOAGENTS_SANDBOX_DIR`` is unset or no
+    prior outputs exist.
+    """
+    sandbox_dir_raw = os.getenv("BIOAGENTS_SANDBOX_DIR", "").strip()
+    if not sandbox_dir_raw or not messages:
+        return None
+
+    from bioagents.agents.supervisor_completion import current_turn_start
+
+    start_idx = current_turn_start(messages)
+    entries: list[dict[str, Any]] = []
+    total_chars = 0
+
+    for msg in messages[start_idx:]:
+        if total_chars >= _HANDOFF_TOTAL_MAX_CHARS:
+            break
+        if isinstance(msg, ToolMessage):
+            raw = str(msg.content or "").strip()
+            if not raw:
+                continue
+            budget = min(_HANDOFF_ENTRY_MAX_CHARS, _HANDOFF_TOTAL_MAX_CHARS - total_chars)
+            snippet = raw[:budget]
+            entries.append(
+                {
+                    "kind": "tool_result",
+                    "name": str(getattr(msg, "name", "") or "tool"),
+                    "truncated": len(raw) > len(snippet),
+                    "total_chars": len(raw),
+                    "content": snippet,
+                }
+            )
+            total_chars += len(snippet)
+        elif isinstance(msg, AIMessage):
+            agent_name = str(getattr(msg, "name", "") or "")
+            if agent_name.lower() == "supervisor":
+                continue
+            raw = str(msg.content or "").strip()
+            if len(raw) < 40:
+                continue
+            budget = min(_HANDOFF_ENTRY_MAX_CHARS, _HANDOFF_TOTAL_MAX_CHARS - total_chars)
+            snippet = raw[:budget]
+            entries.append(
+                {
+                    "kind": "agent_message",
+                    "name": agent_name or "agent",
+                    "truncated": len(raw) > len(snippet),
+                    "total_chars": len(raw),
+                    "content": snippet,
+                }
+            )
+            total_chars += len(snippet)
+
+    if not entries:
+        return None
+
+    try:
+        handoff_dir = Path(sandbox_dir_raw) / _HANDOFF_DIR_NAME
+        handoff_dir.mkdir(parents=True, exist_ok=True)
+        target = handoff_dir / f"handoff_{uuid.uuid4().hex}.json"
+        payload = {"entry_count": len(entries), "entries": entries}
+        tmp = target.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+        _prune_handoff_files(handoff_dir)
+        return _to_project_relative(target)
+    except OSError as exc:
+        logger.warning("Could not persist code-agent handoff context: %s", exc)
+        return None
+
+
 def extract_available_data(messages: list) -> list[str]:
     """
     Extract available data from recent messages.
@@ -133,21 +244,87 @@ def extract_available_data(messages: list) -> list[str]:
     """
     available_data = []
 
-    for msg in messages[-6:]:
+    for msg in messages[-8:]:
         if isinstance(msg, ToolMessage):
-            content = str(msg.content)
+            content = str(msg.content or "").strip()
+            if not content:
+                continue
             tool_name = getattr(msg, "name", "tool")
-            if len(content) < 1000:
+            if len(content) <= 2500:
                 available_data.append(f"Data from {tool_name}: {content}")
+            else:
+                available_data.append(
+                    f"Data from {tool_name} ({len(content):,} chars, preview): "
+                    f"{content[:1500]} ... [see _handoff_context.json for full payload]"
+                )
         elif isinstance(msg, AIMessage):
-            content = str(msg.content)
-            if len(content) < 500 and any(
+            content = str(msg.content or "").strip()
+            if not content:
+                continue
+            if len(content) <= 1200 and any(
                 keyword in content.lower()
-                for keyword in ["retrieved", "fetched", "sequence", "data", "found"]
+                for keyword in ["retrieved", "fetched", "sequence", "data", "found", "smiles"]
             ):
                 available_data.append(f"Context: {content}")
 
     return available_data
+
+
+PREVIOUS_RUNS_DIR = ".previous_runs"
+_SNAPSHOT_MAX_FILE_BYTES = 50_000_000
+_SNAPSHOT_MAX_FILES = 200
+_SNAPSHOT_KEEP_VERSIONS = 3
+
+
+def _is_hidden(path: Path, root: Path) -> bool:
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    return any(part.startswith(".") for part in parts)
+
+
+def _prune_versions(backup_dir: Path, stem: str, suffix: str) -> None:
+    versions = sorted(backup_dir.glob(f"{stem}.v*{suffix}"), key=lambda p: p.name, reverse=True)
+    for stale in versions[_SNAPSHOT_KEEP_VERSIONS:]:
+        with contextlib.suppress(OSError):
+            stale.unlink()
+
+
+def snapshot_existing_outputs(output_path: Path) -> int:
+    """Copy the current deliverables to ``.previous_runs/`` before a code agent runs (#102).
+
+    A rerun overwrote a better deliverable (103 filtered molecules replaced by a
+    junk-laden 140-row CSV) with no way back. Each distinct version of a file (by
+    mtime) is copied once, the last few versions are kept, and very large files are
+    skipped. Returns how many files are currently backed up in this call.
+    """
+    backup_root = output_path / PREVIOUS_RUNS_DIR
+    saved = 0
+    seen = 0
+    try:
+        candidates = output_path.rglob("*")
+        for src in candidates:
+            if seen >= _SNAPSHOT_MAX_FILES:
+                break
+            if _is_hidden(src, output_path) or not src.is_file():
+                continue
+            seen += 1
+            stat = src.stat()
+            if stat.st_size > _SNAPSHOT_MAX_FILE_BYTES:
+                continue
+            rel = src.relative_to(output_path)
+            backup_dir = backup_root / rel.parent
+            version = f"{rel.stem}.v{int(stat.st_mtime)}{rel.suffix}"
+            target = backup_dir / version
+            if not target.exists():
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+                _prune_versions(backup_dir, rel.stem, rel.suffix)
+            saved += 1
+    except OSError as exc:
+        logger.warning("Could not snapshot existing outputs in %s: %s", output_path, exc)
+    return saved
 
 
 def build_task_with_output_dir(
@@ -155,6 +332,7 @@ def build_task_with_output_dir(
     available_data: list[str],
     output_dir: str | None,
     current_instruction: str | None = None,
+    handoff_context_path: str | None = None,
 ) -> str:
     """
     Build the task string for the coder agent with output directory instructions.
@@ -179,6 +357,15 @@ def build_task_with_output_dir(
 
     if available_data:
         task_parts.append("\nAVAILABLE DATA/CONTEXT:\n" + "\n".join(available_data[-3:]))
+
+    if handoff_context_path:
+        task_parts.append(
+            "\n[PRIOR AGENT DATA FILE]\n"
+            f"Full tool outputs and reports from earlier agents in this run are saved at:\n"
+            f"{handoff_context_path}\n"
+            "Load this JSON file directly in Step 1 (e.g. `json.loads(Path(...).read_text())`) "
+            "instead of searching console logs or workspace directories."
+        )
 
     # System prompt is already passed to CodeAgent via instructions parameter,
     # so we don't need to include it in the task description to avoid cluttering logs
@@ -213,25 +400,94 @@ def build_task_with_output_dir(
 
         task += f"\n\nIMPORTANT: Save all output files (images, data files, CSV, JSON, etc.) to this directory: {output_path_str}"
 
+        preserved = snapshot_existing_outputs(output_path)
+        existing_files: list[str] = []
+        with contextlib.suppress(OSError):
+            # Iterate lazily: output dirs can hold thousands of files (e.g. Boltz runs).
+            for p in output_path.rglob("*"):
+                if _is_hidden(p, output_path) or not p.is_file():
+                    continue
+                with contextlib.suppress(OSError):
+                    rel = p.relative_to(output_path)
+                    existing_files.append(f"- {rel} ({p.stat().st_size:,} bytes)")
+                if len(existing_files) >= 20:
+                    break
+        existing_files.sort()
+        if existing_files:
+            task += (
+                "\n\n[EXISTING OUTPUT FILES]\n"
+                "Inspect and reconcile these pre-existing files before overwriting deliverables "
+                "or writing new metrics files. Only replace a deliverable when your new "
+                "version is at least as good (compare row counts and quality filters), and "
+                "keep a single consistent set of metrics files:\n" + "\n".join(existing_files)
+            )
+            if preserved:
+                task += (
+                    f"\nCopies of these files as they are now were saved under "
+                    f"{output_path_str}/{PREVIOUS_RUNS_DIR}/ (read-only backup)."
+                )
+
+    with contextlib.suppress(Exception):
+        from bioagents.sandbox.checkpoint import describe_checkpoints
+
+        checkpoints = describe_checkpoints()
+        if checkpoints:
+            task += (
+                "\n\n[EXISTING CHECKPOINTS]\n"
+                "Checkpoints live in a shared directory and may come from earlier tasks or "
+                "runs. Before reusing one with load_checkpoint(name), confirm it was produced "
+                "from the same inputs as this task (check its contents and age); recompute "
+                "if it does not match: " + ", ".join(checkpoints[:20])
+            )
+
     return task
 
 
-def format_coder_result(result: Any) -> str:
+_TRUNCATED_SMILES_RE = re.compile(r"[CNOSPFIBrcnosp=#@\(\)\[\]0-9/\\]{20,}(?:\.\.\.|…)")
+
+
+def _has_truncated_smiles(text: str) -> bool:
+    """Detect display-truncated SMILES strings (e.g. smiles[:75] + '...') in text (#102)."""
+    if not text or ("..." not in text and "…" not in text):
+        return False
+    lowered = text.lower()
+    if "smiles" not in lowered:
+        return False
+    return bool(_TRUNCATED_SMILES_RE.search(text))
+
+
+def format_coder_result(result: Any, *, delivered_final_answer: bool = True) -> str:
     """
     Format the result from the coder agent into a string for the message.
 
+    When ``delivered_final_answer`` is False (e.g., the agent hit ``max_steps`` without
+    executing ``final_answer()``), never wrap an unexecuted synthesis in
+    ``"Task completed successfully."`` — flag it as unverified so downstream agents rely
+    on executed observations and on-disk artifacts instead (issue #99).
+
     Args:
         result: The result returned by CodeAgent.run()
+        delivered_final_answer: Whether a step actually executed ``final_answer()``
 
     Returns:
         A string representation of the result
     """
     final_answer = getattr(result, "final_answer", None)
+    if not delivered_final_answer:
+        raw = final_answer or getattr(result, "output", None) or result
+        body = str(raw).strip() if raw is not None else ""
+        header = (
+            "[UNVERIFIED — CODE AGENT DID NOT CALL final_answer]\n"
+            "The code agent stopped without executing final_answer(). Do not treat any "
+            "unexecuted summary below as verified results; rely on executed cell observations "
+            "and on-disk artifacts instead."
+        )
+        return f"{header}\n\n{body}" if body else header
+
     if not final_answer:
         output = getattr(result, "output", None)
-        return str(output) if output else str(result)
-
-    if isinstance(final_answer, dict):
+        formatted = str(output) if output else str(result)
+    elif isinstance(final_answer, dict):
         lines = ["Task completed successfully.\n"]
         for key, value in final_answer.items():
             formatted_key = key.replace("_", " ").title()
@@ -241,9 +497,17 @@ def format_coder_result(result: Any) -> str:
                 lines.append(f"- **{formatted_key}**: `{value}`")
             else:
                 lines.append(f"- **{formatted_key}**:\n{value}")
-        return "\n".join(lines)
+        formatted = "\n".join(lines)
+    else:
+        formatted = f"Task completed successfully.\n\nFinal answer: {final_answer}"
 
-    return f"Task completed successfully.\n\nFinal answer: {final_answer}"
+    if _has_truncated_smiles(formatted):
+        formatted += (
+            "\n\n[WARNING: Display-truncated SMILES detected in the summary text above. "
+            "Use the complete, untruncated SMILES from the on-disk CSV/JSON artifact rather "
+            "than sliced preview strings.]"
+        )
+    return formatted
 
 
 def collect_code_agent_run_telemetry(agent: Any) -> dict[str, bool]:
@@ -405,6 +669,8 @@ def list_recent_artifacts(output_dir: str | None, since: float, limit: int = 40)
     recent: list[tuple[float, str]] = []
     try:
         for path in root.rglob("*"):
+            if _is_hidden(path, root):  # e.g. .previous_runs backups, .handoff
+                continue
             try:
                 if path.is_file() and path.stat().st_mtime >= since:
                     recent.append((path.stat().st_mtime, str(path)))
@@ -442,7 +708,14 @@ def build_partial_result(
         parts.append("Last successful execution output:\n" + _clip(combined, max_chars))
     artifacts = list_recent_artifacts(output_dir, since) if since is not None else []
     if artifacts:
-        parts.append("Files written during this run:\n" + "\n".join(f"- {a}" for a in artifacts))
+        artifact_lines: list[str] = []
+        for path_str in artifacts:
+            try:
+                size = Path(path_str).stat().st_size
+                artifact_lines.append(f"- {path_str} ({size:,} bytes)")
+            except OSError:
+                artifact_lines.append(f"- {path_str}")
+        parts.append("Files written during this run:\n" + "\n".join(artifact_lines))
     if len(parts) == 1:
         return ""
     parts.append(

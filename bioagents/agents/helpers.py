@@ -50,7 +50,10 @@ AGENT_CONDUCT_RULES = """[AGENT CONDUCT RULES — these override any conflicting
    appear to complete, and never substitute random values for a real computation.
 
 5. SPEAK ONLY FOR YOURSELF. Describe what YOU did. Do not state or imply that another
-   agent performed work; you cannot see their execution, only their messages.
+   agent performed work; you cannot see their execution, only their messages. Equally,
+   never assert that "no results exist" or "no files were produced" globally simply
+   because your own turn had no tool calls — check [VERIFIED SANDBOX EXECUTION] tags
+   and [WORKSPACE ARTIFACTS] first.
 
 6. REPEATED FAILURE. If the same approach fails twice, stop and report it. Do not keep
    retrying variations — hand back so the supervisor can re-route."""
@@ -198,7 +201,20 @@ def create_retry_response(
             attempt + 1,
             MAX_RETRIES + 1,
         )
-        response = llm_with_tools.invoke(messages_with_system)
+        try:
+            response = llm_with_tools.invoke(messages_with_system)
+        except TimeoutError as exc:
+            logger.warning("%s LLM invoke timed out: %s", agent_name, exc)
+            return {
+                "messages": [
+                    AIMessage(
+                        content=(
+                            f"[TIMEOUT] Agent '{agent_name}' could not complete: {exc}. "
+                            "Preserving prior results without issuing another blocking retry."
+                        )
+                    )
+                ]
+            }
 
         if not is_empty_response(response):
             return {"messages": [response]}
@@ -291,6 +307,64 @@ def _truncate_content(content, max_length: int) -> str:
     return text[:max_length] + "\n... [truncated]"
 
 
+def _sandbox_evidence_tag(msg: BaseMessage) -> str:
+    """Summarize sandbox execution metadata attached to a code-agent message (issue #89).
+
+    Only a run that delivered ``final_answer()`` without a failure status is labelled
+    VERIFIED; anything else is tagged NOT VERIFIED so downstream agents (Report) do not
+    repeat numbers from a run that stopped early or never executed its synthesis.
+    """
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if not isinstance(kwargs, dict):
+        return ""
+    summary = kwargs.get("subagent_summary")
+    if not isinstance(summary, dict) or "step_count" not in summary:
+        return ""
+    from bioagents.agents.supervisor_completion import is_failure_content
+
+    steps = summary.get("step_count", 0)
+    errors = summary.get("error_count", 0)
+    delivered = summary.get("delivered_final_answer") is True
+    details = f"steps={steps}, errors={errors}, delivered_final_answer={delivered}"
+    if delivered and not is_failure_content(get_message_content(msg)):
+        return f"[VERIFIED SANDBOX EXECUTION: {details}]"
+    return f"[SANDBOX EXECUTION — NOT VERIFIED: {details}]"
+
+
+# Only this metadata is needed downstream (completion detection, evidence tags);
+# step logs and provider signature blobs must not be re-sent to the next model call.
+_FORWARDED_KWARGS = ("subagent_summary",)
+
+
+def _forwarded_kwargs(msg: BaseMessage) -> dict:
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if not isinstance(kwargs, dict):
+        return {}
+    return {key: kwargs[key] for key in _FORWARDED_KWARGS if key in kwargs}
+
+
+def _workspace_artifacts_system_message() -> SystemMessage | None:
+    """Return a compact workspace artifact inventory so handoff agents see on-disk files (issue #89)."""
+    try:
+        from bioagents.agents.supervisor_helpers import describe_workspace_artifacts
+
+        # No file previews here: this listing reaches every agent as a SystemMessage, and
+        # previews of downloaded files would give untrusted content system authority.
+        artifacts = describe_workspace_artifacts(preview_max_bytes=0)
+        if artifacts:
+            return SystemMessage(
+                content=(
+                    "[WORKSPACE ARTIFACTS — VERIFIED ON DISK]\n"
+                    f"{artifacts}\n"
+                    "These files exist on disk in the shared workspace. Do not claim no files "
+                    "or results were produced when artifacts are listed above."
+                )
+            )
+    except Exception:  # pragma: no cover - never block agent invocation on workspace scan
+        logger.debug("Could not attach workspace artifacts to handoff context.")
+    return None
+
+
 def prepare_messages_for_agent(
     messages: list,
     agent_name: str = "agent",  # noqa: ARG001
@@ -324,6 +398,7 @@ def prepare_messages_for_agent(
         return messages
 
     conduct = SystemMessage(content=_conduct_message_content())
+    artifacts_msg = _workspace_artifacts_system_message()
 
     first_human = None
     supervisor_tasks = []
@@ -348,9 +423,19 @@ def prepare_messages_for_agent(
                     if not has_tool_calls and name not in ("Supervisor",):
                         cleaned_content = _strip_signature_blobs(content)
                         truncated = _truncate_content(cleaned_content, max_ai_content_len)
+                        evidence = _sandbox_evidence_tag(msg)
+                        if evidence and evidence not in truncated:
+                            truncated = f"{evidence}\n{truncated}"
                         if name and not truncated.startswith(f"[{name}"):
                             truncated = f"[{name} Agent]:\n{truncated}"
-                        kept.append(AIMessage(content=truncated, name=name))
+                        extra_kwargs = _forwarded_kwargs(msg)
+                        kept.append(
+                            AIMessage(
+                                content=truncated,
+                                name=name,
+                                additional_kwargs=extra_kwargs,
+                            )
+                        )
             elif isinstance(msg, SystemMessage):
                 content = get_message_content(msg)
                 if "[SYSTEM]" in content or "[EXECUTION_SUCCESS]" in content:
@@ -358,7 +443,10 @@ def prepare_messages_for_agent(
         for task_msg in supervisor_tasks:
             if task_msg not in kept:
                 kept.append(task_msg)
-        out = [conduct, *kept[-max_messages:]]
+        out: list[BaseMessage] = [conduct]
+        if artifacts_msg is not None:
+            out.append(artifacts_msg)
+        out.extend(kept[-max_messages:])
         if system_prompt is not None:
             out.insert(0, SystemMessage(content=system_prompt))
         return out
@@ -413,6 +501,10 @@ def prepare_messages_for_agent(
             else:
                 final_content = text
 
+            evidence = _sandbox_evidence_tag(msg)
+            if evidence and isinstance(final_content, str) and evidence not in final_content:
+                final_content = f"{evidence}\n{final_content}"
+
             if (
                 msg_name
                 and isinstance(final_content, str)
@@ -421,12 +513,20 @@ def prepare_messages_for_agent(
             ):
                 final_content = f"[{msg_name} Agent]:\n{final_content}"
 
-            new_msg = AIMessage(content=final_content, name=msg_name or "")
+            extra_kwargs = _forwarded_kwargs(msg)
+            new_msg = AIMessage(
+                content=final_content,
+                name=msg_name or "",
+                additional_kwargs=extra_kwargs,
+            )
             if has_tool_calls:
                 new_msg.tool_calls = msg.tool_calls
             result.append(new_msg)
         else:
             result.append(msg)
+
+    if artifacts_msg is not None:
+        result.append(artifacts_msg)
 
     # Conduct rules go last: the most recent instruction is the most reliably followed.
     result.append(conduct)
@@ -459,10 +559,14 @@ def invoke_with_retry(
     from bioagents.prompts.tool_context import selected_system_messages
 
     messages_with_system = selected_system_messages(messages_with_system, agent_name=agent_name)
-
-    messages_with_system = selected_system_messages(messages_with_system)
+    timed_out_err: TimeoutError | None = None
     for attempt in range(max_retries + 1):
-        response = llm.invoke(messages_with_system)
+        try:
+            response = llm.invoke(messages_with_system)
+        except TimeoutError as exc:
+            logger.warning("%s LLM invoke timed out: %s", agent_name, exc)
+            timed_out_err = exc
+            break
 
         if not is_empty_response(response):
             return {"messages": [response]}
@@ -484,10 +588,13 @@ def invoke_with_retry(
 
     best = extract_best_content(messages_with_system)
     if best:
+        reason_label = f"{agent_name} timeout" if timed_out_err else f"{agent_name} failure"
         fallback = (
-            f"[Auto-generated summary due to {agent_name} failure]\n\n"
+            f"[Auto-generated summary due to {reason_label}]\n\n"
             f"The following content was produced during this workflow:\n\n{best}"
         )
+    elif timed_out_err:
+        fallback = f"[TIMEOUT] Agent '{agent_name}' could not complete: {timed_out_err}."
     else:
         fallback = (
             f"I was unable to generate a response for this request. "

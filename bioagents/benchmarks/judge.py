@@ -211,6 +211,22 @@ def heuristic_score(use_case: UseCase, result: RunResult) -> tuple[float, str, J
             f"Tool coverage: {len(found_tools)}/{len(use_case.expected_tools)} expected tools used."
         )
 
+    if use_case.expected_output_contains:
+        haystack = (result.raw_output or "").lower()
+        hits = [t for t in use_case.expected_output_contains if t.lower() in haystack]
+        score += len(hits) / len(use_case.expected_output_contains)
+        notes.append(
+            f"Expected content: {len(hits)}/{len(use_case.expected_output_contains)} "
+            "required strings present."
+        )
+
+    if use_case.expected_output_files:
+        total = len(use_case.expected_output_files)
+        produced = total - len(result.missing_deliverables)
+        notes.append(f"Deliverables: {produced}/{total} required files written.")
+        if result.missing_deliverables:
+            notes.append("Missing: " + ", ".join(result.missing_deliverables) + ".")
+
     output_len = len(result.raw_output or "")
     if output_len > 500:
         score += 1.0
@@ -222,6 +238,10 @@ def heuristic_score(use_case: UseCase, result: RunResult) -> tuple[float, str, J
         notes.append("Output is very short or empty.")
 
     score = min(5.0, score)
+    if use_case.expected_output_files:
+        # Missing mandated files caps the score proportionally: prose cannot replace them.
+        total = len(use_case.expected_output_files)
+        score *= (total - len(result.missing_deliverables)) / total
 
     breakdown = JudgeBreakdown(
         dimensions={"method": "heuristic", "notes": "; ".join(notes)},
@@ -245,6 +265,10 @@ def _build_criteria_section(use_case: UseCase) -> str:
     if use_case.expected_output_contains:
         items = "\n".join(f"- {s}" for s in use_case.expected_output_contains)
         parts.append(f"Response must contain:\n{items}")
+
+    if use_case.expected_output_files:
+        files = "\n".join(f"- {f}" for f in use_case.expected_output_files)
+        parts.append(f"Required output files:\n{files}")
 
     return "\n\n".join(parts) if parts else ""
 

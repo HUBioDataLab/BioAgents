@@ -1,10 +1,14 @@
 """Literature search tools for PubMed, arXiv, and bioRxiv."""
 
+import contextlib
 import json
 import os
 import threading
 import time
 import xml.etree.ElementTree as ET  # nosec B405
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
 
 import requests
 from langchain_core.tools import tool
@@ -14,6 +18,36 @@ NCBI_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 _PUBMED_LOCK = threading.Lock()
 _LAST_PUBMED_REQUEST_TS = 0.0
+
+
+_MAX_RETRY_AFTER_SEC = 15.0
+
+
+def _retry_after_seconds(headers: Any) -> float | None:
+    """Seconds to wait from a ``Retry-After`` header, or ``None`` when it says nothing.
+
+    ``requests`` returns a ``CaseInsensitiveDict``, which is a Mapping but NOT a dict, so
+    this must not test ``isinstance(headers, dict)``. Both forms RFC 9110 allows are
+    accepted: delay-seconds and an HTTP-date.
+    """
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+    raw = getter("Retry-After")
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    with contextlib.suppress(TypeError, ValueError):
+        return max(0.0, float(raw))
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        when = parsedate_to_datetime(raw)
+        if when is not None:
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return None
 
 
 def _throttled_ncbi_get(url: str, params: dict, timeout: int = 15) -> requests.Response:
@@ -46,7 +80,14 @@ def _throttled_ncbi_get(url: str, params: dict, timeout: int = 15) -> requests.R
                 and status in (429, 500, 502, 503, 504)
                 and attempt < max_retries
             ):
-                time.sleep(backoff_delays[attempt])
+                delay = backoff_delays[attempt]
+                if status == 429:
+                    retry_after = _retry_after_seconds(getattr(response, "headers", None))
+                    if retry_after is not None:
+                        delay = max(delay, min(retry_after, _MAX_RETRY_AFTER_SEC))
+                with _PUBMED_LOCK:
+                    _LAST_PUBMED_REQUEST_TS = max(_LAST_PUBMED_REQUEST_TS, time.time() + delay)
+                time.sleep(delay)
                 continue
             return response
         except requests.exceptions.RequestException:

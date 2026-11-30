@@ -27,6 +27,7 @@ from bioagents.sandbox.coder_helpers import (
     extract_original_query,
     format_coder_result,
     infer_output_dir,
+    persist_handoff_context,
     serialize_code_agent_steps,
     summarize_code_agent_steps,
 )
@@ -183,6 +184,7 @@ def create_coder_node(agent: CodeAgent) -> Callable:
             available_data,
             output_dir,
             current_instruction=extract_current_instruction(messages),
+            handoff_context_path=persist_handoff_context(messages),
         )
         started_at = time.time()
 
@@ -200,13 +202,10 @@ def create_coder_node(agent: CodeAgent) -> Callable:
                     "agent again; report the partial results above or FINISH."
                 )
             else:
-                content = format_coder_result(result)
-                content = append_code_agent_status_footer(
-                    content, collect_code_agent_run_telemetry(agent)
-                )
-                if _delivered_final_answer(agent):
-                    content = append_completion_marker(content)
-                else:
+                delivered = _delivered_final_answer(agent)
+                telemetry = collect_code_agent_run_telemetry(agent)
+                content = format_coder_result(result, delivered_final_answer=delivered)
+                if not delivered:
                     partial = build_partial_result(
                         agent,
                         "the coding agent stopped without calling final_answer",
@@ -214,7 +213,10 @@ def create_coder_node(agent: CodeAgent) -> Callable:
                         started_at,
                     )
                     if partial:
-                        content = f"{content}\n\n{partial}"
+                        content = f"{partial}\n\n{content}"
+                content = append_code_agent_status_footer(content, telemetry)
+                if delivered and not telemetry.get("max_steps_reached"):
+                    content = append_completion_marker(content)
 
             # The adapter's empty-response fallback carries no [CODER_STATUS:] marker,
             # so without this the supervisor re-delegates the same task.

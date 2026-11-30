@@ -19,14 +19,18 @@ leaves a truncated checkpoint behind.
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 # Checkpoints are written and read back by the same sandbox agent only.
 import pickle  # nosec B403
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 CHECKPOINT_DIR_ENV = "BIOAGENTS_CHECKPOINT_DIR"
 DEFAULT_CHECKPOINT_DIR = "sandbox_workdir/checkpoints"
@@ -60,8 +64,45 @@ def _atomic_write(target: Path, data: bytes) -> None:
         raise
 
 
+def _preserve_richer_copy(base: Path, stem: str, new_size: int) -> None:
+    """Back up an existing checkpoint that is larger than the value about to replace it.
+
+    Covers both formats (a value that stops being JSON-serialisable would otherwise
+    delete the richer ``.json`` via the stale-file cleanup) and keeps the *largest*
+    copy seen, so two shrinking saves in a row cannot push the richest version out.
+    Size in bytes is the measure: cheap, and it needs no parsing of large files.
+    """
+    for existing in (base / f"{stem}.json", base / f"{stem}.pkl"):
+        try:
+            old_size = existing.stat().st_size
+        except OSError:
+            continue
+        if old_size <= new_size:
+            continue
+        backup = base / f"{stem}.prev{existing.suffix}.bak"
+        try:
+            if backup.is_file() and backup.stat().st_size >= old_size:
+                continue
+            _atomic_write(backup, existing.read_bytes())
+        except OSError as exc:
+            logger.warning("Could not back up checkpoint '%s' before overwrite: %s", stem, exc)
+            continue
+        logger.warning(
+            "Checkpoint '%s' shrank from %d to %d bytes; previous copy preserved at %s",
+            stem,
+            old_size,
+            new_size,
+            backup,
+        )
+
+
 def save_checkpoint(name: str, value: Any, directory: str | Path | None = None) -> str:
-    """Save ``value`` under ``name`` and return the written path."""
+    """Save ``value`` under ``name`` and return the written path.
+
+    When the new value is smaller than the checkpoint it replaces, the larger copy is
+    kept as ``<name>.prev.<ext>.bak`` (largest one wins) and a warning is logged, so a
+    degraded rerun cannot silently destroy a richer checkpoint (issue #102).
+    """
     base = checkpoint_dir(directory)
     stem = _validated(name)
     try:
@@ -70,6 +111,8 @@ def save_checkpoint(name: str, value: Any, directory: str | Path | None = None) 
     except (TypeError, ValueError):
         data = pickle.dumps(value)
         target, stale = base / f"{stem}.pkl", base / f"{stem}.json"
+
+    _preserve_richer_copy(base, stem, len(data))
     _atomic_write(target, data)
     stale.unlink(missing_ok=True)  # never leave an older value that load would prefer
     return str(target)
@@ -91,3 +134,34 @@ def list_checkpoints(directory: str | Path | None = None) -> list[str]:
     """Names of the saved checkpoints."""
     base = checkpoint_dir(directory)
     return sorted({p.stem for p in base.iterdir() if p.is_file() and p.suffix in (".json", ".pkl")})
+
+
+def describe_checkpoints(directory: str | Path | None = None) -> list[str]:
+    """Read-only summary of saved checkpoints with item counts and byte sizes (#102)."""
+    raw = directory or os.getenv(CHECKPOINT_DIR_ENV) or DEFAULT_CHECKPOINT_DIR
+    base = Path(raw)
+    if not base.is_dir():
+        return []
+    summaries: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(base.iterdir()):
+        if not path.is_file() or path.suffix not in (".json", ".pkl"):
+            continue
+        if path.stem in seen:
+            continue
+        seen.add(path.stem)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        detail = f"{size:,} bytes"
+        if path.suffix == ".json" and size <= 2_000_000:
+            try:
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(parsed, (list, dict)):
+                    detail = f"{len(parsed)} items, {size:,} bytes"
+            except Exception:
+                logger.debug("Could not parse JSON checkpoint %s for summary.", path)
+        age_hours = max(0.0, (time.time() - path.stat().st_mtime) / 3600)
+        summaries.append(f"{path.stem} ({detail}, saved {age_hours:.1f}h ago)")
+    return summaries

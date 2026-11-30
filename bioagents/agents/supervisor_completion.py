@@ -29,7 +29,11 @@ DUPLICATE_TASK_SIMILARITY = 0.85
 WRAP_UP_ROUTES = frozenset({"report", "FINISH"})
 
 # Human messages that continue the current turn rather than starting a new request.
-_IN_TURN_HUMAN_TAGS = (SUPERVISOR_TASK_TAG, "[SYSTEM RESPONSE]")
+_IN_TURN_HUMAN_TAGS = (
+    SUPERVISOR_TASK_TAG,
+    "[SYSTEM RESPONSE]",
+    "[AUTONOMOUS MODE DIRECTIVE]",
+)
 
 # Forced returns and error stamps: the subtask was cut off, not finished.
 _FAILURE_TAGS = (
@@ -40,6 +44,7 @@ _FAILURE_TAGS = (
     "[AGENT_ERROR]",
     "[NO_OUTPUT]",
     "PARTIAL RESULT",
+    "SUB-AGENT TIMEOUT",
 )
 
 _FAILURE_LANGUAGE = re.compile(
@@ -94,10 +99,23 @@ def current_turn_start(messages) -> int:
     return 0
 
 
-def _is_failure(content: str) -> bool:
+def is_failure_content(content: str) -> bool:
+    """True when ``content`` carries a forced-return / error stamp or a non-completed status."""
     if any(tag in content for tag in _FAILURE_TAGS):
         return True
     return "[CODER_STATUS:" in content and COMPLETION_MARKER not in content
+
+
+_is_failure = is_failure_content
+
+
+def _has_delivered_final_answer(msg) -> bool:
+    """True when a code sub-agent attached delivered_final_answer=True telemetry."""
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if not isinstance(kwargs, dict):
+        return False
+    summary = kwargs.get("subagent_summary")
+    return isinstance(summary, dict) and summary.get("delivered_final_answer") is True
 
 
 def _span_is_completed(span: list) -> tuple[str, bool] | None:
@@ -112,7 +130,7 @@ def _span_is_completed(span: list) -> tuple[str, bool] | None:
     if not content or _is_failure(content):
         return None
     agent = getattr(final, "name", "")
-    if COMPLETION_MARKER in content:
+    if COMPLETION_MARKER in content or _has_delivered_final_answer(final):
         return agent, True
     if _FAILURE_LANGUAGE.search(content):
         return None
@@ -149,7 +167,14 @@ def find_completed_subtasks(messages) -> list[CompletedSubtask]:
 def has_completion_marker(messages) -> bool:
     """True if an agent stamped an explicit completion marker in the current turn."""
     start = current_turn_start(messages)
-    return any(_is_ai(m) and COMPLETION_MARKER in get_message_content(m) for m in messages[start:])
+    return any(
+        _is_ai(m)
+        and (
+            COMPLETION_MARKER in get_message_content(m)
+            or (_has_delivered_final_answer(m) and not _is_failure(get_message_content(m)))
+        )
+        for m in messages[start:]
+    )
 
 
 def _normalise(text: str) -> str:

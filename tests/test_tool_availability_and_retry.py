@@ -11,6 +11,7 @@ from langchain_core.tools import tool
 
 from bioagents.agents.supervisor_helpers import (
     check_coder_routing_guard,
+    count_agent_visits,
     count_code_agent_routes,
     describe_workspace_artifacts,
     suggest_specialist_for_task,
@@ -416,3 +417,57 @@ def test_smol_tools_do_not_make_the_sandbox_pip_install_bioagents():
 
     for tool_obj in [ToolUniverseSearchTool(), ToolUniverseExecuteTool(), *get_esm_smol_tools()]:
         assert tool_obj.to_dict()["requirements"] == ["smolagents"]
+
+
+def test_count_agent_visits_groups_tool_rounds_and_matches_display_names():
+    messages = [
+        HumanMessage(content="[SUPERVISOR TASK] dock the ligand"),
+        AIMessage(
+            content="", name="ProteinDesign", tool_calls=[{"name": "t", "args": {}, "id": "1"}]
+        ),
+        ToolMessage(content="ok", tool_call_id="1"),
+        AIMessage(
+            content="", name="ProteinDesign", tool_calls=[{"name": "t", "args": {}, "id": "2"}]
+        ),
+        ToolMessage(content="ok", tool_call_id="2"),
+        AIMessage(content="done", name="ProteinDesign"),
+        HumanMessage(content="[SUPERVISOR TASK] again"),
+        AIMessage(content="still failing", name="ProteinDesign"),
+    ]
+
+    assert count_agent_visits(messages, "protein_design") == 2
+
+
+def test_routing_guard_stops_redirecting_to_a_specialist_after_two_visits():
+    task = "compute molecular descriptors for the 100 molecules"
+    first, _ = check_coder_routing_guard([], MEMBERS, task)
+    assert first is not None
+    display = {"analysis": "Analysis", "docking": "Docking"}[first]
+    messages = [
+        HumanMessage(content="compute descriptors"),
+        HumanMessage(content=f"[SUPERVISOR TASK] {task}"),
+        AIMessage(content="failed", name=display),
+        HumanMessage(content=f"[SUPERVISOR TASK] {task}"),
+        AIMessage(content="failed again", name=display),
+    ]
+
+    replacement, _ = check_coder_routing_guard(messages, MEMBERS, task)
+
+    assert replacement is None
+
+
+def test_routing_guard_one_visit_with_many_tool_rounds_still_redirects():
+    task = "compute molecular descriptors for the 100 molecules"
+    first, _ = check_coder_routing_guard([], MEMBERS, task)
+    display = {"analysis": "Analysis", "docking": "Docking"}[first]
+    messages = [
+        HumanMessage(content="compute descriptors"),
+        HumanMessage(content=f"[SUPERVISOR TASK] {task}"),
+        AIMessage(content="", name=display, tool_calls=[{"name": "t", "args": {}, "id": "1"}]),
+        ToolMessage(content="ok", tool_call_id="1"),
+        AIMessage(content="partial", name=display),
+    ]
+
+    replacement, _ = check_coder_routing_guard(messages, MEMBERS, task)
+
+    assert replacement == first

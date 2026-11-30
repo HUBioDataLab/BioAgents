@@ -37,10 +37,14 @@ def _text_len(content: Any) -> int:
 def _truncate_content(content: Any, max_chars: int) -> Any:
     if max_chars <= 0:
         return content
-    if _text_len(content) <= max_chars:
+    total_len = _text_len(content)
+    if total_len <= max_chars:
         return content
     if isinstance(content, str):
-        return content[:max_chars] + "\n... [truncated by BioAgents: output size cap]"
+        return (
+            content[:max_chars]
+            + f"\n... [truncated by BioAgents: output size cap — showing {max_chars} of {total_len} chars]"
+        )
     if isinstance(content, list):
         out = []
         used = 0
@@ -51,7 +55,11 @@ def _truncate_content(content: Any, max_chars: int) -> Any:
                 text = str(block.get("text", ""))
                 take = min(len(text), max_chars - used)
                 nb = dict(block)
-                nb["text"] = text[:take] + ("\n... [truncated]" if take < len(text) else "")
+                nb["text"] = text[:take] + (
+                    f"\n... [truncated — showing {take} of {len(text)} chars]"
+                    if take < len(text)
+                    else ""
+                )
                 out.append(nb)
                 used += take
             else:
@@ -60,7 +68,10 @@ def _truncate_content(content: Any, max_chars: int) -> Any:
                 out.append(s[:take])  # type: ignore[arg-type]
                 used += take
         return out
-    return str(content)[:max_chars] + "\n... [truncated by BioAgents: output size cap]"
+    return (
+        str(content)[:max_chars]
+        + f"\n... [truncated by BioAgents: output size cap — showing {max_chars} of {total_len} chars]"
+    )
 
 
 def truncate_tool_messages_payload(payload: Any, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> Any:
@@ -138,7 +149,74 @@ def _defer_tool_batch(calls: list, blocked_index: int, denial: ToolMessage) -> d
     return {"messages": messages}
 
 
+_MAX_TOOL_NAME_LEN = 120
+
+
+def _is_malformed_tool_name(raw_name: str, bound_tool_names: set[str]) -> bool:
+    """Detect concatenated multi-call blobs or prose emitted inside a tool name (#101)."""
+    if not raw_name or raw_name in bound_tool_names:
+        return False
+    if len(raw_name) > _MAX_TOOL_NAME_LEN:
+        return True
+    if "\n" in raw_name or any(ch in raw_name for ch in ("(", ")", "{", "}")):
+        return True
+    if " " in raw_name:
+        first_tok = re.split(r"[<\s>]", raw_name, maxsplit=1)[0].strip()
+        if first_tok not in bound_tool_names:
+            return True
+    return False
+
+
+def _malformed_name_denial(input: Any, bound_tool_names: set[str]) -> dict | None:
+    """Reject malformed multi-call/prose tool names before mutating or dispatching (#101)."""
+    if isinstance(input, list):
+        if input and isinstance(input[-1], dict) and input[-1].get("type") == "tool_call":
+            raw_calls = input
+        else:
+            last = input[-1] if input else None
+            raw_calls = last.tool_calls if isinstance(last, AIMessage) else []
+    else:
+        messages = (
+            input.get("messages", []) if isinstance(input, dict) else getattr(input, "messages", [])
+        )
+        last = messages[-1] if messages else None
+        raw_calls = last.tool_calls if isinstance(last, AIMessage) else []
+
+    if not isinstance(raw_calls, list):
+        return None
+    for index, call in enumerate(raw_calls):
+        if not isinstance(call, dict):
+            continue
+        raw_name = str(call.get("name") or "").strip()
+        if _is_malformed_tool_name(raw_name, bound_tool_names):
+            preview = raw_name[:80] + ("..." if len(raw_name) > 80 else "")
+            denial = ToolMessage(
+                content=json.dumps(
+                    {
+                        "status": "error",
+                        "error_code": "malformed_tool_name",
+                        "tool_name": preview,
+                        "message": (
+                            f"Malformed tool name '{preview}'. Emit ONE exact bare tool name per "
+                            "tool call (no prose, newlines, parentheses, or concatenated calls) "
+                            "and pass parameters in the structured arguments object."
+                        ),
+                        "execution_state": "not_started",
+                        "retryable": False,
+                    }
+                ),
+                name=preview,
+                tool_call_id=call.get("id") or str(uuid.uuid4()),
+                status="error",
+            )
+            return _defer_tool_batch(raw_calls, index, denial)
+    return None
+
+
 def _selection_denial(input: Any, selection, tool_names: set[str]) -> dict | None:
+    malformed = _malformed_name_denial(input, tool_names)
+    if malformed is not None:
+        return malformed
     from bioagents.tools.tool_selection import unavailable_tool
 
     calls = _requested_calls(input)
@@ -190,6 +268,131 @@ def _selection_denial(input: Any, selection, tool_names: set[str]) -> dict | Non
     return None
 
 
+def _ensure_all_tool_calls_answered(input: Any, payload: Any) -> Any:
+    """Guarantee every requested tool_call_id receives a ToolMessage (issue #88)."""
+    calls = _requested_calls(input)
+    if not calls:
+        return payload
+
+    if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
+        msgs = list(payload["messages"])
+        container_type = "dict"
+    elif isinstance(payload, list):
+        msgs = list(payload)
+        container_type = "list"
+    elif isinstance(payload, ToolMessage):
+        msgs = [payload]
+        container_type = "single"
+    else:
+        return payload
+
+    answered_ids = {
+        str(getattr(m, "tool_call_id", ""))
+        for m in msgs
+        if isinstance(m, ToolMessage) and getattr(m, "tool_call_id", None)
+    }
+    missing: list[ToolMessage] = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        cid = str(call.get("id") or "")
+        if cid and cid in answered_ids:
+            continue
+        name = str(call.get("name") or "unknown")
+        logger.warning(
+            "ToolNode returned no ToolMessage for tool '%s' (id=%s); synthesizing error envelope.",
+            name,
+            cid or "<none>",
+        )
+        missing.append(
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "status": "error",
+                        "error_code": "missing_tool_result",
+                        "tool_name": name,
+                        "message": (
+                            f"Tool '{name}' did not produce a ToolMessage result. "
+                            "Treat this call as failed rather than unanswered."
+                        ),
+                        "retryable": True,
+                    }
+                ),
+                name=name,
+                tool_call_id=cid or str(uuid.uuid4()),
+                status="error",
+            )
+        )
+    if not missing:
+        return payload
+    combined = msgs + missing
+    if container_type == "dict":
+        return {**payload, "messages": combined}
+    return combined
+
+
+def _synthesize_failure_messages(calls: list, exc: BaseException) -> dict:
+    """Answer every requested tool_call_id after the ToolNode itself raised (issue #88).
+
+    LangGraph's ToolNode converts tool errors into ToolMessages, but an error raised
+    around tool execution (gateway failure, schema/validation error, a tool name the
+    node cannot resolve) propagates out and leaves the agent's tool calls unanswered
+    forever: the provider then rejects every later request for the unanswered ids, and
+    the agent waits for a result that can never arrive.
+    """
+    detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    messages = []
+    for call in calls:
+        name = str(call.get("name") or "unknown") if isinstance(call, dict) else "unknown"
+        call_id = (call.get("id") if isinstance(call, dict) else None) or str(uuid.uuid4())
+        messages.append(
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "status": "error",
+                        "error_code": "tool_execution_failed",
+                        "tool_name": name,
+                        "message": (
+                            f"Tool '{name}' failed before returning a result ({detail}). "
+                            "Treat this call as failed; retry once or use another tool."
+                        ),
+                        "retryable": True,
+                    }
+                ),
+                name=name,
+                tool_call_id=str(call_id),
+                status="error",
+            )
+        )
+    return {"messages": messages}
+
+
+def _run_tools_answering_all(invoke_fn: Any, input: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run the inner tool node so every requested call is answered, even on an exception."""
+    try:
+        out = invoke_fn(input, *args, **kwargs)
+    except Exception as exc:
+        calls = _requested_calls(input)
+        if not calls:
+            raise
+        logger.exception("Tool execution raised before any ToolMessage was produced.")
+        return _synthesize_failure_messages(calls, exc)
+    return _ensure_all_tool_calls_answered(input, out)
+
+
+async def _arun_tools_answering_all(ainvoke_fn: Any, input: Any, *args: Any, **kwargs: Any) -> Any:
+    """Async twin of :func:`_run_tools_answering_all`."""
+    try:
+        out = await ainvoke_fn(input, *args, **kwargs)
+    except Exception as exc:
+        calls = _requested_calls(input)
+        if not calls:
+            raise
+        logger.exception("Tool execution raised before any ToolMessage was produced.")
+        return _synthesize_failure_messages(calls, exc)
+    return _ensure_all_tool_calls_answered(input, out)
+
+
 class TruncatingToolRunnable(Runnable):
     """ToolNode wrapper that caps tool outputs before they are merged into state."""
 
@@ -210,7 +413,12 @@ class TruncatingToolRunnable(Runnable):
             denial = _selection_denial(input, self._selection, self._bound_tool_names)
             if denial is not None:
                 return denial
-            out = invoke_with_retry(self._inner.invoke, input, config, **kwargs)
+            out = _run_tools_answering_all(
+                lambda i, *a, **kw: invoke_with_retry(self._inner.invoke, i, *a, **kw),
+                input,
+                config,
+                **kwargs,
+            )
             return truncate_tool_messages_payload(out, self._max_chars)
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
@@ -220,7 +428,12 @@ class TruncatingToolRunnable(Runnable):
             denial = _selection_denial(input, self._selection, self._bound_tool_names)
             if denial is not None:
                 return denial
-            out = await ainvoke_with_retry(self._inner.ainvoke, input, config, **kwargs)
+            out = await _arun_tools_answering_all(
+                lambda i, *a, **kw: ainvoke_with_retry(self._inner.ainvoke, i, *a, **kw),
+                input,
+                config,
+                **kwargs,
+            )
             return truncate_tool_messages_payload(out, self._max_chars)
 
 
@@ -265,7 +478,8 @@ class ApprovalToolRunnable(Runnable):
         denial = _selection_denial(input, self._selection, self._bound_tool_names)
         if denial is not None:
             return denial
-        for tc in _requested_calls(input):
+        calls = _requested_calls(input)
+        for index, tc in enumerate(calls):
             tool_name = tc.get("name", "unknown")
             tool_args = tc.get("args", {})
             policy_result = self._policy.evaluate(tool_name, tool_args)
@@ -285,7 +499,7 @@ class ApprovalToolRunnable(Runnable):
                     name=tool_name,
                     status="error",
                 )
-                return {"messages": [denial_msg]}
+                return _defer_tool_batch(calls, index, denial_msg)
 
             if policy_result.requires_approval:
                 # Block with the approval info so the frontend can show the approval UI.
@@ -308,10 +522,15 @@ class ApprovalToolRunnable(Runnable):
                     name=tool_name,
                     status="error",
                 )
-                return {"messages": [denial_msg]}
+                return _defer_tool_batch(calls, index, denial_msg)
 
         # Execute the tools, retrying transient failures so a blip is not the agent's answer.
-        out = invoke_with_retry(self._inner.invoke, input, config, **kwargs)
+        out = _run_tools_answering_all(
+            lambda i, *a, **kw: invoke_with_retry(self._inner.invoke, i, *a, **kw),
+            input,
+            config,
+            **kwargs,
+        )
         return truncate_tool_messages_payload(out, self._max_chars)
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:

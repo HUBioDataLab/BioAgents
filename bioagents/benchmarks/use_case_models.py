@@ -38,6 +38,9 @@ class UseCase:
     expected_agents: list[str] = field(default_factory=list)
     expected_tools: list[str] = field(default_factory=list)
     expected_output_contains: list[str] = field(default_factory=list)
+    # Files (names or glob patterns, e.g. "task_result.json", "*.csv") the run must write.
+    # A run that FINISHes without them is recorded as incomplete (issue #87).
+    expected_output_files: list[str] = field(default_factory=list)
     reference_output: str | None = None
     evaluation_criteria: str | None = None
     # Metadata for filtering / display
@@ -54,6 +57,7 @@ class UseCase:
             expected_agents=list(data.get("expected_agents", [])),
             expected_tools=list(data.get("expected_tools", [])),
             expected_output_contains=list(data.get("expected_output_contains", [])),
+            expected_output_files=list(data.get("expected_output_files", [])),
             reference_output=data.get("reference_output"),
             evaluation_criteria=data.get("evaluation_criteria"),
             tags=list(data.get("tags", [])),
@@ -69,6 +73,7 @@ class UseCase:
             "expected_agents": self.expected_agents,
             "expected_tools": self.expected_tools,
             "expected_output_contains": self.expected_output_contains,
+            "expected_output_files": self.expected_output_files,
             "reference_output": self.reference_output,
             "evaluation_criteria": self.evaluation_criteria,
             "tags": self.tags,
@@ -135,6 +140,7 @@ class AgentStep:
     elapsed_ms: float
     messages: list[dict[str, Any]] = field(default_factory=list)
     routing_decision: str | None = None
+    routing_reasoning: str | None = None
     #: Per-step code/observations/errors of a sub-agent that runs its own loop; one
     #: graph step can hide dozens of these.
     internal_steps: list[dict[str, Any]] = field(default_factory=list)
@@ -148,6 +154,8 @@ class AgentStep:
             "messages": self.messages,
             "routing_decision": self.routing_decision,
         }
+        if self.routing_reasoning:
+            data["routing_reasoning"] = self.routing_reasoning
         if self.internal_steps or self.internal_summary:
             data["internal_step_count"] = len(
                 [s for s in self.internal_steps if s.get("type", "action") == "action"]
@@ -239,6 +247,8 @@ class RunResult:
     judge_breakdown: JudgeBreakdown | None = None
     agent_steps: list[AgentStep] = field(default_factory=list)
     dependency_audit: dict[str, Any] = field(default_factory=dict)
+    # expected_output_files patterns with no matching file written during this run.
+    missing_deliverables: list[str] = field(default_factory=list)
 
     def subagent_internal_step_counts(self) -> dict[str, int]:
         """Internal steps per sub-agent (e.g. the coder's smolagents steps) in this run.
@@ -248,6 +258,10 @@ class RunResult:
         counts: dict[str, int] = {}
         for step in self.agent_steps:
             n = len([s for s in step.internal_steps if s.get("type", "action") == "action"])
+            if not n and isinstance(step.internal_summary, dict):
+                rounds = step.internal_summary.get("parallel_rounds")
+                if isinstance(rounds, int) and rounds > 0:
+                    n = rounds
             if n:
                 counts[step.agent] = counts.get(step.agent, 0) + n
         return counts
@@ -269,6 +283,7 @@ class RunResult:
             "raw_output": self.raw_output,
             "error_message": self.error_message,
             "failure_mode": self.failure_mode.value,
+            "missing_deliverables": self.missing_deliverables,
             "token_usage": self.token_usage.to_dict() if self.token_usage else None,
             "judge_score": self.judge_score,
             "judge_reasoning": self.judge_reasoning,

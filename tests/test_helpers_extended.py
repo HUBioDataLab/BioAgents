@@ -1,5 +1,6 @@
 """Tests for extended helper functions added in Phase 0."""
 
+from pathlib import Path
 from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -340,3 +341,144 @@ class TestCheckFinishIfCodeAgentSubstantiveRepeat:
         ]
         ok, _ = check_finish_if_code_agent_substantive_repeat(msgs)
         assert ok is False
+
+
+def test_persist_handoff_context_writes_under_sandbox_dir(tmp_path, monkeypatch):
+    import json
+
+    from bioagents.sandbox.coder_helpers import persist_handoff_context
+
+    monkeypatch.delenv("BIOAGENTS_SANDBOX_DIR", raising=False)
+    msgs = [
+        HumanMessage(content="Generate 100 molecules"),
+        ToolMessage(content='{"molecules": ["CCO", "CCC"]}' * 80, tool_call_id="t1", name="genmol"),
+        AIMessage(
+            content="Generated 100 candidate molecules from capivasertib seed.",
+            name="ProteinDesign",
+        ),
+    ]
+    assert persist_handoff_context(msgs) is None
+
+    monkeypatch.setenv("BIOAGENTS_SANDBOX_DIR", str(tmp_path))
+    rel_path = persist_handoff_context(msgs)
+    assert rel_path is not None
+    saved = Path(rel_path) if Path(rel_path).is_absolute() else Path.cwd() / rel_path
+    assert saved.is_file()
+    assert saved.parent == tmp_path / ".handoff"
+    payload = json.loads(saved.read_text(encoding="utf-8"))
+    assert payload["entry_count"] == 2
+    assert payload["entries"][0]["name"] == "genmol"
+
+    # Concurrent runs share BIOAGENTS_SANDBOX_DIR: each call must get its own file.
+    other = persist_handoff_context(msgs)
+    assert other is not None and other != rel_path
+
+
+def test_esm_position_logprobs_caches_per_handle():
+    import torch
+
+    from bioagents.tools import esm_tools
+
+    class FakeHandle:
+        model_name = "fake/esm1b"
+        mask_id = 32
+
+        def __init__(self):
+            self.calls = 0
+
+        def encode(self, seq: str):
+            return torch.zeros((1, len(seq) + 2), dtype=torch.long)
+
+        def logits(self, batch):
+            self.calls += 1
+            return torch.ones((batch.shape[0], batch.shape[1], 33), dtype=torch.float32)
+
+    h1 = FakeHandle()
+    first = esm_tools._position_logprobs(h1, "ACDEFG", [2], "masked_marginal")
+    second = esm_tools._position_logprobs(h1, "ACDEFG", [2], "masked_marginal")
+    assert h1.calls == 1
+    assert first[2].device.type == "cpu"
+    assert torch.allclose(first[2], second[2])
+
+    h2 = FakeHandle()
+    esm_tools._position_logprobs(h2, "ACDEFG", [2], "masked_marginal")
+    assert h2.calls == 1
+
+
+def test_sandbox_evidence_tag_only_verifies_delivered_successful_runs():
+    from langchain_core.messages import AIMessage
+
+    from bioagents.agents.helpers import _sandbox_evidence_tag
+
+    delivered = AIMessage(
+        content="RMSD 1.2\n[CODER_STATUS: completed]",
+        additional_kwargs={"subagent_summary": {"step_count": 4, "delivered_final_answer": True}},
+    )
+    stopped = AIMessage(
+        content="RMSD 1.893",
+        additional_kwargs={"subagent_summary": {"step_count": 9, "delivered_final_answer": False}},
+    )
+    failed = AIMessage(
+        content="[CODER_STATUS: max_steps_reached]",
+        additional_kwargs={"subagent_summary": {"step_count": 20, "delivered_final_answer": True}},
+    )
+
+    assert _sandbox_evidence_tag(delivered).startswith("[VERIFIED SANDBOX EXECUTION")
+    assert "NOT VERIFIED" in _sandbox_evidence_tag(stopped)
+    assert "NOT VERIFIED" in _sandbox_evidence_tag(failed)
+
+
+def test_prepared_messages_forward_only_subagent_summary_kwargs():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from bioagents.agents.helpers import prepare_messages_for_agent
+
+    msg = AIMessage(
+        content="done",
+        name="Coder",
+        additional_kwargs={
+            "subagent_summary": {"step_count": 1, "delivered_final_answer": True},
+            "subagent_steps": [{"code": "x" * 1000}],
+        },
+    )
+
+    prepared = prepare_messages_for_agent([HumanMessage(content="task"), msg])
+    coder = next(m for m in prepared if isinstance(m, AIMessage))
+
+    assert set(coder.additional_kwargs) == {"subagent_summary"}
+
+
+def test_snapshot_existing_outputs_keeps_prior_deliverable_versions(tmp_path):
+    import os
+
+    from bioagents.sandbox.coder_helpers import (
+        PREVIOUS_RUNS_DIR,
+        build_task_with_output_dir,
+        list_recent_artifacts,
+    )
+
+    out = tmp_path / "001_task"
+    out.mkdir()
+    metrics = out / "molecule_metrics.csv"
+    metrics.write_text("smiles\n" + "C\n" * 103)
+    os.utime(metrics, (1_000_000, 1_000_000))
+
+    task = build_task_with_output_dir("q", [], str(out))
+    backup = out / PREVIOUS_RUNS_DIR / "molecule_metrics.v1000000.csv"
+
+    assert backup.read_text().count("\n") == 104
+    assert PREVIOUS_RUNS_DIR in task
+    assert "molecule_metrics.csv" in task
+    assert (
+        ".previous_runs/molecule_metrics"
+        not in task.split("[EXISTING OUTPUT FILES]")[1].split("Copies")[0]
+    )
+
+    # A rerun overwrites the deliverable: the earlier version is still preserved.
+    metrics.write_text("smiles\n" + "X\n" * 140)
+    os.utime(metrics, (2_000_000, 2_000_000))
+    build_task_with_output_dir("q", [], str(out))
+
+    versions = sorted(p.name for p in (out / PREVIOUS_RUNS_DIR).iterdir())
+    assert versions == ["molecule_metrics.v1000000.csv", "molecule_metrics.v2000000.csv"]
+    assert all(PREVIOUS_RUNS_DIR not in p for p in list_recent_artifacts(str(out), since=0))

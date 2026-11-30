@@ -126,6 +126,7 @@ def _detect_consecutive_duplicate_calls(messages: list, agent_name: str = "") ->
         MAX_CONSECUTIVE_IDENTICAL_DISCOVERY_CALLS,
         MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS,
     )
+    from bioagents.tools.result_status import tool_result_status
 
     _TRANSIENT_PHRASES = (
         "too many requests",
@@ -191,25 +192,41 @@ def _detect_consecutive_duplicate_calls(messages: list, agent_name: str = "") ->
                         and bool(_TRANSIENT_CODE_WORD_RE.search(content_lower))
                     )
                 )
-                calls.append((call_hash, tool_name, is_transient))
+                # Retrying an identical call after it *failed* is a retry, not a loop
+                # (#90: a successful rate-limit retry was killed as a loop). Only repeats
+                # of a call that already succeeded are pure duplication.
+                failed = is_transient or (
+                    bool(raw_content)
+                    and (msg_status == "error" or tool_result_status(raw_content) != "success")
+                )
+                calls.append((call_hash, tool_name, failed))
 
     if not calls:
         return False, ""
 
-    first_hash, first_tool, first_transient = calls[0]
-    consecutive = 0 if first_transient else 1
-    for call_hash, _, is_transient in calls[1:]:
-        if call_hash == first_hash:
-            if not is_transient:
-                consecutive += 1
-        else:
+    first_hash, first_tool, first_failed = calls[0]
+    consecutive = 0 if first_failed else 1
+    identical_total = 1
+    for call_hash, _, failed in calls[1:]:
+        if call_hash != first_hash:
             break
+        identical_total += 1
+        if not failed:
+            consecutive += 1
 
     limit = (
         MAX_CONSECUTIVE_IDENTICAL_DISCOVERY_CALLS
         if first_tool in DISCOVERY_TOOL_NAMES
         else MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS
     )
+    # Failed attempts are exempt, but an identical call cannot be retried forever.
+    retry_ceiling = 2 * limit + 1
+    if identical_total >= retry_ceiling and consecutive < limit:
+        agent_str = f"Agent '{agent_name}'" if agent_name else "Agent"
+        return True, (
+            f"{agent_str} retried the identical failing tool call '{first_tool}' "
+            f"{identical_total} times. Breaking loop (retry ceiling: {retry_ceiling})."
+        )
     if consecutive >= limit:
         agent_str = f"Agent '{agent_name}'" if agent_name else "Agent"
         return True, (

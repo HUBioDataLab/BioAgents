@@ -11,6 +11,7 @@ import math
 import pickle  # nosec B403
 import pickletools  # nosec B403
 import time
+import uuid
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 
@@ -54,6 +55,37 @@ def _decode_final_answer(payload):
     return _PrimitiveUnpickler(io.BytesIO(data)).load()
 
 
+def _append_sandbox_api_hints(detail: str, code: str = "") -> str:
+    """Append concise deterministic hints for recurring hallucinated library APIs (#100)."""
+    hints: list[str] = []
+    if "GetMurckoScaffold" in detail:
+        hints.append(
+            "RDKit Murcko scaffold API: use "
+            "`from rdkit.Chem.Scaffolds import MurckoScaffold; "
+            "MurckoScaffold.GetScaffoldForMol(mol)`."
+        )
+    if "CalcSAScore" in detail or "No module named 'SCScore'" in detail or "SCScore" in detail:
+        hints.append(
+            "RDKit synthetic accessibility (SA) score lives in RDContrib: "
+            "`import os, sys; from rdkit import RDConfig; "
+            "sys.path.append(os.path.join(RDConfig.RDContribDir, 'SA_Score')); "
+            "import sascorer; sascorer.calculateScore(mol)`."
+        )
+    if "has no attribute 'rdMolDescriptors'" in detail:
+        hints.append("Import explicitly: `from rdkit.Chem import rdMolDescriptors`.")
+    if "SyntaxError" in detail and (
+        "unterminated string literal" in detail
+        or (isinstance(code, str) and len(code.splitlines()) > 100 and "..." in code)
+    ):
+        hints.append(
+            "Split large cells into smaller (<80-line) steps and never leave `...` "
+            "placeholder elisions inside Python code."
+        )
+    if not hints:
+        return detail
+    return f"{detail}\n\n[API HINT]\n" + "\n".join(f"- {h}" for h in hints)
+
+
 def execution_timeout_seconds() -> float:
     """Read a finite, positive per-execution budget (independent of agent steps).
 
@@ -62,6 +94,47 @@ def execution_timeout_seconds() -> float:
     from bioagents.sandbox.time_budget import cell_execution_timeout_sec
 
     return cell_execution_timeout_sec()
+
+
+#: Grace period to wait for a missing ``execute_reply`` after a matching ``busy`` -> ``idle``
+#: transition on IOPub before returning captured outputs instead of hanging until cell timeout.
+_IDLE_GRACE_SEC = 5.0
+_UNCONFIRMED_COMPLETION_NOTE = (
+    "\n[SANDBOX NOTE: the kernel went idle but its execution reply was not received; "
+    "completion of this cell is unconfirmed. Verify expected files/variables before "
+    "relying on its results.]"
+)
+#: Minimum cell timeout budget required to enable the idle-grace fallback (keeps fast tests strict).
+_IDLE_GRACE_MIN_BUDGET_SEC = 10.0
+
+
+def _send_execute_request_matching_session(code: str, ws) -> str:
+    """Send execute_request with explicit shell channel and matching WebSocket session_id."""
+    session_id = getattr(ws, "_bioagents_session_id", None)
+    if not session_id:
+        return str(_websocket_send_execute_request(code, ws))
+    msg_id = str(uuid.uuid4())
+    execute_request = {
+        "channel": "shell",
+        "header": {
+            "msg_id": msg_id,
+            "username": "anonymous",
+            "session": str(session_id),
+            "msg_type": "execute_request",
+            "version": "5.0",
+        },
+        "parent_header": {},
+        "metadata": {},
+        "content": {
+            "code": code,
+            "silent": False,
+            "store_history": True,
+            "user_expressions": {},
+            "allow_stdin": False,
+        },
+    }
+    ws.send(json.dumps(execute_request))
+    return msg_id
 
 
 def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
@@ -104,21 +177,37 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
                 return
 
     try:
-        msg_id = _websocket_send_execute_request(code, ws)
+        msg_id = _send_execute_request_matching_session(code, ws)
         reader = Thread(target=receive, name="bioagents-jupyter-reader", daemon=True)
         reader.start()
         result = None
         is_final_answer = False
         saw_reply = False
+        saw_busy = False
+        idle_since: float | None = None
+        reply_missing = False
         while not saw_reply:
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             if remaining <= 0:
                 raise TimeoutError(
                     f"Jupyter execution exceeded {budget:g}s; completion was not confirmed"
                 )
+            wait_timeout = remaining
+            if budget >= _IDLE_GRACE_MIN_BUDGET_SEC and saw_busy and idle_since is not None:
+                grace_remaining = _IDLE_GRACE_SEC - (now - idle_since)
+                if grace_remaining <= 0:
+                    reply_missing = True
+                    break
+                wait_timeout = min(remaining, grace_remaining)
             try:
-                raw = messages.get(timeout=remaining)
+                raw = messages.get(timeout=wait_timeout)
             except Empty as exc:
+                if budget >= _IDLE_GRACE_MIN_BUDGET_SEC and saw_busy and idle_since is not None:
+                    if (time.monotonic() - idle_since) >= (_IDLE_GRACE_SEC - 1e-3):
+                        reply_missing = True
+                        break
+                    continue
                 raise TimeoutError(
                     f"Jupyter execution exceeded {budget:g}s; completion was not confirmed"
                 ) from exc
@@ -139,6 +228,14 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
             if kind == "status" and content.get("execution_state") in ("dead", "restarting"):
                 raise RemoteExecutionError(f"Kernel entered {content['execution_state']} state")
             if parent != msg_id:
+                continue
+            if kind == "status":
+                exec_state = content.get("execution_state")
+                if exec_state == "busy":
+                    saw_busy = True
+                    idle_since = None
+                elif exec_state == "idle" and saw_busy:
+                    idle_since = time.monotonic()
                 continue
             if kind == "stream":
                 text = content.get("text", "")
@@ -173,15 +270,31 @@ def run_code_over_websocket(code, ws, logger, *, timeout=None) -> CodeOutput:
                         ):
                             raise RemoteExecutionError("Invalid Jupyter error traceback")
                         detail = "\n".join(traceback)
+                        base_err = detail or content.get("evalue") or "Kernel execution failed"
                         raise AgentError(
-                            detail or content.get("evalue") or "Kernel execution failed", logger
+                            _append_sandbox_api_hints(base_err, code),
+                            logger,
                         )
                 elif kind == "execute_reply" and status != "ok":
                     raise RemoteExecutionError(f"Unexpected execute_reply status: {status!r}")
-        return CodeOutput(output=result, logs="".join(outputs), is_final_answer=is_final_answer)
+        logs = "".join(outputs)
+        if reply_missing:
+            # The kernel went idle but the shell reply (and with it the final status) was
+            # lost. Errors normally arrive on IOPub first, but an aborted request or a
+            # shell-only failure would not, so say plainly that success is unconfirmed.
+            logger.log_error(
+                f"Jupyter kernel went idle for request {msg_id[:8]} but no execute_reply "
+                f"arrived within {_IDLE_GRACE_SEC:g}s; returning captured outputs as "
+                "unconfirmed."
+            )
+            logs += _UNCONFIRMED_COMPLETION_NOTE
+        return CodeOutput(output=result, logs=logs, is_final_answer=is_final_answer)
     except Exception as exc:
-        logger.log_error(f"Code execution failed: {exc}")
+        # AgentError already logs itself in its constructor; avoid duplicate error echoes (issue #94).
+        if not isinstance(exc, AgentError):
+            logger.log_error(f"Code execution failed: {exc}")
         if outputs:
+            # stdout printed before the failure is not part of the error text, so keep it.
             logger.log_error("Captured execution output:\n" + "".join(outputs)[-4000:])
         raise
     finally:
