@@ -331,6 +331,68 @@ def _ensure_all_tool_calls_answered(input: Any, payload: Any) -> Any:
     return combined
 
 
+def _synthesize_failure_messages(calls: list, exc: BaseException) -> dict:
+    """Answer every requested tool_call_id after the ToolNode itself raised (issue #88).
+
+    LangGraph's ToolNode converts tool errors into ToolMessages, but an error raised
+    around tool execution (gateway failure, schema/validation error, a tool name the
+    node cannot resolve) propagates out and leaves the agent's tool calls unanswered
+    forever: the provider then rejects every later request for the unanswered ids, and
+    the agent waits for a result that can never arrive.
+    """
+    detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    messages = []
+    for call in calls:
+        name = str(call.get("name") or "unknown") if isinstance(call, dict) else "unknown"
+        call_id = (call.get("id") if isinstance(call, dict) else None) or str(uuid.uuid4())
+        messages.append(
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "status": "error",
+                        "error_code": "tool_execution_failed",
+                        "tool_name": name,
+                        "message": (
+                            f"Tool '{name}' failed before returning a result ({detail}). "
+                            "Treat this call as failed; retry once or use another tool."
+                        ),
+                        "retryable": True,
+                    }
+                ),
+                name=name,
+                tool_call_id=str(call_id),
+                status="error",
+            )
+        )
+    return {"messages": messages}
+
+
+def _run_tools_answering_all(invoke_fn: Any, input: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run the inner tool node so every requested call is answered, even on an exception."""
+    try:
+        out = invoke_fn(input, *args, **kwargs)
+    except Exception as exc:
+        calls = _requested_calls(input)
+        if not calls:
+            raise
+        logger.exception("Tool execution raised before any ToolMessage was produced.")
+        return _synthesize_failure_messages(calls, exc)
+    return _ensure_all_tool_calls_answered(input, out)
+
+
+async def _arun_tools_answering_all(ainvoke_fn: Any, input: Any, *args: Any, **kwargs: Any) -> Any:
+    """Async twin of :func:`_run_tools_answering_all`."""
+    try:
+        out = await ainvoke_fn(input, *args, **kwargs)
+    except Exception as exc:
+        calls = _requested_calls(input)
+        if not calls:
+            raise
+        logger.exception("Tool execution raised before any ToolMessage was produced.")
+        return _synthesize_failure_messages(calls, exc)
+    return _ensure_all_tool_calls_answered(input, out)
+
+
 class TruncatingToolRunnable(Runnable):
     """ToolNode wrapper that caps tool outputs before they are merged into state."""
 
@@ -351,8 +413,12 @@ class TruncatingToolRunnable(Runnable):
             denial = _selection_denial(input, self._selection, self._bound_tool_names)
             if denial is not None:
                 return denial
-            out = invoke_with_retry(self._inner.invoke, input, config, **kwargs)
-            out = _ensure_all_tool_calls_answered(input, out)
+            out = _run_tools_answering_all(
+                lambda i, *a, **kw: invoke_with_retry(self._inner.invoke, i, *a, **kw),
+                input,
+                config,
+                **kwargs,
+            )
             return truncate_tool_messages_payload(out, self._max_chars)
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
@@ -362,8 +428,12 @@ class TruncatingToolRunnable(Runnable):
             denial = _selection_denial(input, self._selection, self._bound_tool_names)
             if denial is not None:
                 return denial
-            out = await ainvoke_with_retry(self._inner.ainvoke, input, config, **kwargs)
-            out = _ensure_all_tool_calls_answered(input, out)
+            out = await _arun_tools_answering_all(
+                lambda i, *a, **kw: ainvoke_with_retry(self._inner.ainvoke, i, *a, **kw),
+                input,
+                config,
+                **kwargs,
+            )
             return truncate_tool_messages_payload(out, self._max_chars)
 
 
@@ -455,8 +525,12 @@ class ApprovalToolRunnable(Runnable):
                 return _defer_tool_batch(calls, index, denial_msg)
 
         # Execute the tools, retrying transient failures so a blip is not the agent's answer.
-        out = invoke_with_retry(self._inner.invoke, input, config, **kwargs)
-        out = _ensure_all_tool_calls_answered(input, out)
+        out = _run_tools_answering_all(
+            lambda i, *a, **kw: invoke_with_retry(self._inner.invoke, i, *a, **kw),
+            input,
+            config,
+            **kwargs,
+        )
         return truncate_tool_messages_payload(out, self._max_chars)
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
