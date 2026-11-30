@@ -501,3 +501,30 @@ def test_recovery_shuts_down_the_unresponsive_kernel(executor, monkeypatch):
     assert delete.call_args.args[0].endswith("/api/kernels/test")
     assert executor.kernel_id == "fresh"
     assert executor.ws_url.endswith("/api/kernels/fresh/channels")
+
+
+def test_session_setup_timeout_is_not_blamed_on_the_cell(executor, monkeypatch):
+    executor._tools_code = "final_answer = restored_tool"
+
+    def slow_setup():
+        raise TimeoutError("Jupyter execution exceeded 30s")
+
+    monkeypatch.setattr(executor, "_ensure_session", slow_setup)
+    execute = Mock()
+    monkeypatch.setattr(executor, "_raw_execute", execute)
+
+    with pytest.raises(AgentError, match="NOT executed"):
+        executor.resilient_run("work()")
+
+    execute.assert_not_called()
+    assert executor._execution_failure is None
+
+
+def test_setup_timeout_grows_with_variable_payload(executor):
+    from bioagents.sandbox.resilient_executor import CELL_SETUP_TIMEOUT_SEC
+
+    small = executor._setup_timeout("x = 1")
+    large = executor._setup_timeout("x" * 5_000_000)
+
+    assert small == CELL_SETUP_TIMEOUT_SEC
+    assert large == pytest.approx(CELL_SETUP_TIMEOUT_SEC + 40.0, abs=0.01)
