@@ -164,6 +164,8 @@ def create_research_agent(tools: list | None = None):
         Always returns shared-memory-compatible dict:
             {"data": {...}, "raw_output": str, "tool_calls": [...], "error": str|None}
         """
+        # Rebinds the closure counter (reset per decompose phase) read by the helpers.
+        nonlocal _parallel_round
         try:
             messages = state.get("messages", [])
 
