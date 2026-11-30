@@ -344,13 +344,15 @@ def build_task_with_output_dir(
 
         existing_files: list[str] = []
         with contextlib.suppress(OSError):
-            for p in sorted(output_path.rglob("*")):
+            # Iterate lazily: output dirs can hold thousands of files (e.g. Boltz runs).
+            for p in output_path.rglob("*"):
                 if p.is_file():
                     with contextlib.suppress(OSError):
                         rel = p.relative_to(output_path)
                         existing_files.append(f"- {rel} ({p.stat().st_size:,} bytes)")
                 if len(existing_files) >= 20:
                     break
+        existing_files.sort()
         if existing_files:
             task += (
                 "\n\n[EXISTING OUTPUT FILES]\n"
@@ -365,7 +367,10 @@ def build_task_with_output_dir(
         if checkpoints:
             task += (
                 "\n\n[EXISTING CHECKPOINTS]\n"
-                "Call load_checkpoint(name) before recomputing: " + ", ".join(checkpoints[:20])
+                "Checkpoints live in a shared directory and may come from earlier tasks or "
+                "runs. Before reusing one with load_checkpoint(name), confirm it was produced "
+                "from the same inputs as this task (check its contents and age); recompute "
+                "if it does not match: " + ", ".join(checkpoints[:20])
             )
 
     return task

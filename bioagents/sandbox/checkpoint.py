@@ -26,6 +26,7 @@ import os
 import pickle  # nosec B403
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -63,11 +64,43 @@ def _atomic_write(target: Path, data: bytes) -> None:
         raise
 
 
+def _preserve_richer_copy(base: Path, stem: str, new_size: int) -> None:
+    """Back up an existing checkpoint that is larger than the value about to replace it.
+
+    Covers both formats (a value that stops being JSON-serialisable would otherwise
+    delete the richer ``.json`` via the stale-file cleanup) and keeps the *largest*
+    copy seen, so two shrinking saves in a row cannot push the richest version out.
+    Size in bytes is the measure: cheap, and it needs no parsing of large files.
+    """
+    for existing in (base / f"{stem}.json", base / f"{stem}.pkl"):
+        try:
+            old_size = existing.stat().st_size
+        except OSError:
+            continue
+        if old_size <= new_size:
+            continue
+        backup = base / f"{stem}.prev{existing.suffix}.bak"
+        try:
+            if backup.is_file() and backup.stat().st_size >= old_size:
+                continue
+            _atomic_write(backup, existing.read_bytes())
+        except OSError as exc:
+            logger.warning("Could not back up checkpoint '%s' before overwrite: %s", stem, exc)
+            continue
+        logger.warning(
+            "Checkpoint '%s' shrank from %d to %d bytes; previous copy preserved at %s",
+            stem,
+            old_size,
+            new_size,
+            backup,
+        )
+
+
 def save_checkpoint(name: str, value: Any, directory: str | Path | None = None) -> str:
     """Save ``value`` under ``name`` and return the written path.
 
-    If overwriting an existing JSON list/dict checkpoint with a strictly smaller
-    collection, keeps a one-deep ``<name>.prev.bak`` copy and logs a warning so a
+    When the new value is smaller than the checkpoint it replaces, the larger copy is
+    kept as ``<name>.prev.<ext>.bak`` (largest one wins) and a warning is logged, so a
     degraded rerun cannot silently destroy a richer checkpoint (issue #102).
     """
     base = checkpoint_dir(directory)
@@ -79,23 +112,7 @@ def save_checkpoint(name: str, value: Any, directory: str | Path | None = None) 
         data = pickle.dumps(value)
         target, stale = base / f"{stem}.pkl", base / f"{stem}.json"
 
-    if target.suffix == ".json" and target.is_file() and isinstance(value, (list, dict)):
-        try:
-            old_bytes = target.read_bytes()
-            old_val = json.loads(old_bytes.decode("utf-8"))
-            if isinstance(old_val, (list, dict)) and len(old_val) > len(value):
-                backup = base / f"{stem}.prev.bak"
-                _atomic_write(backup, old_bytes)
-                logger.warning(
-                    "Checkpoint '%s' shrank from %d to %d items; previous copy preserved at %s",
-                    stem,
-                    len(old_val),
-                    len(value),
-                    backup,
-                )
-        except Exception:
-            logger.debug("Could not inspect prior checkpoint '%s' before overwrite.", stem)
-
+    _preserve_richer_copy(base, stem, len(data))
     _atomic_write(target, data)
     stale.unlink(missing_ok=True)  # never leave an older value that load would prefer
     return str(target)
@@ -145,5 +162,6 @@ def describe_checkpoints(directory: str | Path | None = None) -> list[str]:
                     detail = f"{len(parsed)} items, {size:,} bytes"
             except Exception:
                 logger.debug("Could not parse JSON checkpoint %s for summary.", path)
-        summaries.append(f"{path.stem} ({detail})")
+        age_hours = max(0.0, (time.time() - path.stat().st_mtime) / 3600)
+        summaries.append(f"{path.stem} ({detail}, saved {age_hours:.1f}h ago)")
     return summaries

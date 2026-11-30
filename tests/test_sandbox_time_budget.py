@@ -315,6 +315,33 @@ def test_checkpoint_defaults_and_env_directory(tmp_path, monkeypatch):
     assert (tmp_path / "ckpt" / "step1.json").is_file()
 
 
+def test_checkpoint_backup_keeps_the_richest_copy_across_shrinks(tmp_path):
+    checkpoint.save_checkpoint("mols", list(range(103)), directory=tmp_path)
+    checkpoint.save_checkpoint("mols", list(range(50)), directory=tmp_path)
+    checkpoint.save_checkpoint("mols", list(range(10)), directory=tmp_path)
+
+    backup = tmp_path / "mols.prev.json.bak"
+    assert backup.is_file()
+    assert len(json.loads(backup.read_text())) == 103
+    assert checkpoint.load_checkpoint("mols", directory=tmp_path) == list(range(10))
+    assert checkpoint.list_checkpoints(tmp_path) == ["mols"]
+
+
+def test_checkpoint_switch_to_pickle_backs_up_richer_json(tmp_path):
+    checkpoint.save_checkpoint("mols", [f"C{i}" for i in range(500)], directory=tmp_path)
+    checkpoint.save_checkpoint("mols", {"C"}, directory=tmp_path)
+
+    assert not (tmp_path / "mols.json").exists()
+    assert len(json.loads((tmp_path / "mols.prev.json.bak").read_text())) == 500
+
+
+def test_growing_checkpoint_makes_no_backup(tmp_path):
+    checkpoint.save_checkpoint("mols", [1], directory=tmp_path)
+    checkpoint.save_checkpoint("mols", [1, 2, 3], directory=tmp_path)
+
+    assert not list(tmp_path.glob("*.bak"))
+
+
 @pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "x" * 200])
 def test_checkpoint_rejects_unsafe_names(tmp_path, name):
     with pytest.raises(ValueError):
