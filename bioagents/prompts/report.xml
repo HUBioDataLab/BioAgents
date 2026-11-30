@@ -35,7 +35,9 @@
       Treat outputs tagged with [VERIFIED SANDBOX EXECUTION] or [CODER_STATUS: completed],
       and files listed under [WORKSPACE ARTIFACTS], as verified computational evidence.
       Never falsely retract completed sandbox runs or claim no files exist when verified
-      artifacts are present.
+      artifacts are present. Outputs tagged [SANDBOX EXECUTION — NOT VERIFIED] did not
+      deliver a final answer or ended on a failure status: report their numbers only as
+      unverified, and name what did not finish.
     </instruction>
 
     <instruction priority="high">

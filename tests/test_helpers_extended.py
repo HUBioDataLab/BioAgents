@@ -397,3 +397,46 @@ def test_esm_position_logprobs_caches_per_handle():
     h2 = FakeHandle()
     esm_tools._position_logprobs(h2, "ACDEFG", [2], "masked_marginal")
     assert h2.calls == 1
+
+
+def test_sandbox_evidence_tag_only_verifies_delivered_successful_runs():
+    from langchain_core.messages import AIMessage
+
+    from bioagents.agents.helpers import _sandbox_evidence_tag
+
+    delivered = AIMessage(
+        content="RMSD 1.2\n[CODER_STATUS: completed]",
+        additional_kwargs={"subagent_summary": {"step_count": 4, "delivered_final_answer": True}},
+    )
+    stopped = AIMessage(
+        content="RMSD 1.893",
+        additional_kwargs={"subagent_summary": {"step_count": 9, "delivered_final_answer": False}},
+    )
+    failed = AIMessage(
+        content="[CODER_STATUS: max_steps_reached]",
+        additional_kwargs={"subagent_summary": {"step_count": 20, "delivered_final_answer": True}},
+    )
+
+    assert _sandbox_evidence_tag(delivered).startswith("[VERIFIED SANDBOX EXECUTION")
+    assert "NOT VERIFIED" in _sandbox_evidence_tag(stopped)
+    assert "NOT VERIFIED" in _sandbox_evidence_tag(failed)
+
+
+def test_prepared_messages_forward_only_subagent_summary_kwargs():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from bioagents.agents.helpers import prepare_messages_for_agent
+
+    msg = AIMessage(
+        content="done",
+        name="Coder",
+        additional_kwargs={
+            "subagent_summary": {"step_count": 1, "delivered_final_answer": True},
+            "subagent_steps": [{"code": "x" * 1000}],
+        },
+    )
+
+    prepared = prepare_messages_for_agent([HumanMessage(content="task"), msg])
+    coder = next(m for m in prepared if isinstance(m, AIMessage))
+
+    assert set(coder.additional_kwargs) == {"subagent_summary"}

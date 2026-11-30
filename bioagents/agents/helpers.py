@@ -308,20 +308,39 @@ def _truncate_content(content, max_length: int) -> str:
 
 
 def _sandbox_evidence_tag(msg: BaseMessage) -> str:
-    """Summarize verified sandbox execution metadata attached to a code-agent message (issue #89)."""
+    """Summarize sandbox execution metadata attached to a code-agent message (issue #89).
+
+    Only a run that delivered ``final_answer()`` without a failure status is labelled
+    VERIFIED; anything else is tagged NOT VERIFIED so downstream agents (Report) do not
+    repeat numbers from a run that stopped early or never executed its synthesis.
+    """
     kwargs = getattr(msg, "additional_kwargs", None)
     if not isinstance(kwargs, dict):
         return ""
     summary = kwargs.get("subagent_summary")
     if not isinstance(summary, dict) or "step_count" not in summary:
         return ""
+    from bioagents.agents.supervisor_completion import is_failure_content
+
     steps = summary.get("step_count", 0)
     errors = summary.get("error_count", 0)
-    delivered = bool(summary.get("delivered_final_answer", False))
-    return (
-        f"[VERIFIED SANDBOX EXECUTION: steps={steps}, errors={errors}, "
-        f"delivered_final_answer={delivered}]"
-    )
+    delivered = summary.get("delivered_final_answer") is True
+    details = f"steps={steps}, errors={errors}, delivered_final_answer={delivered}"
+    if delivered and not is_failure_content(get_message_content(msg)):
+        return f"[VERIFIED SANDBOX EXECUTION: {details}]"
+    return f"[SANDBOX EXECUTION — NOT VERIFIED: {details}]"
+
+
+# Only this metadata is needed downstream (completion detection, evidence tags);
+# step logs and provider signature blobs must not be re-sent to the next model call.
+_FORWARDED_KWARGS = ("subagent_summary",)
+
+
+def _forwarded_kwargs(msg: BaseMessage) -> dict:
+    kwargs = getattr(msg, "additional_kwargs", None)
+    if not isinstance(kwargs, dict):
+        return {}
+    return {key: kwargs[key] for key in _FORWARDED_KWARGS if key in kwargs}
 
 
 def _workspace_artifacts_system_message() -> SystemMessage | None:
@@ -329,7 +348,9 @@ def _workspace_artifacts_system_message() -> SystemMessage | None:
     try:
         from bioagents.agents.supervisor_helpers import describe_workspace_artifacts
 
-        artifacts = describe_workspace_artifacts()
+        # No file previews here: this listing reaches every agent as a SystemMessage, and
+        # previews of downloaded files would give untrusted content system authority.
+        artifacts = describe_workspace_artifacts(preview_max_bytes=0)
         if artifacts:
             return SystemMessage(
                 content=(
@@ -407,11 +428,7 @@ def prepare_messages_for_agent(
                             truncated = f"{evidence}\n{truncated}"
                         if name and not truncated.startswith(f"[{name}"):
                             truncated = f"[{name} Agent]:\n{truncated}"
-                        extra_kwargs = (
-                            dict(msg.additional_kwargs)
-                            if isinstance(getattr(msg, "additional_kwargs", None), dict)
-                            else {}
-                        )
+                        extra_kwargs = _forwarded_kwargs(msg)
                         kept.append(
                             AIMessage(
                                 content=truncated,
@@ -496,11 +513,7 @@ def prepare_messages_for_agent(
             ):
                 final_content = f"[{msg_name} Agent]:\n{final_content}"
 
-            extra_kwargs = (
-                dict(msg.additional_kwargs)
-                if isinstance(getattr(msg, "additional_kwargs", None), dict)
-                else {}
-            )
+            extra_kwargs = _forwarded_kwargs(msg)
             new_msg = AIMessage(
                 content=final_content,
                 name=msg_name or "",
