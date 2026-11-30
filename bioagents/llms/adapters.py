@@ -93,6 +93,13 @@ class LangChainModelAdapter(Model):
         self._duplicate_code_count = 0
         self._empty_response_count = 0
         self._prose_nudge_count = 0
+        # True once the *model* (not one of this adapter's own reminder cells) has
+        # emitted a code block in the current run. The reminder print() cells produce
+        # TOOL_RESPONSE observations too, so history alone cannot prove real execution.
+        self._model_code_emitted = False
+
+    def _real_execution_happened(self, messages: list[ChatMessage]) -> bool:
+        return self._model_code_emitted and _has_prior_execution(messages)
 
     def generate(
         self,
@@ -100,6 +107,9 @@ class LangChainModelAdapter(Model):
         stop_sequences: list[str] | None = None,
         **kwargs,
     ) -> ChatMessage:
+        if not _has_prior_execution(messages):
+            # Fresh run (the adapter can be reused across runs): forget earlier code.
+            self._model_code_emitted = False
         langchain_messages = self._convert_messages(messages)
 
         stop_sequences = _sanitize_codeagent_stop_sequences(stop_sequences)
@@ -198,32 +208,41 @@ class LangChainModelAdapter(Model):
             self._empty_response_count = 0
             answer = content.strip()
             # Never convert pre-execution prose or forward-looking planning text into a
-            # fake final_answer() before any Python code has actually executed.
-            if messages and (
-                not _has_prior_execution(messages) or _looks_like_planning_prose(answer)
-            ):
+            # fake final_answer() before model-written Python code has actually executed.
+            executed = self._real_execution_happened(messages)
+            if messages and (not executed or _looks_like_planning_prose(answer)):
                 self._prose_nudge_count += 1
                 if self._prose_nudge_count <= _MAX_EMPTY_RETRIES:
                     logger.warning(
-                        "CodeAgent emitted prose without a ```python``` block before execution "
-                        "(%d/%d) — nudging to emit executable Python code.",
+                        "CodeAgent emitted prose without a ```python``` block "
+                        "(%d/%d, executed=%s) — nudging to emit executable Python code.",
                         self._prose_nudge_count,
                         _MAX_EMPTY_RETRIES,
+                        executed,
                     )
                     content = (
-                        "Thoughts: No Python code block was emitted yet. Writing executable "
+                        "Thoughts: No Python code block was emitted. Writing executable "
                         "Python code now instead of prose.\n"
                         "```python\n"
                         'print("REMINDER: You responded with plain text instead of a fenced Python '
-                        "code block. No computation has run yet. Emit a fenced Python code block "
-                        "that executes the task now, and call final_answer() only AFTER real code "
-                        'execution succeeds.")\n'
+                        "code block. Emit a fenced Python code block that executes the task now, "
+                        'and call final_answer() only AFTER real code execution succeeds.")\n'
+                        "```"
+                    )
+                elif executed:
+                    # Real code ran earlier; keep the model's own answer rather than
+                    # discarding it behind a false "no computation" failure.
+                    self._prose_nudge_count = 0
+                    content = (
+                        "Thoughts: Code already executed; providing the final answer.\n"
+                        "```python\n"
+                        f"final_answer({answer!r})\n"
                         "```"
                     )
                 else:
                     logger.error(
-                        "CodeAgent emitted prose without code %d times in a row — stopping "
-                        "with an explicit failure marker instead of false completion.",
+                        "CodeAgent emitted prose without code %d times in a row before any "
+                        "execution — stopping with an explicit failure marker.",
                         self._prose_nudge_count,
                     )
                     self._prose_nudge_count = 0
@@ -247,6 +266,7 @@ class LangChainModelAdapter(Model):
         else:
             self._empty_response_count = 0
             self._prose_nudge_count = 0
+            self._model_code_emitted = True
 
         return ChatMessage(role=MessageRole.ASSISTANT, content=content, raw=response)
 
