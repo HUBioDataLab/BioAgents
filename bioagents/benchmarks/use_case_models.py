@@ -43,6 +43,9 @@ class UseCase:
     expected_output_files: list[str] = field(default_factory=list)
     reference_output: str | None = None
     evaluation_criteria: str | None = None
+    # Whether the runner appends its autonomy / tool-policy preamble to the prompt.
+    # Recorded per use case so a benchmark stays byte-comparable across re-runs.
+    autonomous: bool = True
     # Metadata for filtering / display
     tags: list[str] = field(default_factory=list)
     category: str | None = None
@@ -60,6 +63,7 @@ class UseCase:
             expected_output_files=list(data.get("expected_output_files", [])),
             reference_output=data.get("reference_output"),
             evaluation_criteria=data.get("evaluation_criteria"),
+            autonomous=bool(data.get("autonomous", True)),
             tags=list(data.get("tags", [])),
             category=data.get("category"),
         )
@@ -76,6 +80,7 @@ class UseCase:
             "expected_output_files": self.expected_output_files,
             "reference_output": self.reference_output,
             "evaluation_criteria": self.evaluation_criteria,
+            "autonomous": self.autonomous,
             "tags": self.tags,
             "category": self.category,
         }

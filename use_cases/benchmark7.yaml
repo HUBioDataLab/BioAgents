@@ -1,0 +1,157 @@
+use_cases:
+- id: task1_rmsd_calculation
+  name: RMSD Calculation - 4GV1 Predicted vs Experimental Complex
+  prompt: get 4gv1 pdb structure file from pdb database. Extract protein sequence and ligand information
+    and convert ligand to smiles format. Co-fold protein sequence and molecule smiles to create a predicted
+    complex. Calculate ligand rmsd between 4gv1 and predicted structure.
+  description: Retrieve PDB structure 4GV1, extract protein sequence and ligand information, convert ligand
+    to SMILES, co-fold the protein-ligand complex, and calculate ligand RMSD between experimental and
+    predicted structures.
+  autonomous: true
+  expected_output_files:
+  - '*.pdb'
+  - '*rmsd*'
+  tags:
+  - structure
+  - pdb
+  - ligand
+  - smiles
+  - cofold
+  - rmsd
+  category: structural_biology
+- id: task2_molecule_ranking
+  name: Molecule Ranking - Docking Active AKT1 Inhibitors
+  prompt: get 10 random active akt1 protein inhibitors from chembl database. Get 4gv1 pdb from pdb database.
+    Prepare protein and ligands for docking (if using autodock vina, otherwise use pdb and smiles directly
+    on diffdock) Extract key interactions from protein-ligand couples and rank for binding affinity and
+    interaction numbers.
+  description: Retrieve 10 active AKT1 inhibitors from ChEMBL, download structure 4GV1, prepare receptor
+    and ligands, dock with AutoDock Vina, and rank compounds by binding affinity and protein-ligand interactions.
+  autonomous: true
+  expected_output_files:
+  - '*.pdbqt'
+  - '*rank*'
+  tags:
+  - docking
+  - autodock
+  - vina
+  - chembl
+  - screening
+  - scoring
+  category: computational_chemistry
+- id: task3_target_selection
+  name: Target Selection - Monkeypox Virus Conserved Protein Targets
+  prompt: extract possible protein targets for monkeypox virus from literature. Filter protein targets
+    based on uniprot status (reviewed). Use protein blast to find other viruses that share protein sequence
+    similarity (use swissprot or refseq_protein database with entrez_query='Viruses[Organism]' for fast,
+    curated viral homology; do not query 'nr' database to avoid remote server queue timeouts). Chose the
+    most conserved protein sequence among the viruses
+  description: Extract possible protein targets for monkeypox virus from literature, filter by UniProt
+    review status, use BLAST to find homologous viral proteins, and select the most conserved sequence
+    across related viruses.
+  autonomous: true
+  expected_output_files:
+  - '*blast*'
+  - '*target*'
+  tags:
+  - literature
+  - uniprot
+  - blast
+  - monkeypox
+  - target_selection
+  - conservation
+  - virology
+  category: genomics
+- id: task4_mutation_fitness
+  name: Mutation and Fitness - CDK2 Binding Site Saturation Mutagenesis
+  prompt: get cdk2 sequence from uniprot. Find the amino acids that plays a role in binding of the ligands
+    Mutate them to other 19 amino acids creating 20xN sequence. Call esm-1b to get fitness ratio on each
+    sequence. Select worst 5 sequence based on fitness change. Compare the selected mutations with literature
+    and mutation databases to evaluate if there are any known reports of these mutations
+  description: Retrieve CDK2 sequence from UniProt, identify ligand-binding residues, perform in-silico
+    saturation mutagenesis, score fitness with ESM-1b, and compare worst mutations with literature and
+    mutation databases.
+  autonomous: true
+  expected_output_files:
+  - '*fitness*'
+  - '*worst*'
+  tags:
+  - mutation
+  - fitness
+  - cdk2
+  - esm
+  - uniprot
+  - saturation_mutagenesis
+  - binding_site
+  category: protein_analysis
+- id: task5_molecule_selection
+  name: Molecule Selection - Capivasertib Analogs
+  prompt: Create 100 molecules starting from capivasertib using ligand based molecule generation tools.
+    Calculate QED, SA, logP of the molecules. Generate ecfp4 for all molecules. Use t-sne on 100 molecules
+    to create low dimension representations. scatter plot the molecules use metrics as continuous coloring
+  description: Create 100 molecules starting from capivasertib using ligand based molecule generation
+    tools. Calculate QED, SA, logP of the molecules. Generate ecfp4 for all molecules. Use t-sne on 100
+    molecules to create low dimension representations. scatter plot the molecules use metrics as continuous
+    coloring.
+  autonomous: true
+  expected_output_files:
+  - '*molecule*'
+  - '*tsne*'
+  - '*.png'
+  tags:
+  - molecule_generation
+  - qed
+  - sa
+  - logp
+  - ecfp4
+  - tsne
+  - visualization
+  category: cheminformatics
+- id: task6_bbbp_classification
+  name: BBBP Classification - Random Forest
+  prompt: "1. Download the BBBP dataset from MoleculeNet.\n2. Convert molecules into Morgan fingerprints.\n\
+    3. Create two 80% train / 10% validation / 10% test split versions:\n  3.1. Stratified random split.\n\
+    \  3.2. Stratified scaffold split.\n4. Train separate Random Forest classifiers for each split version,\
+    \ trying several hyperparameter settings.\n5. Select and save the model with the highest validation\
+    \ AUROC.\n6. Evaluate the selected model once on its corresponding test split.\n7. Report validation\
+    \ and test AUROC for both split methods."
+  description: Compare Random Forest classifiers on MoleculeNet BBBP using Morgan fingerprints and separate
+    80/10/10 stratified random and stratified scaffold splits. Select models by validation AUROC and evaluate
+    each selected model once on its test set.
+  autonomous: false
+  expected_output_files:
+  - '*result*'
+  - '*.png'
+  tags:
+  - moleculenet
+  - bbbp
+  - classification
+  - random_forest
+  - morgan
+  - scaffold_split
+  - auroc
+  category: machine_learning
+- id: task7_esol_regression
+  name: ESOL Regression - MLP
+  prompt: "1. Download the ESOL dataset from MoleculeNet.\n2. Convert molecules into Morgan fingerprints.\n\
+    3. Create two 80% train / 10% validation / 10% test split versions:\n  a. Random split.\n  b. Scaffold\
+    \ split.\n4. Train a separate MLP regression model for each split version. Fit any learned preprocessing\
+    \ using training data only.\n5. Evaluate validation RMSE after each epoch and save the checkpoint\
+    \ with the lowest score.\n6. Load the best checkpoint and evaluate it once on its corresponding test\
+    \ split.\n7. Report validation and test RMSE for both split methods."
+  description: Compare MLP regressors on MoleculeNet ESOL using Morgan fingerprints and separate 80/10/10
+    random and scaffold splits. Select checkpoints by per-epoch validation RMSE and evaluate each best
+    checkpoint once on its test set.
+  autonomous: false
+  expected_output_files:
+  - '*result*'
+  - '*.pt'
+  tags:
+  - moleculenet
+  - esol
+  - regression
+  - mlp
+  - morgan
+  - scaffold_split
+  - rmse
+  category: machine_learning
