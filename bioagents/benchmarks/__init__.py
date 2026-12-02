@@ -1,29 +1,27 @@
 """Benchmark framework for BioAgents evaluation."""
 
-from bioagents.benchmarks.loader import (
-    get_tasks_by_type,
-    iter_tasks,
-    load_stella_tasks,
+from bioagents.benchmarks.experiment_runner import run_experiment
+from bioagents.benchmarks.runner import run_use_case
+from bioagents.benchmarks.use_case_loader import (
+    load_use_cases_from_dir,
+    load_use_cases_from_file,
 )
-from bioagents.benchmarks.models import (
-    BenchmarkResult,
-    STELLAEvaluationScore,
-    STELLATask,
-)
-from bioagents.benchmarks.runner import run_benchmark_task
-from bioagents.benchmarks.stella_evaluator import (
-    evaluate_task_stella,
-    load_evaluation_criteria,
+from bioagents.benchmarks.use_case_models import (
+    ExperimentConfig,
+    ExperimentRun,
+    FailureMode,
+    RunResult,
+    UseCase,
 )
 
 __all__ = [
-    "BenchmarkResult",
-    "STELLAEvaluationScore",
-    "STELLATask",
-    "evaluate_task_stella",
-    "get_tasks_by_type",
-    "iter_tasks",
-    "load_evaluation_criteria",
-    "load_stella_tasks",
-    "run_benchmark_task",
+    "ExperimentConfig",
+    "ExperimentRun",
+    "FailureMode",
+    "RunResult",
+    "UseCase",
+    "load_use_cases_from_dir",
+    "load_use_cases_from_file",
+    "run_experiment",
+    "run_use_case",
 ]

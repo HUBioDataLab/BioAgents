@@ -38,9 +38,6 @@ from bioagents.agents.tool_validator_agent import create_tool_validator_agent
 from bioagents.agents.transcriptomics_agent import create_transcriptomics_agent
 from bioagents.agents.visualization_agent import create_visualization_agent
 from bioagents.agents.web_browser_agent import create_web_browser_agent
-from bioagents.learning.ace_integration import (
-    track_agent_execution,
-)
 from bioagents.references.reference_extractor import extract_references_from_messages
 from bioagents.references.reference_manager import ReferenceManager
 from bioagents.tools.agent_manifest import build_agent_tool_map
@@ -543,8 +540,6 @@ def agent_node(state, agent, name):
         if refs:
             state["references"].add_references(refs)
             logger.info(f"Extracted {len(refs)} references from {name} agent")
-
-    track_agent_execution(state, result, name)
 
     return result
 

@@ -632,48 +632,6 @@ def load_prompt(prompt_name: str) -> str:
 
     base_prompt = _loader.load_prompt(prompt_name)
 
-    try:
-        from bioagents.learning import is_ace_enabled
-        from bioagents.learning.playbook_manager import _parse_playbook_line, load_playbook
-
-        if is_ace_enabled():
-            playbook = load_playbook(prompt_name)
-
-            # Playbook bullet format: [id] helpful=X harmful=Y :: content
-            import re
-
-            has_bullets = bool(re.search(r"\[[^\]]+\]\s*helpful=\d+\s*harmful=\d+\s*::", playbook))
-
-            if has_bullets:
-                playbook_lines = playbook.strip().split("\n")
-                filtered_bullets = []
-
-                for line in playbook_lines:
-                    if line.strip().startswith("#") or not line.strip():
-                        continue
-
-                    parsed = _parse_playbook_line(line)
-                    if parsed:
-                        helpful = parsed.get("helpful", 0) or 0
-                        harmful = parsed.get("harmful", 0) or 0
-                        content_str = parsed.get("content", "")
-                        content = content_str.strip() if isinstance(content_str, str) else ""
-
-                        if content and helpful > harmful:
-                            bullet_id = parsed.get("id", "") or ""
-                            score = helpful - harmful
-                            formatted = f"[{bullet_id}] (helpful: {helpful}, harmful: {harmful}, score: {score}) - {content}"
-                            filtered_bullets.append(formatted)
-
-                if filtered_bullets:
-                    playbook_section = "\n\n## Learned Best Practices (from ACE)\n\n"
-                    playbook_section += "The following strategies and insights have been learned from previous executions:\n\n"
-                    playbook_section += "\n".join(f"- {bullet}" for bullet in filtered_bullets)
-                    base_prompt += playbook_section
-
-    except Exception:  # nosec B110
-        pass
-
     return base_prompt
 
 

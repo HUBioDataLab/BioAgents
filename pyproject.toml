@@ -109,11 +109,6 @@ dev = [
 target-version = "py312"
 line-length = 100
 extend-exclude = [
-    "DeepLearningExamples",
-    "DEEPScreen2",
-    "RFdiffusion",
-    "ProteinMPNN",
-    "ace",
     ".venv",
 ]
 
