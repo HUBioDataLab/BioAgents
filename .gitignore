@@ -288,3 +288,6 @@ bioagents/tools/custom_tools/.registry.json*.tmp
 /.agents/
 /.codex/
 /.aws/
+
+# benchmark run outputs
+runs/
