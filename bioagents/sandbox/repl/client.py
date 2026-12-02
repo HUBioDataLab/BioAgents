@@ -1,0 +1,278 @@
+"""Host-side client for the sandbox REPL server.
+
+The timeout rule here is the reason this package exists.
+
+The previous substrate had a single budget and treated *no completion message
+yet* as *possibly dead*, so it killed cells that had already finished — 4,911s of
+one benchmark sweep went to cells whose identical re-run took under five
+seconds, and whose output files were already on disk.
+
+This client separates the two questions:
+
+``silence_timeout``
+    How long to tolerate hearing **nothing at all**. A live execution heartbeats
+    every second, so silence means the interpreter is wedged or gone. Short.
+
+``budget``
+    A hard wall-clock cap on one cell, regardless of liveness. Long, and the
+    only thing that may cut short a healthy execution.
+
+Every frame — heartbeat, stdout, stderr — resets the silence timer. Slowness
+alone can therefore never be mistaken for death.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from bioagents.sandbox.repl.protocol import (
+    DEFAULT_PORT,
+    DEFAULT_SILENCE_TIMEOUT_SEC,
+    Frame,
+    Op,
+    Status,
+    decode,
+    encode,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+#: Cap on one cell when the caller does not set one.
+DEFAULT_BUDGET_SEC = 1800.0
+
+
+class ReplError(RuntimeError):
+    """The REPL connection failed, as opposed to the user's code failing."""
+
+
+class ReplSilenceTimeout(ReplError):
+    """No frame of any kind arrived within ``silence_timeout``."""
+
+
+class ReplBudgetExceeded(ReplError):
+    """The cell was still alive but exceeded its hard wall-clock budget."""
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    """Outcome of one cell.
+
+    ``status`` is one of ``Status.OK``, ``Status.ERROR`` or
+    ``Status.FINAL_ANSWER``; a transport failure raises instead.
+    """
+
+    status: str
+    value: Any = None
+    stdout: str = ""
+    stderr: str = ""
+    traceback: str | None = None
+    elapsed: float = 0.0
+    heartbeats: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.status in (Status.OK, Status.FINAL_ANSWER)
+
+    @property
+    def is_final_answer(self) -> bool:
+        return self.status == Status.FINAL_ANSWER
+
+
+@dataclass
+class _Accumulator:
+    """Collects streamed frames for one request."""
+
+    stdout: list[str] = field(default_factory=list)
+    stderr: list[str] = field(default_factory=list)
+    heartbeats: int = 0
+
+
+class ReplClient:
+    """Connects to one in-container REPL server.
+
+    Usage::
+
+        with ReplClient(port=8899) as repl:
+            result = repl.execute("print('hi')", budget=60)
+    """
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = DEFAULT_PORT,
+        *,
+        connect_timeout: float = 30.0,
+        silence_timeout: float = DEFAULT_SILENCE_TIMEOUT_SEC,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.connect_timeout = connect_timeout
+        self.silence_timeout = silence_timeout
+        self._sock: socket.socket | None = None
+        self._buffer = b""
+
+    # -- connection -----------------------------------------------------
+
+    def connect(self, *, retries: int = 60, retry_delay: float = 0.5) -> None:
+        """Open the connection, retrying while the container comes up."""
+        last: OSError | None = None
+        for _ in range(retries):
+            try:
+                self._sock = socket.create_connection(
+                    (self.host, self.port), timeout=self.connect_timeout
+                )
+                return
+            except OSError as exc:
+                last = exc
+                time.sleep(retry_delay)
+        raise ReplError(f"Could not reach the REPL at {self.host}:{self.port}: {last}")
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+
+    def __enter__(self) -> ReplClient:
+        if self._sock is None:
+            self.connect()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    # -- operations -----------------------------------------------------
+
+    def ping(self, timeout: float = 5.0) -> bool:
+        """Return True if the server answers within *timeout*."""
+        self._send({"op": Op.PING, "id": uuid.uuid4().hex})
+        try:
+            for frame in self._frames(deadline=time.monotonic() + timeout):
+                if frame.get("type") == Frame.PONG:
+                    return True
+        except ReplError:
+            return False
+        return False
+
+    def reset(self) -> None:
+        """Discard the remote namespace."""
+        request_id = uuid.uuid4().hex
+        self._send({"op": Op.RESET, "id": request_id})
+        for frame in self._frames(deadline=time.monotonic() + self.silence_timeout):
+            if frame.get("type") == Frame.RESULT:
+                return
+
+    def execute(
+        self,
+        code: str,
+        *,
+        budget: float = DEFAULT_BUDGET_SEC,
+        on_output: Callable[[str, str], None] | None = None,
+    ) -> ExecResult:
+        """Run *code* remotely and return its outcome.
+
+        Args:
+            code: Source to execute in the persistent namespace.
+            budget: Hard wall-clock cap. Only this may cut short a live cell.
+            on_output: Called as ``(kind, text)`` for each stdout/stderr chunk,
+                so callers can stream progress to a UI.
+
+        Raises:
+            ReplSilenceTimeout: nothing arrived for ``silence_timeout`` seconds,
+                meaning the interpreter is wedged or gone.
+            ReplBudgetExceeded: the cell was alive but ran past *budget*.
+        """
+        request_id = uuid.uuid4().hex
+        self._send({"op": Op.EXEC, "id": request_id, "code": code})
+
+        acc = _Accumulator()
+        started = time.monotonic()
+        hard_deadline = started + budget
+
+        while True:
+            silence_deadline = time.monotonic() + self.silence_timeout
+            frame = self._next_frame(min(silence_deadline, hard_deadline))
+
+            if frame is None:
+                if time.monotonic() >= hard_deadline:
+                    raise ReplBudgetExceeded(
+                        f"Cell exceeded its {budget:g}s budget while still alive "
+                        f"(last heartbeat {acc.heartbeats}). Partial output kept."
+                    )
+                raise ReplSilenceTimeout(
+                    f"No frame from the sandbox for {self.silence_timeout:g}s; the "
+                    f"interpreter is unresponsive after {time.monotonic() - started:.1f}s."
+                )
+
+            kind = frame.get("type")
+            if kind == Frame.HEARTBEAT:
+                acc.heartbeats += 1
+            elif kind in (Frame.STDOUT, Frame.STDERR):
+                text = str(frame.get("data", ""))
+                (acc.stdout if kind == Frame.STDOUT else acc.stderr).append(text)
+                if on_output is not None:
+                    on_output(kind, text)
+            elif kind == Frame.RESULT:
+                return ExecResult(
+                    status=str(frame.get("status", Status.ERROR)),
+                    value=frame.get("value"),
+                    stdout="".join(acc.stdout),
+                    stderr="".join(acc.stderr),
+                    traceback=frame.get("traceback"),
+                    elapsed=float(frame.get("elapsed", time.monotonic() - started)),
+                    heartbeats=acc.heartbeats,
+                )
+
+    # -- framing --------------------------------------------------------
+
+    def _send(self, message: dict[str, Any]) -> None:
+        if self._sock is None:
+            raise ReplError("REPL client is not connected")
+        try:
+            self._sock.sendall(encode(message))
+        except OSError as exc:
+            raise ReplError(f"Could not send to the sandbox REPL: {exc}") from exc
+
+    def _next_frame(self, deadline: float) -> dict[str, Any] | None:
+        """Return the next frame, or None if *deadline* passes first."""
+        if self._sock is None:
+            raise ReplError("REPL client is not connected")
+
+        while True:
+            newline = self._buffer.find(b"\n")
+            if newline >= 0:
+                line, self._buffer = self._buffer[:newline], self._buffer[newline + 1 :]
+                if not line.strip():
+                    continue
+                try:
+                    return decode(line)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    raise ReplError(f"Malformed frame from the sandbox: {exc}") from exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self._sock.settimeout(remaining)
+            try:
+                chunk = self._sock.recv(65536)
+            except TimeoutError:
+                return None
+            except OSError as exc:
+                raise ReplError(f"Sandbox REPL connection failed: {exc}") from exc
+            if not chunk:
+                raise ReplError("Sandbox REPL closed the connection")
+            self._buffer += chunk
+
+    def _frames(self, deadline: float) -> Iterator[dict[str, Any]]:
+        while True:
+            frame = self._next_frame(deadline)
+            if frame is None:
+                return
+            yield frame
