@@ -76,6 +76,9 @@ def client(workspace_root: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
             on_event("node_started", {"node_id": "work", "role": "coder", "goal": "g"})
             on_event("code", {"node_id": "work", "step": 1, "code": "print(1)"})
             on_event("node_finished", {"node_id": "work", "detail": "done"})
+            # The real run_task emits this itself; a fake that does not would
+            # hide a double `complete` from the browser.
+            on_event("answer", {"text": "The thing is done."})
         return _Result(task, config.workspace)
 
     monkeypatch.setattr(app_module, "run_task", fake_run)
@@ -430,3 +433,16 @@ def test_health_answers_without_touching_docker_or_a_model(
 
     # Act / Assert
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_the_run_completes_exactly_once(client: TestClient) -> None:
+    # run_task emits its own `answer`; the socket emitted one too, so the
+    # browser received two answers and two `complete` frames for one run.
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w6"})
+        frames = _frames(socket, until="artifact")
+
+    # Assert
+    kinds = [f["type"] for f in frames]
+    assert kinds.count("complete") == 1
+    assert len([f for f in frames if f["type"] == "message" and f.get("agent") == "summary"]) == 1

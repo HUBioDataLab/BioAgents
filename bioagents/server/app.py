@@ -263,14 +263,16 @@ async def _run_over_socket(
 
     def work() -> None:
         try:
-            result = run_task(
+            # run_task emits its own `answer` event through on_event, which is
+            # what closes the run for the client. Emitting one here too sent
+            # the browser a second answer and a second `complete`.
+            run_task(
                 task,
                 RunConfig(workspace=session.workspace, image=image),
                 chat=chat,
                 on_event=emit,
                 blackboard=session.blackboard,
             )
-            emit("answer", {"text": result.answer})
         except Exception as exc:  # the socket must hear about it either way
             logger.exception("run failed")
             emit("run_crashed", {"error": f"{type(exc).__name__}: {exc}"})
