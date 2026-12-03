@@ -1,0 +1,250 @@
+"""Tests for biokit's RCSB PDB access.
+
+Offline. The parsing tests carry the weight: a "ligand" that is really a water
+molecule, or a sequence read from SEQRES rather than the resolved residues,
+produces a number that looks right and is not.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from biokit._http import HttpError
+from biokit.data.pdb import NON_LIGAND_RESIDUES, Ligand, Pdb
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _hetatm(serial: int, atom: str, residue: str, number: int, x: float) -> str:
+    """One HETATM record in real PDB column positions."""
+    return (
+        f"HETATM{serial:5d} {atom:<4} {residue:>3} A{number:4d}    "
+        f"{x:8.3f}{2.0:8.3f}{3.0:8.3f}  1.00 10.00"
+    )
+
+
+_STRUCTURE = "\n".join(
+    [
+        "ATOM      1  N   MET A   1      11.104  13.207  10.000  1.00 20.00           N",
+        "ATOM      2  CA  MET A   1      12.104  13.207  10.000  1.00 20.00           C",
+        "ATOM      3  CA  GLY A   2      13.104  13.207  10.000  1.00 20.00           C",
+        "ATOM      4  CA  TRP B   1      14.104  13.207  10.000  1.00 20.00           C",
+        _hetatm(10, "O", "HOH", 201, 20.0),
+        _hetatm(11, "ZN", "ZN", 202, 21.0),
+        *[_hetatm(20 + i, f"C{i}", "LIG", 301, 1.0 + i) for i in range(8)],
+        *[_hetatm(40 + i, f"C{i}", "FRG", 302, 5.0 + i) for i in range(3)],
+        "END",
+    ]
+)
+
+
+class _Recorder:
+    def __init__(self, text: str = "", payloads: dict[str, Any] | None = None) -> None:
+        self.text = text
+        self.payloads = payloads or {}
+        self.calls: list[str] = []
+        self.error: HttpError | None = None
+
+    def get_text(self, url: str, params: Any = None, **_: Any) -> str:
+        self.calls.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+    def get_json(self, url: str, params: Any = None, **_: Any) -> Any:
+        self.calls.append(url)
+        if self.error is not None:
+            raise self.error
+        for suffix, payload in self.payloads.items():
+            if suffix in url:
+                return payload
+        return {}
+
+
+@pytest.fixture
+def pdb() -> Pdb:
+    client = Pdb()
+    client.http = _Recorder(text=_STRUCTURE)  # type: ignore[assignment]
+    return client
+
+
+# -- fetching -----------------------------------------------------------
+
+
+def test_a_bad_identifier_is_refused_before_any_request(pdb: Pdb) -> None:
+    # The old tool silently requested a URL built from a missing argument.
+    with pytest.raises(ValueError, match="not a PDB id"):
+        pdb.fetch("hemoglobin")
+    assert pdb.http.calls == []  # type: ignore[attr-defined]
+
+
+def test_an_identifier_is_case_insensitive(pdb: Pdb) -> None:
+    pdb.fetch("4GV1")
+    assert pdb.http.calls[0].endswith("/4gv1.pdb")  # type: ignore[attr-defined]
+
+
+def test_an_unknown_format_is_refused(pdb: Pdb) -> None:
+    with pytest.raises(ValueError, match="fmt must be"):
+        pdb.fetch("4gv1", fmt="mmtf")
+
+
+def test_a_missing_legacy_pdb_file_suggests_cif(pdb: Pdb) -> None:
+    # Arrange: large structures exist only as mmCIF, and the raw 404 says so
+    # nowhere an agent can act on.
+    pdb.http.error = HttpError("not found", status=404)  # type: ignore[attr-defined]
+
+    # Act / Assert
+    with pytest.raises(HttpError, match="fmt='cif'"):
+        pdb.fetch("6yyt")
+
+
+def test_a_cif_404_is_not_rewritten(pdb: Pdb) -> None:
+    pdb.http.error = HttpError("not found", status=404)  # type: ignore[attr-defined]
+    with pytest.raises(HttpError, match="not found"):
+        pdb.fetch("6yyt", fmt="cif")
+
+
+def test_save_writes_the_structure_and_returns_the_path(pdb: Pdb, tmp_path: Path) -> None:
+    # Act
+    path = pdb.save("4gv1", tmp_path / "work")
+
+    # Assert
+    assert path.name == "4GV1.pdb"
+    assert path.read_text(encoding="utf-8") == _STRUCTURE
+
+
+# -- chains -------------------------------------------------------------
+
+
+def test_chain_sequences_are_read_per_chain(pdb: Pdb) -> None:
+    # Act
+    chains = Pdb.chain_sequences(_STRUCTURE)
+
+    # Assert
+    assert chains == {"A": "MG", "B": "W"}
+
+
+def test_duplicate_atoms_of_one_residue_count_once(pdb: Pdb) -> None:
+    # Arrange: MET has two atom records above; the sequence must not say "MM".
+    assert Pdb.chain_sequences(_STRUCTURE)["A"].count("M") == 1
+
+
+def test_modified_selenomethionine_reads_as_methionine() -> None:
+    line = "HETATM    1  CA  MSE A   1      11.1  13.2  10.0  1.00 20.00           C"
+    assert Pdb.chain_sequences(line) == {"A": "M"}
+
+
+def test_an_unparsable_residue_number_is_skipped() -> None:
+    line = "ATOM      1  CA  ALA A   ??      11.1  13.2  10.0  1.00 20.00           C"
+    assert Pdb.chain_sequences(line) == {}
+
+
+# -- ligands ------------------------------------------------------------
+
+
+def test_water_and_ions_are_not_ligands(pdb: Pdb) -> None:
+    # Act
+    names = {lig.residue_name for lig in Pdb.ligands(_STRUCTURE)}
+
+    # Assert
+    assert "HOH" not in names
+    assert "ZN" not in names
+
+
+def test_buffer_fragments_are_filtered_by_atom_count(pdb: Pdb) -> None:
+    # Act — FRG has 3 atoms, below the drug-like default.
+    assert {lig.residue_name for lig in Pdb.ligands(_STRUCTURE)} == {"LIG"}
+
+
+def test_lowering_min_atoms_admits_the_fragment() -> None:
+    names = {lig.residue_name for lig in Pdb.ligands(_STRUCTURE, min_atoms=2)}
+    assert names == {"LIG", "FRG"}
+
+
+def test_ligands_come_back_largest_first() -> None:
+    ligands = Pdb.ligands(_STRUCTURE, min_atoms=1)
+    counts = [lig.atom_count for lig in ligands]
+    assert counts == sorted(counts, reverse=True)
+
+
+def test_the_solvent_filter_covers_the_usual_suspects() -> None:
+    for residue in ("HOH", "SO4", "GOL", "EDO", "DMS"):
+        assert residue in NON_LIGAND_RESIDUES
+
+
+def test_heavy_atom_count_excludes_hydrogens() -> None:
+    # Arrange
+    ligand = Ligand(
+        residue_name="LIG",
+        chain="A",
+        residue_number=1,
+        atom_count=3,
+        atoms=(("C1", 0.0, 0.0, 0.0), ("H1", 1.0, 0.0, 0.0), ("O1", 2.0, 0.0, 0.0)),
+    )
+
+    # Act / Assert
+    assert ligand.heavy_atom_count == 2
+
+
+def test_a_ligand_renders_back_to_parsable_hetatm_records() -> None:
+    # Arrange
+    original = Pdb.ligands(_STRUCTURE)[0]
+
+    # Act — round-trip it through the renderer.
+    reparsed = Pdb.ligands(original.to_pdb_block(), min_atoms=1)[0]
+
+    # Assert
+    assert reparsed.residue_name == original.residue_name
+    assert reparsed.atom_count == original.atom_count
+    assert reparsed.atoms[0][1] == pytest.approx(original.atoms[0][1])
+
+
+# -- metadata -----------------------------------------------------------
+
+
+def test_entry_metadata_uppercases_the_identifier() -> None:
+    client = Pdb()
+    client.http = _Recorder(payloads={"entry": {"rcsb_id": "4GV1"}})  # type: ignore[assignment]
+    client.entry_metadata("4gv1")
+    assert client.http.calls[0].endswith("/entry/4GV1")  # type: ignore[attr-defined]
+
+
+def test_stereochemistry_is_preferred_when_rcsb_offers_both() -> None:
+    # A co-folding run that loses stereochemistry predicts the wrong enantiomer.
+    client = Pdb()
+    client.http = _Recorder(  # type: ignore[assignment]
+        payloads={
+            "chemcomp": {
+                "rcsb_chem_comp_descriptor": {"SMILES": "CC(N)C", "SMILES_stereo": "C[C@H](N)C"}
+            }
+        }
+    )
+    assert client.ligand_smiles("ALA") == "C[C@H](N)C"
+
+
+def test_plain_smiles_is_used_when_there_is_no_stereo_form() -> None:
+    client = Pdb()
+    client.http = _Recorder(  # type: ignore[assignment]
+        payloads={"chemcomp": {"rcsb_chem_comp_descriptor": {"SMILES": "CCO"}}}
+    )
+    assert client.ligand_smiles("EOH") == "CCO"
+
+
+def test_an_unknown_component_returns_none_rather_than_raising() -> None:
+    client = Pdb()
+    recorder = _Recorder()
+    recorder.error = HttpError("missing", status=404)
+    client.http = recorder  # type: ignore[assignment]
+    assert client.ligand_smiles("ZZZ") is None
+
+
+def test_a_server_error_on_a_component_still_propagates() -> None:
+    client = Pdb()
+    recorder = _Recorder()
+    recorder.error = HttpError("boom", status=500, transient=True)
+    client.http = recorder  # type: ignore[assignment]
+    with pytest.raises(HttpError):
+        client.ligand_smiles("LIG")

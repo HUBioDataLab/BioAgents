@@ -241,15 +241,17 @@ class HttpClient:
         headers: Mapping[str, str] | None = None,
     ) -> str:
         """GET *url* and return the body as text, with retries and caching."""
-        return self._request(
-            "GET",
-            url,
-            params=params,
-            timeout=timeout,
-            budget=budget,
-            cache_ttl=cache_ttl,
-            headers=headers,
-            parse=lambda body: body,
+        return str(
+            self._request(
+                "GET",
+                url,
+                params=params,
+                timeout=timeout,
+                budget=budget,
+                cache_ttl=cache_ttl,
+                headers=headers,
+                parse=lambda body: body,
+            )
         )
 
     def post_text(
@@ -262,15 +264,17 @@ class HttpClient:
         headers: Mapping[str, str] | None = None,
     ) -> str:
         """POST form *data* and return the body as text. Never cached."""
-        return self._request(
-            "POST",
-            url,
-            data=data,
-            timeout=timeout,
-            budget=budget,
-            cache_ttl=None,
-            headers=headers,
-            parse=lambda body: body,
+        return str(
+            self._request(
+                "POST",
+                url,
+                data=data,
+                timeout=timeout,
+                budget=budget,
+                cache_ttl=None,
+                headers=headers,
+                parse=lambda body: body,
+            )
         )
 
     def _request(

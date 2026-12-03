@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from biokit._http import HttpClient
+from biokit._http import HttpClient, Page
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,6 +21,9 @@ HOST = "rest.uniprot.org"
 #: Feature types that mark a residue as part of a ligand-binding pocket.
 #: Task 4 needed exactly this set to pick residues for saturation mutagenesis.
 BINDING_FEATURE_TYPES = frozenset({"Binding site", "Active site", "Site"})
+
+#: UniProt refuses a page larger than this.
+MAX_PAGE_SIZE = 500
 
 
 class UniProt:
@@ -109,41 +112,50 @@ class UniProt:
         *,
         reviewed: bool = True,
         organism: str | None = None,
+        fields: str | None = None,
         max_records: int = 100,
-        max_pages: int = 5,
-    ) -> Any:
-        """Search UniProtKB, capped.
+    ) -> Page:
+        """Search UniProtKB, capped at a single page.
+
+        UniProt paginates by an opaque cursor carried in a ``Link`` header, not
+        by offset. Rather than pretend to follow it, this reads exactly one page
+        and reports ``truncated`` when the page came back full — the caller is
+        then told to narrow the query, which is the right move anyway: task 3
+        needed *the* reviewed monkeypox proteome, not a walk of all of UniProt.
 
         Args:
             query: UniProt query syntax, e.g. ``monkeypox AND virus``.
             reviewed: Restrict to Swiss-Prot. Task 3 required this filter.
             organism: Optional organism name added to the query.
-            max_records: Hard cap on records returned.
-            max_pages: Hard cap on requests issued.
+            fields: Optional comma-separated column list to narrow the payload.
+            max_records: Hard cap on records returned (UniProt allows 500).
+
+        Returns:
+            A :class:`Page` whose ``total`` is None — UniProt reports it in a
+            header this reader does not surface.
         """
+        if max_records <= 0:
+            raise ValueError("max_records must be positive")
+        size = min(int(max_records), MAX_PAGE_SIZE)
+
         terms = [query]
         if reviewed:
             terms.append("reviewed:true")
         if organism:
             terms.append(f'organism_name:"{organism}"')
         full_query = " AND ".join(f"({t})" for t in terms)
-        page_size = min(500, max_records)
 
-        def fetch(page_index: int) -> tuple[list[Any], int | None, bool]:
-            data = self.http.get_json(
-                f"{BASE_URL}/uniprotkb/search",
-                {
-                    "query": full_query,
-                    "format": "json",
-                    "size": page_size,
-                    "cursor": None if page_index == 0 else self._cursors.get(page_index),
-                },
-                cache_ttl=86_400,
-            )
-            results = list(data.get("results") or [])
-            # UniProt paginates by cursor in a Link header, which this simple
-            # reader does not follow; one page is the honest limit here.
-            return results, None, False
+        params: dict[str, Any] = {"query": full_query, "format": "json", "size": size}
+        if fields:
+            params["fields"] = fields
 
-        self._cursors: dict[int, str] = {}
-        return self.http.paginate(fetch, max_records=max_records, max_pages=max_pages)
+        data = self.http.get_json(f"{BASE_URL}/uniprotkb/search", params, cache_ttl=86_400)
+        results = list((data or {}).get("results") or [])
+        full = len(results) >= size
+        return Page(
+            records=results,
+            total=None,
+            truncated=full,
+            pages_fetched=1,
+            cap_reason=f"max_records={size}" if full else None,
+        )

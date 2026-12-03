@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from biokit._http import HttpClient, HttpError, Page
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 BASE_URL = "https://www.ebi.ac.uk/chembl/api/data"
@@ -58,7 +59,7 @@ def is_chembl_id(value: str) -> bool:
     return bool(_CHEMBL_ID_RE.match(str(value).strip().upper()))
 
 
-def normalise_activity_types(activity_types: str | list[str]) -> list[str]:
+def normalise_activity_types(activity_types: str | Sequence[str]) -> list[str]:
     """Map user spellings onto ChEMBL's, preserving order and dropping blanks."""
     raw = activity_types.split(",") if isinstance(activity_types, str) else list(activity_types)
     out: list[str] = []
@@ -222,7 +223,7 @@ class Chembl:
         self,
         target_chembl_id: str,
         *,
-        activity_types: str | list[str] = "IC50",
+        activity_types: str | Sequence[str] = "IC50",
         max_value_nM: float | None = None,
         max_records: int = 1000,
         max_pages: int = 10,
@@ -298,7 +299,7 @@ class Chembl:
         *,
         limit: int = 10,
         max_value_nM: float = 1000.0,
-        activity_types: str | list[str] = ("IC50", "Ki", "Kd"),
+        activity_types: str | Sequence[str] = ("IC50", "Ki", "Kd"),
     ) -> list[dict[str, Any]]:
         """Return the *limit* most potent inhibitors of a target, with SMILES.
 

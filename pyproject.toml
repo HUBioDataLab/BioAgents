@@ -68,6 +68,10 @@ dependencies = [
     # discovery workflow nodes. It was never declared, so it only worked where someone
     # had installed it by hand and a clean sync silently broke docking.
     "rdkit>=2024.3.1",
+    # Scaffold-split model training and t-SNE embedding (benchmark tasks 5, 6 and 7).
+    # Every one of those tasks needs it and it was never declared, so the scaffold
+    # baselines only ran where someone had pip-installed it by hand.
+    "scikit-learn>=1.5.0",
 ]
 # Note: rdkit-agent (Node.js CLI) must be installed separately:
 #   npm install -g rdkit-agent
@@ -168,6 +172,7 @@ module = [
     "langchain.*",
     "rdkit.*",
     "sascorer.*",
+    "sklearn.*",
     "transformers.*",
     "langchain_google_genai.*",
     "langgraph.*",

@@ -106,7 +106,7 @@ class Ligand:
         lines = []
         for index, (name, x, y, z) in enumerate(self.atoms, start=1):
             lines.append(
-                f"HETATM{index:5d} {name:<4}{self.residue_name:>3} {self.chain}"
+                f"HETATM{index:5d} {name:<4} {self.residue_name:>3} {self.chain}"
                 f"{self.residue_number:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
             )
         return "\n".join(lines) + "\nEND\n"
