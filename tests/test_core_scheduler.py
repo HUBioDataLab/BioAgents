@@ -415,17 +415,66 @@ def _one_node(budget: float, attempts: int = 2) -> TaskGraph:
     )
 
 
-def test_a_retry_is_funded_from_what_is_left_of_the_run() -> None:
-    # Arrange: two attempts at 600s each would take 1200s out of a 900s run.
+def test_a_sole_node_gets_the_whole_run_rather_than_the_planners_guess() -> None:
+    # The first real benchmark run stopped at the planner's 1200s estimate
+    # inside an 1800s run, then redid the work on a retry. The estimate is a
+    # guess made before anything ran; the cap is the run budget.
     clock = _Clock()
     spy = _BudgetSpy(clock)
 
     # Act
+    Scheduler(_one_node(1200.0), spy, budget_sec=1800.0, clock=clock).run()
+
+    # Assert
+    assert spy.budgets == [1800.0]
+    assert clock.now <= 1800.0
+
+
+def test_a_node_that_fails_fast_still_has_room_to_retry() -> None:
+    # Arrange
+    clock = _Clock()
+
+    class _FailFast:
+        def __init__(self) -> None:
+            self.budgets: list[float] = []
+
+        def __call__(self, node: Node, context: str, *, budget: float) -> NodeResult:
+            self.budgets.append(budget)
+            clock.now += 10.0  # dies almost immediately
+            return NodeResult(ok=False, summary="import error")
+
+    spy = _FailFast()
+
+    # Act
     Scheduler(_one_node(600.0), spy, budget_sec=900.0, clock=clock).run()
 
-    # Assert — the second attempt gets the 300s that are actually left.
-    assert spy.budgets == [600.0, 300.0]
-    assert clock.now <= 900.0
+    # Assert — the retry gets what the first attempt did not use.
+    assert spy.budgets == [900.0, 890.0]
+
+
+def test_a_node_reserves_what_its_dependents_will_need() -> None:
+    # Arrange: work -> report, so `work` must not eat the whole run.
+    clock = _Clock()
+    spy = _BudgetSpy(clock)
+    graph = TaskGraph(
+        nodes=(
+            Node(id="work", role="coder", goal="g", budget_sec=300.0, max_attempts=1),
+            Node(
+                id="report",
+                role="reporter",
+                goal="g",
+                depends_on=("work",),
+                budget_sec=400.0,
+                max_attempts=1,
+            ),
+        )
+    )
+
+    # Act
+    Scheduler(graph, spy, budget_sec=1000.0, clock=clock).run()
+
+    # Assert — 1000 less the 400 `report` will need.
+    assert spy.budgets[0] == 600.0
 
 
 def test_a_node_does_not_retry_once_the_run_budget_is_gone() -> None:
@@ -436,7 +485,7 @@ def test_a_node_does_not_retry_once_the_run_budget_is_gone() -> None:
     # Act
     report = Scheduler(_one_node(600.0), spy, budget_sec=600.0, clock=clock).run()
 
-    # Assert — one attempt, then the run's cap stops it.
+    # Assert — one attempt, which used the run, then nothing left to retry on.
     assert spy.budgets == [600.0]
     assert report.failed == ("work",)
 
@@ -451,13 +500,13 @@ def test_the_run_reports_the_attempts_it_actually_made() -> None:
     assert report.outcomes[0].attempts == 1
 
 
-def test_a_node_that_fits_twice_still_gets_both_attempts() -> None:
-    # The cap must not cost a retry the run could afford.
+def test_a_run_never_overruns_its_cap_however_the_budgets_fall() -> None:
+    # The one invariant that must hold whatever the planner guessed.
     clock = _Clock()
     spy = _BudgetSpy(clock)
 
     # Act
-    Scheduler(_one_node(300.0), spy, budget_sec=3600.0, clock=clock).run()
+    Scheduler(_one_node(300.0, attempts=3), spy, budget_sec=1000.0, clock=clock).run()
 
     # Assert
-    assert spy.budgets == [300.0, 300.0]
+    assert clock.now <= 1000.0

@@ -277,19 +277,43 @@ class Scheduler:
                 continue
 
             context = self.blackboard.context_for(node, self.graph)
+            funded = self._funding(node, remaining)
             self._emit("node_started", node_id=node.id, role=node.role, goal=node.goal)
             state.running.add(node.id)
-            dispatched[pool.submit(self._attempt, node, context, deadline)] = node
+            dispatched[pool.submit(self._attempt, node, context, self.clock() + funded)] = node
 
         return dispatched, unfunded
+
+    def _funding(self, node: Node, remaining: float) -> float:
+        """How much wall clock this node may actually use.
+
+        The planner's ``budget_sec`` is a guess made before anything ran, and
+        a node that stops at that guess inside a run with time to spare is
+        pure waste: the first real benchmark run timed out at the planner's
+        1200s inside an 1800s run, then redid the work on a retry.
+
+        So a node gets what the plan can spare — everything left over, minus
+        what the nodes that must run *after* it will need. Nodes that can run
+        beside it reserve nothing, because they share the same wall clock.
+        """
+        reserved = sum(
+            self.graph.by_id[node_id].budget_sec for node_id in self.graph.descendants(node.id)
+        )
+        return max(node.budget_sec, min(remaining, remaining - reserved))
 
     def _attempt(self, node: Node, context: str, deadline: float) -> Outcome:
         """Run one node, retrying up to its own attempt budget.
 
-        Each attempt is funded from what is left of the *run* budget, not from
-        the node's budget alone: two attempts at ``budget_sec`` each would
-        otherwise let one node overrun the whole run's cap, which is exactly
-        the thing the cap exists to prevent.
+        ``deadline`` is this node's allowance, already reduced by what its
+        descendants will need. Each attempt gets whatever is left of it, so a
+        node that fails fast still has room to retry while one that fails slow
+        does not — which is the right answer in both cases.
+
+        The planner's ``budget_sec`` is deliberately *not* a cap here. It is a
+        guess made before anything ran, and the first real benchmark run
+        stopped at that guess inside a run with 600s to spare, then redid the
+        work. The cap on a runaway node is the run budget and the agent's step
+        limit, both of which still apply.
         """
         started = self.clock()
         # The verifier compares against file mtimes, which are wall-clock. The
@@ -302,7 +326,7 @@ class Scheduler:
         made = 0
 
         for attempt in range(1, node.max_attempts + 1):
-            funded = min(node.budget_sec, deadline - self.clock())
+            funded = deadline - self.clock()
             if funded <= 0:
                 detail = detail or "the run budget ran out before this node finished"
                 break
