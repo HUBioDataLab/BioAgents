@@ -279,12 +279,18 @@ class Scheduler:
             context = self.blackboard.context_for(node, self.graph)
             self._emit("node_started", node_id=node.id, role=node.role, goal=node.goal)
             state.running.add(node.id)
-            dispatched[pool.submit(self._attempt, node, context)] = node
+            dispatched[pool.submit(self._attempt, node, context, deadline)] = node
 
         return dispatched, unfunded
 
-    def _attempt(self, node: Node, context: str) -> Outcome:
-        """Run one node, retrying up to its own attempt budget."""
+    def _attempt(self, node: Node, context: str, deadline: float) -> Outcome:
+        """Run one node, retrying up to its own attempt budget.
+
+        Each attempt is funded from what is left of the *run* budget, not from
+        the node's budget alone: two attempts at ``budget_sec`` each would
+        otherwise let one node overrun the whole run's cap, which is exactly
+        the thing the cap exists to prevent.
+        """
         started = self.clock()
         # The verifier compares against file mtimes, which are wall-clock. The
         # scheduler's own clock is monotonic and injectable for tests, so the
@@ -293,10 +299,16 @@ class Scheduler:
         # silently pass.
         wall_started = time.time()
         detail = ""
+        made = 0
 
         for attempt in range(1, node.max_attempts + 1):
+            funded = min(node.budget_sec, deadline - self.clock())
+            if funded <= 0:
+                detail = detail or "the run budget ran out before this node finished"
+                break
+            made = attempt
             try:
-                result = self.executor(node, context, budget=node.budget_sec)
+                result = self.executor(node, context, budget=funded)
             except Exception as exc:  # an executor may raise anything
                 logger.exception("node %s raised", node.id)
                 result = NodeResult(ok=False, summary=f"{type(exc).__name__}: {exc}")
@@ -331,7 +343,7 @@ class Scheduler:
             node_id=node.id,
             role=node.role,
             status="failed",
-            attempts=node.max_attempts,
+            attempts=made,
             elapsed_sec=self.clock() - started,
             detail=detail,
         )

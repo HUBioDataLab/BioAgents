@@ -383,3 +383,81 @@ def test_the_report_serialises_for_a_run_record() -> None:
 def test_outcomes_follow_the_plan_order() -> None:
     report = Scheduler(_DIAMOND, _Recorder()).run()
     assert [o.node_id for o in report.outcomes] == [n.id for n in _DIAMOND.nodes]
+
+
+# -- the run budget is a cap on the run ---------------------------------
+
+
+class _BudgetSpy:
+    """Records the budget each attempt was funded with, and always fails."""
+
+    def __init__(self, clock: Any) -> None:
+        self.clock = clock
+        self.budgets: list[float] = []
+
+    def __call__(self, node: Node, context: str, *, budget: float) -> NodeResult:
+        self.budgets.append(budget)
+        self.clock.now += budget  # the attempt uses everything it was given
+        return NodeResult(ok=False, summary="nothing produced")
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _one_node(budget: float, attempts: int = 2) -> TaskGraph:
+    return TaskGraph(
+        nodes=(Node(id="work", role="coder", goal="g", budget_sec=budget, max_attempts=attempts),)
+    )
+
+
+def test_a_retry_is_funded_from_what_is_left_of_the_run() -> None:
+    # Arrange: two attempts at 600s each would take 1200s out of a 900s run.
+    clock = _Clock()
+    spy = _BudgetSpy(clock)
+
+    # Act
+    Scheduler(_one_node(600.0), spy, budget_sec=900.0, clock=clock).run()
+
+    # Assert — the second attempt gets the 300s that are actually left.
+    assert spy.budgets == [600.0, 300.0]
+    assert clock.now <= 900.0
+
+
+def test_a_node_does_not_retry_once_the_run_budget_is_gone() -> None:
+    # Arrange
+    clock = _Clock()
+    spy = _BudgetSpy(clock)
+
+    # Act
+    report = Scheduler(_one_node(600.0), spy, budget_sec=600.0, clock=clock).run()
+
+    # Assert — one attempt, then the run's cap stops it.
+    assert spy.budgets == [600.0]
+    assert report.failed == ("work",)
+
+
+def test_the_run_reports_the_attempts_it_actually_made() -> None:
+    # A node recorded as having used both attempts, when the budget allowed
+    # one, misreads as a flaky node rather than a short run.
+    clock = _Clock()
+    report = Scheduler(_one_node(600.0), _BudgetSpy(clock), budget_sec=600.0, clock=clock).run()
+
+    # Assert
+    assert report.outcomes[0].attempts == 1
+
+
+def test_a_node_that_fits_twice_still_gets_both_attempts() -> None:
+    # The cap must not cost a retry the run could afford.
+    clock = _Clock()
+    spy = _BudgetSpy(clock)
+
+    # Act
+    Scheduler(_one_node(300.0), spy, budget_sec=3600.0, clock=clock).run()
+
+    # Assert
+    assert spy.budgets == [300.0, 300.0]
