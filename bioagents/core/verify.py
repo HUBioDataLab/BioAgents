@@ -15,6 +15,7 @@ but the file check comes first and costs nothing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,18 @@ class Verdict:
         return self.ok
 
 
+def matches(relative: Path, pattern: str) -> bool:
+    """Whether *relative* satisfies *pattern*.
+
+    The pattern is tried against the file name and against the whole path
+    below the workspace. Where a file sits is the agent's business: a run
+    that wrote ``bbbp/results/metrics.json`` has plainly produced a result,
+    and a name-only match called that a missing deliverable.
+    """
+    text = relative.as_posix()
+    return fnmatch(relative.name, pattern) or fnmatch(text, pattern)
+
+
 def find_deliverables(
     workspace: Path | str, patterns: Sequence[str], *, since: float | None = None
 ) -> dict[str, tuple[Path, ...]]:
@@ -61,22 +74,25 @@ def find_deliverables(
         One entry per pattern, holding the files that matched it.
     """
     root = Path(workspace)
-    out: dict[str, tuple[Path, ...]] = {}
+    out: dict[str, tuple[Path, ...]] = dict.fromkeys(patterns, ())
+    if not root.is_dir():
+        return out
+
+    usable: list[tuple[Path, Path]] = []
+    for path in root.rglob("*"):
+        if not path.is_file() or IGNORED_PARTS & set(path.parts):
+            continue
+        stat = path.stat()
+        if stat.st_size < MIN_DELIVERABLE_BYTES:
+            continue
+        if since is not None and stat.st_mtime < since - 1.0:
+            continue
+        usable.append((path, path.relative_to(root)))
+
     for pattern in patterns:
-        matches: list[Path] = []
-        if root.is_dir():
-            for path in root.rglob(pattern):
-                if not path.is_file():
-                    continue
-                if IGNORED_PARTS & set(path.parts):
-                    continue
-                stat = path.stat()
-                if stat.st_size < MIN_DELIVERABLE_BYTES:
-                    continue
-                if since is not None and stat.st_mtime < since - 1.0:
-                    continue
-                matches.append(path)
-        out[pattern] = tuple(sorted(matches))
+        out[pattern] = tuple(
+            sorted(path for path, relative in usable if matches(relative, pattern))
+        )
     return out
 
 
@@ -155,5 +171,6 @@ __all__ = [
     "Verdict",
     "deliverables_verifier",
     "find_deliverables",
+    "matches",
     "verify_deliverables",
 ]

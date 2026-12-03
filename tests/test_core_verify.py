@@ -177,3 +177,72 @@ def test_the_adapter_passes_a_node_that_delivered(tmp_path: Path) -> None:
     started = time.time()
     (tmp_path / "ranking.csv").write_text("x\n", encoding="utf-8")
     assert deliverables_verifier(tmp_path)(_node("ranking.csv"), started_at=started).ok
+
+
+# -- where a file sits ---------------------------------------------------
+
+
+def test_a_pattern_matches_a_file_in_a_subdirectory(tmp_path: Path) -> None:
+    # The first real benchmark run wrote bbbp/results/metrics.json and was
+    # told it had produced no "*result*".
+    (tmp_path / "bbbp" / "results").mkdir(parents=True)
+    (tmp_path / "bbbp" / "results" / "metrics.json").write_text('{"auroc": 0.9}' * 10)
+
+    # Act
+    found = find_deliverables(tmp_path, ["*result*"])
+
+    # Assert
+    assert [p.name for p in found["*result*"]] == ["metrics.json"]
+
+
+def test_a_name_match_still_works(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "results.csv").write_text("a,b\n" * 20)
+
+    # Act / Assert
+    assert find_deliverables(tmp_path, ["*result*"])["*result*"]
+
+
+def test_an_extension_pattern_reaches_into_subdirectories(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "plots").mkdir()
+    (tmp_path / "plots" / "roc.png").write_bytes(b"\x89PNG" + b"x" * 200)
+
+    # Act / Assert
+    assert find_deliverables(tmp_path, ["*.png"])["*.png"]
+
+
+def test_a_pattern_that_nothing_satisfies_is_still_reported(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "notes.txt").write_text("x" * 100)
+
+    # Act / Assert — an unmatched pattern must appear with no files, not be
+    # missing from the result.
+    assert find_deliverables(tmp_path, ["*.pdb"]) == {"*.pdb": ()}
+
+
+def test_matching_is_not_so_loose_that_anything_counts(tmp_path: Path) -> None:
+    # Arrange: a workspace full of files, none of them a structure.
+    (tmp_path / "data").mkdir()
+    for name in ("a.csv", "b.json", "c.txt"):
+        (tmp_path / "data" / name).write_text("x" * 100)
+
+    # Act / Assert
+    assert find_deliverables(tmp_path, ["*.pdb"])["*.pdb"] == ()
+
+
+def test_a_directory_named_like_the_pattern_does_not_satisfy_it(tmp_path: Path) -> None:
+    # An empty results/ directory is not a result.
+    (tmp_path / "results").mkdir()
+
+    # Act / Assert
+    assert find_deliverables(tmp_path, ["*result*"])["*result*"] == ()
+
+
+def test_hidden_and_ignored_parts_are_still_skipped(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / ".ipynb_checkpoints").mkdir()
+    (tmp_path / ".ipynb_checkpoints" / "results.csv").write_text("x" * 100)
+
+    # Act / Assert
+    assert find_deliverables(tmp_path, ["*result*"])["*result*"] == ()
