@@ -173,6 +173,8 @@ module = [
     "rdkit.*",
     "sascorer.*",
     "sklearn.*",
+    "meeko.*",
+    "vina.*",
     "transformers.*",
     "langchain_google_genai.*",
     "langgraph.*",

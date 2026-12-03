@@ -86,6 +86,22 @@ _THREE_TO_ONE = {
 }
 
 
+def element_of(atom_name: str) -> str:
+    """Infer an element symbol from a PDB atom name.
+
+    Only used when the file omits the element column, which older depositions
+    and most docking outputs do. Without an element RDKit refuses to read the
+    block at all, so guessing badly here is better than not guessing.
+    """
+    name = atom_name.strip()
+    if not name:
+        return "C"
+    if len(name) >= 2 and name[:2].upper() in {"CL", "BR", "ZN", "FE", "MG", "MN", "NA", "SE"}:
+        return name[:2].capitalize()
+    head = name.lstrip("0123456789")
+    return (head[0] if head else "C").upper()
+
+
 @dataclass(frozen=True)
 class Ligand:
     """A non-solvent HETATM group found in a structure."""
@@ -95,19 +111,35 @@ class Ligand:
     residue_number: int
     atom_count: int
     atoms: tuple[tuple[str, float, float, float], ...]
+    #: Element symbol per atom, parallel to ``atoms``. Empty means "infer".
+    elements: tuple[str, ...] = ()
+
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        """Element symbols, inferred from the atom names when absent."""
+        if len(self.elements) == len(self.atoms):
+            return self.elements
+        return tuple(element_of(name) for name, *_ in self.atoms)
 
     @property
     def heavy_atom_count(self) -> int:
         """Atoms excluding hydrogens — the count an RMSD is reported over."""
-        return sum(1 for name, *_ in self.atoms if not name.strip().startswith("H"))
+        return sum(1 for symbol in self.symbols if symbol != "H")
 
     def to_pdb_block(self) -> str:
-        """Render the ligand back out as HETATM records."""
+        """Render the ligand back out as HETATM records.
+
+        The element column (77-78) is written. Omitting it is not cosmetic:
+        RDKit refuses the whole block with "cannot determine element", so a
+        ligand extracted here could not be read back for an RMSD at all.
+        """
         lines = []
+        symbols = self.symbols
         for index, (name, x, y, z) in enumerate(self.atoms, start=1):
             lines.append(
                 f"HETATM{index:5d} {name:<4} {self.residue_name:>3} {self.chain}"
                 f"{self.residue_number:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
+                f"          {symbols[index - 1].upper():>2}"
             )
         return "\n".join(lines) + "\nEND\n"
 
@@ -197,6 +229,7 @@ class Pdb:
                 drug-like ligands.
         """
         groups: dict[tuple[str, str, int], list[tuple[str, float, float, float]]] = {}
+        symbols: dict[tuple[str, str, int], list[str]] = {}
         for line in pdb_text.splitlines():
             if not line.startswith("HETATM"):
                 continue
@@ -210,7 +243,9 @@ class Pdb:
             except ValueError:
                 continue
             atom = line[12:16].strip()
-            groups.setdefault((residue, chain, number), []).append((atom, x, y, z))
+            key = (residue, chain, number)
+            groups.setdefault(key, []).append((atom, x, y, z))
+            symbols.setdefault(key, []).append(line[76:78].strip() or element_of(atom))
 
         found = [
             Ligand(
@@ -219,6 +254,7 @@ class Pdb:
                 residue_number=number,
                 atom_count=len(atoms),
                 atoms=tuple(atoms),
+                elements=tuple(symbols[(residue, chain, number)]),
             )
             for (residue, chain, number), atoms in groups.items()
             if len(atoms) >= min_atoms
