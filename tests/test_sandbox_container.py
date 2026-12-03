@@ -1,0 +1,353 @@
+"""Tests for the sandbox container manager.
+
+Docker is stubbed. What is under test is the startup contract — in particular
+that a container which dies during startup is reported as dead rather than
+waited on, which is the failure the previous executor turned into ten minutes
+of silence.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+from bioagents.sandbox import container as mod
+from bioagents.sandbox.container import Sandbox, SandboxConfig, SandboxError, free_port
+
+
+class _FakeContainer:
+    def __init__(self, log_lines: list[str], statuses: list[str] | None = None) -> None:
+        self._log = "\n".join(log_lines)
+        self._statuses = statuses or ["running"]
+        self.status = self._statuses[0]
+        self.stopped = False
+        self.removed = False
+        self._reloads = 0
+
+    def reload(self) -> None:
+        index = min(self._reloads, len(self._statuses) - 1)
+        self.status = self._statuses[index]
+        self._reloads += 1
+
+    def logs(self, tail: int = 100) -> bytes:
+        return self._log.encode()
+
+    def stop(self, timeout: int = 5) -> None:
+        self.stopped = True
+
+    def remove(self, force: bool = False) -> None:
+        self.removed = True
+
+
+class _FakeDocker:
+    def __init__(self, container: Any, error: Exception | None = None) -> None:
+        self.container = container
+        self.error = error
+        self.run_kwargs: dict[str, Any] = {}
+        self.image: str | None = None
+
+    def from_env(self) -> _FakeDocker:
+        return self
+
+    @property
+    def containers(self) -> _FakeDocker:
+        return self
+
+    def run(self, image: str, **kwargs: Any) -> Any:
+        if self.error is not None:
+            raise self.error
+        self.image = image
+        self.run_kwargs = kwargs
+        return self.container
+
+
+class _FakeRepl:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.connected = False
+        self.closed = False
+        self.executed: list[str] = []
+        self.was_reset = False
+
+    def connect(self, **_: Any) -> None:
+        self.connected = True
+
+    def close(self) -> None:
+        self.closed = True
+
+    def execute(self, code: str, **_: Any) -> str:
+        self.executed.append(code)
+        return "result"
+
+    def ping(self, timeout: float = 5.0) -> bool:
+        return True
+
+    def reset(self) -> None:
+        self.was_reset = True
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, container: Any, error: Exception | None = None
+) -> _FakeDocker:
+    fake = _FakeDocker(container, error)
+    errors = type(
+        "errors", (), {"DockerException": RuntimeError, "ImageNotFound": FileNotFoundError}
+    )
+    monkeypatch.setitem(sys.modules, "docker", fake)
+    monkeypatch.setitem(sys.modules, "docker.errors", errors)
+    monkeypatch.setattr(mod, "ReplClient", _FakeRepl)
+    monkeypatch.setattr(mod, "STARTUP_TIMEOUT_SEC", 1.0)
+    return fake
+
+
+# -- ports --------------------------------------------------------------
+
+
+def test_a_free_port_is_a_real_unused_port() -> None:
+    # Asking the kernel beats scanning upward: two sandboxes started at the
+    # same moment cannot be handed the same number.
+    assert 1024 < free_port() < 65536
+
+
+def test_two_sandboxes_do_not_share_a_port() -> None:
+    assert Sandbox().host_port != Sandbox().host_port
+
+
+# -- startup ------------------------------------------------------------
+
+
+def test_a_ready_container_connects_the_repl(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    _install(monkeypatch, _FakeContainer(["REPL_READY 0.0.0.0:8899"]))
+    box = Sandbox()
+
+    # Act
+    box.start()
+
+    # Assert
+    assert box.repl is not None
+    assert box.repl.connected is True
+
+
+def test_a_container_that_dies_during_startup_is_reported_not_waited_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The old executor could not tell a dead kernel from a slow one and waited
+    # 606 seconds on a workload that takes about one.
+    _install(monkeypatch, _FakeContainer(["Traceback: boom"], statuses=["exited"]))
+
+    with pytest.raises(SandboxError, match="exited during startup"):
+        Sandbox().start()
+
+
+def test_the_startup_failure_includes_the_container_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _FakeContainer(["ModuleNotFoundError: no biokit"], statuses=["exited"]))
+    with pytest.raises(SandboxError, match="no biokit"):
+        Sandbox().start()
+
+
+def test_a_container_that_never_announces_itself_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _FakeContainer(["still booting"]))
+    with pytest.raises(SandboxError, match="did not become ready"):
+        Sandbox().start()
+
+
+def test_a_failed_start_does_not_leak_the_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange: a leaked container outlives the process.
+    stuck = _FakeContainer(["still booting"])
+    _install(monkeypatch, stuck)
+
+    # Act
+    with pytest.raises(SandboxError):
+        Sandbox().start()
+
+    # Assert
+    assert stuck.removed is True
+
+
+def test_a_missing_image_says_how_to_build_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, None, error=FileNotFoundError("no such image"))
+    with pytest.raises(SandboxError, match=re.escape("docker build -f docker/coder.Dockerfile")):
+        Sandbox().start()
+
+
+def test_an_unreachable_daemon_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, None)
+
+    def explode() -> None:
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(fake, "from_env", explode)
+    with pytest.raises(SandboxError, match="Docker is not reachable"):
+        Sandbox().start()
+
+
+def test_starting_twice_is_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    first = box.repl
+    box.start()
+    assert box.repl is first
+    assert fake.image is not None
+
+
+# -- configuration ------------------------------------------------------
+
+
+def test_the_repl_port_is_published_to_loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Binding 0.0.0.0 would expose unauthenticated code execution to the LAN.
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+
+    published = fake.run_kwargs["ports"]["8899/tcp"]
+    assert published[0] == "127.0.0.1"
+    assert published[1] == box.host_port
+
+
+def test_the_workspace_is_mounted_read_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Act
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox(SandboxConfig(workspace=tmp_path / "work")).start()
+
+    # Assert — one shared directory is how specialists hand work over.
+    mount = fake.run_kwargs["volumes"][str((tmp_path / "work").resolve())]
+    assert mount == {"bind": "/workspace", "mode": "rw"}
+
+
+def test_the_workspace_is_created_if_it_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    target = tmp_path / "fresh" / "nested"
+    Sandbox(SandboxConfig(workspace=target)).start()
+    assert target.is_dir()
+
+
+def test_no_workspace_means_no_mount(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox().start()
+    assert fake.run_kwargs["volumes"] == {}
+
+
+def test_resource_limits_are_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox(SandboxConfig(memory_limit="2g", cpu_count=1.5)).start()
+    assert fake.run_kwargs["mem_limit"] == "2g"
+    assert fake.run_kwargs["nano_cpus"] == 1_500_000_000
+
+
+def test_gpus_are_requested_only_when_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox(SandboxConfig(gpus=True)).start()
+    assert fake.run_kwargs["device_requests"]
+    assert "device_requests" not in SandboxConfig().host_config(1234)
+
+
+def test_the_container_is_not_auto_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Auto-remove destroys the logs needed to explain a crash.
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox().start()
+    assert fake.run_kwargs["auto_remove"] is False
+
+
+# -- running and stopping -----------------------------------------------
+
+
+def test_executing_before_starting_is_refused() -> None:
+    with pytest.raises(SandboxError, match="not running"):
+        Sandbox().execute("print(1)")
+
+
+def test_resetting_before_starting_is_refused() -> None:
+    with pytest.raises(SandboxError, match="not running"):
+        Sandbox().reset()
+
+
+def test_code_reaches_the_repl(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    box.execute("import biokit")
+    assert box.repl.executed == ["import biokit"]
+
+
+def test_reset_clears_the_namespace_without_restarting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Keeping the container means the workspace files survive a retry.
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    container = box.container
+    box.reset()
+    assert box.repl.was_reset is True
+    assert box.container is container
+
+
+def test_a_stopped_sandbox_is_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    assert box.alive() is True
+    box.close()
+    assert box.alive() is False
+
+
+def test_closing_stops_and_removes_the_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_container = _FakeContainer(["REPL_READY"])
+    _install(monkeypatch, fake_container)
+    box = Sandbox()
+    box.start()
+    box.close()
+    assert fake_container.stopped is True
+    assert fake_container.removed is True
+
+
+def test_closing_twice_is_harmless(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    box.close()
+    box.close()
+
+
+def test_the_context_manager_cleans_up_on_an_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange
+    fake_container = _FakeContainer(["REPL_READY"])
+    _install(monkeypatch, fake_container)
+
+    # Act
+    with pytest.raises(ZeroDivisionError), Sandbox() as box:
+        assert box.alive()
+        raise ZeroDivisionError
+
+    # Assert
+    assert fake_container.removed is True
+
+
+def test_the_convenience_helper_wires_up_a_workspace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    with mod.sandbox(tmp_path, image="custom:tag", environment={"K": "v"}):
+        pass
+    assert fake.image == "custom:tag"
+    assert fake.run_kwargs["environment"] == {"K": "v"}

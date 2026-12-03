@@ -49,5 +49,21 @@ ENV BIOAGENTS_INSTALL_CACHE=
 COPY bioagents/sandbox/python_environments.py /usr/local/bin/bioagents-python
 RUN chmod +x /usr/local/bin/bioagents-python && command -v obabel
 
-EXPOSE 8888
-CMD ["jupyter", "kernelgateway", "--KernelGatewayApp.ip=0.0.0.0", "--KernelGatewayApp.port=8888", "--KernelGatewayApp.allow_origin=*"]
+# biokit is the capability layer agents import *inside* the sandbox: plain
+# functions over plain data, composed in one cell. It ships as source on
+# PYTHONPATH rather than as a wheel so a rebuild is a file copy, not a
+# dependency resolution.
+COPY biokit /opt/biokit/biokit
+ENV PYTHONPATH=/app:/opt/biokit
+
+# The REPL server, not a Jupyter kernel gateway. The hand-rolled kernel client
+# this replaces is the single largest defect the benchmark exposed: a workload
+# that finishes in 1.17s here sat for 606.6s there with no way to tell a slow
+# cell from a dead one. The protocol emits a heartbeat every second, so
+# silence means dead and only the budget cuts a live cell short.
+COPY bioagents/sandbox/repl/protocol.py bioagents/sandbox/repl/server.py /opt/repl/
+RUN python -c "import sys; sys.path.insert(0, '/opt/repl'); import server" \
+    && python -c "import sys; sys.path.insert(0, '/opt/biokit'); import biokit.chem, biokit.struct, biokit.dock"
+
+EXPOSE 8899
+CMD ["python", "/opt/repl/server.py"]
