@@ -416,3 +416,17 @@ def test_the_host_and_port_can_still_be_set(monkeypatch: pytest.MonkeyPatch) -> 
     # Assert
     assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 9000
+
+
+def test_health_answers_without_touching_docker_or_a_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The container healthcheck polls this. If it needed a sandbox, an
+    # unhealthy sandbox would also mark the web tier dead and restart it.
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("health must not start a run")
+
+    monkeypatch.setattr(app_module, "run_task", explode)
+
+    # Act / Assert
+    assert client.get("/health").json() == {"status": "ok"}

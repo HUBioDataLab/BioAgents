@@ -116,6 +116,12 @@ def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastA
 
     # -- small reads ----------------------------------------------------
 
+    @app.get("/health")
+    async def health() -> JSONResponse:
+        # The container healthcheck polls this; it must not touch Docker or a
+        # model, or an unhealthy sandbox would also mark the web tier dead.
+        return JSONResponse({"status": "ok"})
+
     @app.get("/api/llm/config")
     async def llm_config() -> JSONResponse:
         # Model names only. A key that reached the browser would be a key the
