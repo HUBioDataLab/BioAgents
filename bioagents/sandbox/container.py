@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import socket
 import time
 from dataclasses import dataclass, field
@@ -71,6 +72,17 @@ class SandboxConfig:
     network: str = "bridge"
     environment: dict[str, str] = field(default_factory=dict)
     gpus: bool = False
+    #: Run as this uid:gid. Defaults to the caller's, so files the agent
+    #: writes into the mounted workspace belong to the person who started the
+    #: run. Left at the image's default (root), every artifact comes back
+    #: root-owned and the user cannot delete their own results without sudo.
+    user: str | None = None
+
+    def runtime_user(self) -> str:
+        """The uid:gid the container runs as."""
+        if self.user is not None:
+            return self.user
+        return f"{os.getuid()}:{os.getgid()}"
 
     def host_config(self, host_port: int) -> dict[str, Any]:
         """Arguments for ``docker.containers.run``."""
@@ -92,6 +104,7 @@ class SandboxConfig:
             "nano_cpus": int(self.cpu_count * 1e9),
             "network_mode": self.network,
             "environment": dict(self.environment),
+            "user": self.runtime_user(),
         }
         if self.gpus:
             options["device_requests"] = [

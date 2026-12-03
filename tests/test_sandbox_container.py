@@ -8,6 +8,7 @@ of silence.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from typing import TYPE_CHECKING, Any
@@ -351,3 +352,27 @@ def test_the_convenience_helper_wires_up_a_workspace(
         pass
     assert fake.image == "custom:tag"
     assert fake.run_kwargs["environment"] == {"K": "v"}
+
+
+# -- file ownership -----------------------------------------------------
+
+
+def test_the_container_runs_as_the_calling_user_by_default() -> None:
+    # Left at the image's default the container runs as root, and every file
+    # the agent writes into the mounted workspace comes back root-owned — the
+    # person who started the run then cannot delete their own results.
+    config = SandboxConfig()
+
+    # Act
+    options = config.host_config(host_port=9000)
+
+    # Assert
+    assert options["user"] == f"{os.getuid()}:{os.getgid()}"
+
+
+def test_an_explicit_user_is_honoured() -> None:
+    # Arrange
+    config = SandboxConfig(user="1000:1000")
+
+    # Act / Assert
+    assert config.host_config(host_port=9000)["user"] == "1000:1000"
