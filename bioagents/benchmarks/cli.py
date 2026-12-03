@@ -219,11 +219,21 @@ def _finish_v2(
     output_dir: Path,
 ) -> dict[str, object]:
     """Run one case on the v2 runtime, writing the same files v1 writes."""
+    from bioagents.benchmarks.judge import heuristic_score, judge_run_result
     from bioagents.benchmarks.v2_runner import run_use_case_v2
+    from bioagents.core.llm import LitellmChat
 
     result = run_use_case_v2(
         rendered, config, workspace_root=settings.artifact_root / run_id, image=settings.image
     )
+    if settings.judge:
+        try:
+            score, reasoning, breakdown = judge_run_result(use_case, result, LitellmChat())
+        except Exception as exc:  # a judge outage must not void the run itself
+            logger.warning("judge unavailable (%s); scoring heuristically", exc)
+            score, reasoning, breakdown = heuristic_score(use_case, result)
+        result.judge_score, result.judge_reasoning = score, reasoning
+        result.judge_breakdown = breakdown
     print(result.raw_output or result.error_message or "(no answer)")
     (case_dir / "run.json").write_text(
         json.dumps(

@@ -1,16 +1,59 @@
-"""Generic LLM-as-a-judge for BioAgents use-case evaluation."""
+"""Generic LLM-as-a-judge for BioAgents use-case evaluation.
+
+The rubric and both prompts are kept byte-for-byte from the version that
+scored the runs in ``runs/``. Changing the wording would change the scores,
+and the whole point of the harness is that a v1 number and a v2 number mean
+the same thing.
+
+What did change is how the model is reached: through the :class:`Chat`
+protocol and a JSON reply, rather than langchain's ``with_structured_output``.
+That removes the judge's dependency on the orchestration framework the rest of
+v2 no longer uses.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any
+import re
+from typing import TYPE_CHECKING
 
-from langchain_core.prompts import ChatPromptTemplate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from bioagents.benchmarks.use_case_models import JudgeBreakdown, RunResult, UseCase
+from bioagents.core.llm import Message, model_for
+
+if TYPE_CHECKING:
+    from bioagents.core.llm import Chat
 
 logger = logging.getLogger(__name__)
+
+#: Attempts to get valid JSON out of the judge before giving up to the
+#: heuristic. The retry carries the validation error, which names the field.
+MAX_JUDGE_ATTEMPTS = 2
+
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
+
+
+class JudgeError(RuntimeError):
+    """The judge did not return a usable evaluation."""
+
+
+def _parse(text: str) -> JudgeEvaluation:
+    """Read the model's reply, fenced or not.
+
+    Raises:
+        JudgeError: when the reply is not the expected object.
+    """
+    body = text.strip()
+    fenced = _FENCE.search(body)
+    if fenced:
+        body = fenced.group(1).strip()
+    try:
+        parsed: JudgeEvaluation = JudgeEvaluation.model_validate(json.loads(body))
+    except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+        raise JudgeError(str(exc)) from exc
+    return parsed
 
 
 class DimensionScore(BaseModel):
@@ -90,11 +133,23 @@ _JUDGE_HUMAN_PROMPT = """\
 Evaluate the response across all four dimensions and provide an overall score.
 """
 
+#: Appended to the human prompt. The rubric above is unchanged from the run
+#: that produced runs/; only the delivery format is stated here.
+_SCHEMA_INSTRUCTION = """
+
+Reply with one JSON object and nothing else:
+{"overall_score": 0.0, "overall_reasoning": "...",
+ "correctness": {"score": 0.0, "reasoning": "..."},
+ "tool_use": {"score": 0.0, "reasoning": "..."},
+ "clarity": {"score": 0.0, "reasoning": "..."},
+ "completeness": {"score": 0.0, "reasoning": "..."}}
+"""
+
 
 def judge_run_result(
     use_case: UseCase,
     result: RunResult,
-    llm: Any,
+    chat: Chat,
 ) -> tuple[float, str, JudgeBreakdown]:
     """
     Evaluate a RunResult against its UseCase using an LLM judge.
@@ -102,13 +157,14 @@ def judge_run_result(
     Args:
         use_case: The use case that was run (provides expectations and criteria).
         result: The RunResult to evaluate.
-        llm: A LangChain LLM instance (must support structured output).
+        chat: Model access.
 
     Returns:
         Tuple of (overall_score, overall_reasoning, JudgeBreakdown).
 
     Raises:
-        Exception: If the LLM call fails (caller should handle and fall back).
+        JudgeError: If the judge never returns a usable evaluation; the caller
+            falls back to :func:`heuristic_score`.
     """
     criteria_section = _build_criteria_section(use_case)
     reference_section = _build_reference_section(use_case)
@@ -122,29 +178,41 @@ def judge_run_result(
     if len(raw_output) > 8000:
         raw_output = raw_output[:8000] + "\n…[truncated]"
 
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", _JUDGE_SYSTEM_PROMPT),
-            ("human", _JUDGE_HUMAN_PROMPT),
-        ]
-    )
+    messages = [
+        Message("system", _JUDGE_SYSTEM_PROMPT.format(criteria_section=criteria_section)),
+        Message(
+            "user",
+            _JUDGE_HUMAN_PROMPT.format(
+                prompt=use_case.prompt.strip(),
+                reference_section=reference_section,
+                workflow_completed="Yes" if result.workflow_completed else "No",
+                total_steps=result.total_steps,
+                execution_time=result.execution_time,
+                agent_flow=agent_flow_str,
+                tools_summary=tools_summary,
+                error_section=error_section,
+                raw_output=raw_output if raw_output else "(No output captured)",
+            )
+            + _SCHEMA_INSTRUCTION,
+        ),
+    ]
 
-    chain = prompt | llm.with_structured_output(JudgeEvaluation)
-
-    evaluation: JudgeEvaluation = chain.invoke(
-        {
-            "criteria_section": criteria_section,
-            "prompt": use_case.prompt.strip(),
-            "reference_section": reference_section,
-            "workflow_completed": "Yes" if result.workflow_completed else "No",
-            "total_steps": result.total_steps,
-            "execution_time": result.execution_time,
-            "agent_flow": agent_flow_str,
-            "tools_summary": tools_summary,
-            "error_section": error_section,
-            "raw_output": raw_output if raw_output else "(No output captured)",
-        }
-    )
+    evaluation: JudgeEvaluation | None = None
+    last_error = ""
+    for attempt in range(1, MAX_JUDGE_ATTEMPTS + 1):
+        reply = chat(messages, model=model_for("report"))
+        try:
+            evaluation = _parse(reply.text)
+            break
+        except JudgeError as exc:
+            last_error = str(exc)
+            logger.info("judge attempt %d unusable: %s", attempt, last_error)
+            messages.append(Message("assistant", reply.text))
+            messages.append(
+                Message("user", f"That was not valid: {last_error}\nReply with the JSON object.")
+            )
+    if evaluation is None:
+        raise JudgeError(f"judge gave no usable evaluation: {last_error}")
 
     overall_score = max(0.0, min(5.0, evaluation.overall_score))
 
