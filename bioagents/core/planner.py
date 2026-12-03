@@ -32,7 +32,19 @@ logger = logging.getLogger(__name__)
 #: validation error, which is written to be repairable.
 MAX_PLAN_ATTEMPTS = 3
 
-_ROLE_TABLE = "\n".join(f"  {tier:<9} {', '.join(roles)}" for tier, roles in ROLES.items())
+#: What each group of roles is for, in the planner's words rather than the
+#: scheduler's. The tier names (``execute``, ``retrieve``) are deliberately
+#: not shown: the first live run emitted ``"role": "execute"`` — the group
+#: name instead of a role — and paid a repair call for it.
+_ROLE_GROUPS: dict[str, str] = {
+    "execute": "computing and writing code",
+    "retrieve": "fetching data from outside",
+    "assure": "checking what others produced",
+}
+
+_ROLE_TABLE = "\n".join(
+    f"  {_ROLE_GROUPS[tier] + ':':<32}{', '.join(ROLES[tier])}" for tier in _ROLE_GROUPS
+)
 
 PLANNER_SYSTEM = f"""You plan computational biology work for a team of agents.
 
@@ -49,7 +61,8 @@ Reply with one JSON object and nothing else:
       "budget_sec": 300}}
   ]}}
 
-Roles, by tier:
+Roles. Use one of these exact names as a node's "role"; the text on the left
+is a grouping, never a value:
 {_ROLE_TABLE}
 
 Every agent writes and runs Python in a shared sandbox with the project's

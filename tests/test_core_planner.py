@@ -173,10 +173,31 @@ def test_a_json_fenced_plan_is_accepted() -> None:
 # -- the planner prompt -------------------------------------------------
 
 
-def test_the_prompt_lists_every_role() -> None:
+def test_the_prompt_lists_every_working_role() -> None:
     # A role the planner never hears about is a role no plan can use.
-    for role in ALL_ROLES:
+    from bioagents.core.plan import ROLES
+
+    for role in ROLES["execute"] + ROLES["retrieve"] + ROLES["assure"]:
         assert role in PLANNER_SYSTEM
+
+
+def test_the_prompt_does_not_offer_the_roles_the_run_fills_itself() -> None:
+    # Offering `synthesizer` is an invitation to plan the reporting node the
+    # prompt goes on to forbid.
+    from bioagents.core.plan import ROLES
+
+    for role in ROLES["plan"] + ROLES["report"]:
+        assert role not in PLANNER_SYSTEM
+
+
+def test_no_tier_name_is_offered_where_a_role_belongs() -> None:
+    # The first live run emitted `"role": "execute"` — a tier, not a role —
+    # and paid a repair call for it.
+    from bioagents.core.plan import ROLES
+
+    roles_section = PLANNER_SYSTEM[PLANNER_SYSTEM.index("Roles.") :]
+    for tier in ROLES:
+        assert tier not in roles_section.split("Every agent writes")[0]
 
 
 def test_the_prompt_argues_against_pointless_decomposition() -> None:
