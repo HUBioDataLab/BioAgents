@@ -250,15 +250,21 @@ deleted — a fake docking score presented as a result is worse than an error.
 
 Each stage is independently verifiable, and the benchmark is the gate.
 
-1. **Rebuild the 7-task driver** against the *current* code, producing a
+1. ✅ **Rebuild the 7-task driver** against the *current* code, producing a
    reproducible baseline. Nothing is measurable until this exists, and it is
    cheap: the schema, batch runner and argparse shell all exist unwired.
-2. **Replace the execution substrate** (§4). Largest single win; measurable on
-   its own against the baseline.
-3. **`biokit`** — data layer first (§5), then salvage the science (§6).
-4. **New runtime** — planner, scheduler, agents, verifier, synthesizer (§3).
-5. **Port the server**, WS conformance test first (§8).
-6. **Delete the old tree** in one commit, once v2 passes.
+2. ✅ **Replace the execution substrate** (§4). Largest single win; measurable
+   on its own against the baseline.
+3. ✅ **`biokit`** — data layer first (§5), then salvage the science (§6).
+   `_http`, `chembl`, `uniprot`, `pdb`, `blast`, `pubmed`, `chem`, `esm`,
+   `struct`, `dock`.
+4. ✅ **New runtime** — planner, scheduler, agents, verifier, synthesizer (§3),
+   tied together by `bioagents/core/run.py` and reachable from the benchmark
+   with `bioagents-bench --engine v2`.
+5. ✅ **Port the server**, WS conformance test first (§8). The vocabulary is
+   checked against the switch parsed out of `app.js`, so neither side can
+   drift in silence.
+6. ⬜ **Delete the old tree** in one commit, once v2 passes.
 
 ### Success criteria
 
