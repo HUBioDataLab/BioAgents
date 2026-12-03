@@ -15,6 +15,7 @@ import pytest
 
 from bioagents.core.agent import (
     MAX_OBSERVATION_CHARS,
+    ROLE_NOTES,
     SYSTEM_PROMPT,
     CodeAgent,
     clip,
@@ -22,7 +23,7 @@ from bioagents.core.agent import (
     extract_code,
 )
 from bioagents.core.llm import Message, Reply, Usage
-from bioagents.core.plan import Node
+from bioagents.core.plan import ALL_ROLES, ROLES, Node
 
 
 @dataclass
@@ -346,3 +347,21 @@ def test_every_role_shares_one_sandbox() -> None:
     execute(_node(id="b", role="docking"), "", budget=60.0)
 
     assert len(sandbox.ran) == 2
+
+
+# -- the role roster ----------------------------------------------------
+
+
+def test_every_specialist_role_carries_a_domain_note() -> None:
+    # The roster is the multi-agent claim. A role with nothing specific to say
+    # is a role that is only a label on the same generic agent, so every
+    # specialist — everything but the deliberately general `coder` — must
+    # bring knowledge the generic agent does not have.
+    specialists = set(ROLES["execute"] + ROLES["retrieve"] + ROLES["assure"]) - {"coder"}
+    missing = sorted(specialists - set(ROLE_NOTES))
+    assert not missing, f"roles with no domain note: {missing}"
+
+
+def test_no_note_is_attached_to_a_role_that_does_not_exist() -> None:
+    # A typo here silently disables a specialisation.
+    assert set(ROLE_NOTES) <= set(ALL_ROLES)

@@ -98,6 +98,35 @@ ROLE_NOTES: dict[str, str] = {
         "result comes back truncated, narrow the query rather than paginating."
     ),
     "literature": ("biokit.data.pubmed batches: pass all the PMIDs at once, never one per call."),
+    "ml": (
+        "Report a metric with the split it was measured on. A number without "
+        "its split is not a result. Prefer biokit.chem.scaffold_split over any "
+        "random split for molecules."
+    ),
+    "dl": (
+        "Check torch.cuda.is_available() before assuming a GPU, and say which "
+        "device was used. Fix the seed and record it, or the run is not a result "
+        "anyone can repeat."
+    ),
+    "protein_design": (
+        "Score variants with biokit.esm.EsmScorer. It refuses a variant whose "
+        "stated wild type disagrees with the sequence, which is the error that "
+        "silently invalidates a whole scan."
+    ),
+    "mutation_db": (
+        "Resolve the protein to a UniProt accession first, and carry the "
+        "isoform with it. Residue numbering that is not tied to a named "
+        "sequence makes every downstream position meaningless."
+    ),
+    "verifier": (
+        "Check the files, not the claims: open what was written and recompute "
+        "the headline number. Report a disagreement as a disagreement rather "
+        "than reconciling it in prose."
+    ),
+    "critic": (
+        "Name the one assumption that, if wrong, makes the result wrong, and "
+        "say how to test it. A list of generic caveats is not a review."
+    ),
     "genomics": (
         "BLAST is submit/poll/fetch. biokit.data.blast.wait returns the still-"
         "valid job when its budget runs out; keep it and resume rather than "
