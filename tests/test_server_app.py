@@ -389,3 +389,30 @@ def test_a_crashing_run_still_releases_the_browser(
     # Assert
     assert frames[0]["type"] == "error"
     assert "docker is not running" in frames[0]["message"]
+
+
+# -- the entry point ----------------------------------------------------
+
+
+def test_the_server_binds_loopback_by_default() -> None:
+    # The app has no authentication of its own, and a run it accepts executes
+    # code in a container holding the host's API keys. Binding 0.0.0.0 by
+    # default would put that on the network.
+    from bioagents.server.__main__ import DEFAULT_HOST
+
+    assert DEFAULT_HOST == "127.0.0.1"
+
+
+def test_the_host_and_port_can_still_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    from bioagents.server import __main__ as entry
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(entry.uvicorn, "run", lambda app, **kw: captured.update(kw))
+
+    # Act
+    entry.main(["--host", "0.0.0.0", "--port", "9000"])
+
+    # Assert
+    assert captured["host"] == "0.0.0.0"
+    assert captured["port"] == 9000

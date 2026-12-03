@@ -85,7 +85,7 @@ esm = [
 ]
 
 [project.scripts]
-bioagents-web = "frontend.server:main"
+bioagents-web = "bioagents.server.__main__:main"
 bioagents-bench = "bioagents.benchmarks.cli:main"
 
 [tool.setuptools.packages.find]
