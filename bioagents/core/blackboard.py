@@ -93,9 +93,29 @@ class Blackboard:
         self.max_fact_chars = max_fact_chars
         self._facts: list[Fact] = []
         self._artifacts: list[ArtifactRef] = []
+        self._steers: list[str] = []
         self._lock = threading.Lock()
 
     # -- writing --------------------------------------------------------
+
+    def steer(self, text: str) -> str:
+        """Record a mid-run instruction from the operator.
+
+        Steering is the one thing that is deliberately *not* scoped: a note
+        telling the run to use a different dataset is useless if only the node
+        that happened to be running hears it. Every node started after this
+        call sees it, upstream or not.
+        """
+        note = _clip(text.strip(), self.max_fact_chars)
+        if note:
+            with self._lock:
+                self._steers.append(note)
+        return note
+
+    @property
+    def steers(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._steers)
 
     def record(self, node: Node, text: str, *, kind: FactKind = "result") -> Fact:
         """Record what a node established. Long text is clipped here, once."""
@@ -205,10 +225,15 @@ class Blackboard:
         visible = {*upstream, node.id} if include_own_history else set(upstream)
         facts = self.facts_from(visible)
         artifacts = [ref for ref in self.artifacts if ref.node_id in visible]
-        if not facts and not artifacts:
+        steers = self.steers
+        if not facts and not artifacts and not steers:
             return ""
 
         lines: list[str] = []
+        if steers:
+            lines.append("Instructions from the operator, which override the goal:")
+            lines.extend(f"- {note}" for note in steers)
+            lines.append("")
         if facts:
             lines.append("Established by earlier steps:")
             lines.extend(f"- {fact.render()}" for fact in facts)

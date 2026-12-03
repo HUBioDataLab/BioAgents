@@ -95,6 +95,7 @@ def run_task(
     *,
     chat: Chat | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    blackboard: Blackboard | None = None,
 ) -> RunResult:
     """Plan, execute and report on *task*.
 
@@ -104,6 +105,9 @@ def run_task(
         chat: Model access. Defaults to litellm.
         on_event: Receives every scheduler and agent event, so a UI can follow
             along without this function knowing a UI exists.
+        blackboard: Supply one to hold a reference while the run is going —
+            that is how a caller steers a run in flight, since
+            :meth:`Blackboard.steer` reaches every node started after it.
 
     Returns:
         A :class:`RunResult`. Note ``ok`` is false when any node failed: a
@@ -121,7 +125,7 @@ def run_task(
     if on_event is not None:
         on_event("plan_ready", {"plan": graph.to_dict(), "summary": graph.summary()})
 
-    blackboard = Blackboard()
+    board = blackboard if blackboard is not None else Blackboard()
     sandbox = Sandbox(
         SandboxConfig(
             image=settings.image,
@@ -138,7 +142,7 @@ def run_task(
                 model, sandbox, usage=usage, max_steps=settings.max_steps, on_event=on_event
             ),
             verifier=deliverables_verifier(workspace),
-            blackboard=blackboard,
+            blackboard=board,
             budget_sec=settings.budget_sec,
             max_workers=settings.max_workers,
             on_event=on_event,
@@ -150,7 +154,7 @@ def run_task(
     answer = synthesize(
         model,
         task,
-        blackboard,
+        board,
         usage=usage,
         failures=tuple(report.failed) + tuple(report.skipped),
     )

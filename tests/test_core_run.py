@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from bioagents.core.blackboard import Blackboard
 from bioagents.core.llm import Message, Reply, Usage
 from bioagents.core.plan import TaskGraph
 from bioagents.core.run import RunConfig, run_task
@@ -343,3 +344,38 @@ def test_environment_variables_reach_the_container(
 
     # Assert
     assert sandboxes[0].config.environment == {"NCBI_API_KEY": "k"}
+
+
+def test_a_supplied_blackboard_is_the_one_the_run_uses(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Holding the blackboard is how a caller steers a run already in flight.
+    board = Blackboard()
+
+    # Act
+    result = run_task(
+        "task",
+        RunConfig(workspace=tmp_path),
+        chat=ScriptedChat(plan=_plan_json()),
+        blackboard=board,
+    )
+
+    # Assert
+    assert result.report.blackboard is board
+    assert board.facts
+
+
+def test_a_steer_given_before_the_run_reaches_the_agent(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange
+    board = Blackboard()
+    board.steer("Use the 2024 release.")
+    chat = ScriptedChat(plan=_plan_json())
+
+    # Act
+    run_task("task", RunConfig(workspace=tmp_path), chat=chat, blackboard=board)
+
+    # Assert — it lands in the agent's prompt, not just in the record.
+    agent_prompt = next(msgs for model, msgs in chat.calls if "final_answer" in msgs[0].content)
+    assert "Use the 2024 release." in "\n".join(m.content for m in agent_prompt)

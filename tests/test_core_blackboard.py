@@ -365,3 +365,72 @@ def test_scanning_does_not_report_directories(tmp_path: Path) -> None:
 def test_a_file_matching_two_patterns_is_listed_once(tmp_path: Path) -> None:
     (tmp_path / "results.csv").write_text("x", encoding="utf-8")
     assert len(scan_workspace(tmp_path, patterns=["*.csv", "results*"])) == 1
+
+
+# -- steering -----------------------------------------------------------
+
+
+def test_a_steer_reaches_a_node_with_no_upstream() -> None:
+    # Arrange: steering is the one thing deliberately not scoped. A note
+    # saying "use the 2024 release" is useless if only the node that happened
+    # to be running hears it.
+    board = Blackboard()
+    graph = TaskGraph(nodes=(Node(id="a", role="coder", goal="g"),))
+    board.steer("Use the 2024 release, not the latest.")
+
+    # Act
+    context = board.context_for(graph.nodes[0], graph)
+
+    # Assert
+    assert "Use the 2024 release" in context
+    assert "override the goal" in context
+
+
+def test_steers_are_listed_in_the_order_they_were_given() -> None:
+    # Arrange
+    board = Blackboard()
+    graph = TaskGraph(nodes=(Node(id="a", role="coder", goal="g"),))
+
+    # Act
+    board.steer("First.")
+    board.steer("Second.")
+
+    # Assert
+    assert board.steers == ("First.", "Second.")
+    context = board.context_for(graph.nodes[0], graph)
+    assert context.index("First.") < context.index("Second.")
+
+
+def test_an_empty_steer_is_ignored() -> None:
+    # A stray Enter in the steering box must not add a blank instruction.
+    board = Blackboard()
+
+    # Act
+    returned = board.steer("   \n ")
+
+    # Assert
+    assert returned == ""
+    assert board.steers == ()
+
+
+def test_a_steer_is_clipped_like_any_other_fact() -> None:
+    # Arrange
+    board = Blackboard(max_fact_chars=50)
+
+    # Act
+    note = board.steer("x" * 500)
+
+    # Assert — clipped, and saying so rather than trailing off.
+    assert note.startswith("x" * 50)
+    assert "450 more characters" in note
+
+
+def test_steering_alone_is_enough_context_to_report() -> None:
+    # Arrange: a first-layer node with nothing established yet.
+    board = Blackboard()
+    graph = TaskGraph(nodes=(Node(id="a", role="coder", goal="g"),))
+
+    # Act / Assert
+    assert board.context_for(graph.nodes[0], graph) == ""
+    board.steer("Stop after the first ten.")
+    assert board.context_for(graph.nodes[0], graph) != ""
