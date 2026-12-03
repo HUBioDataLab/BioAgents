@@ -1,0 +1,170 @@
+"""Turning a user's question into a plan, and a finished run into an answer.
+
+Two LLM calls per run, at the two ends. Everything between them is the
+scheduler, which has no model in it.
+
+The planner is where the honesty about *when not to decompose* lives. The
+previous system took four to nine agent hops before any code ran, even for a
+task that was one step. A plan is worth making when the work genuinely has
+independent branches; otherwise one node dispatched immediately is both faster
+and cheaper, and :func:`plan_run` says so by falling back to exactly that.
+
+The synthesizer is read-only over the blackboard and has no sandbox. The
+previous summary step had an executor and re-ran analyses while writing them
+up, which made the write-up one of the most expensive parts of a run.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from bioagents.core.llm import Message, Usage, model_for
+from bioagents.core.plan import ALL_ROLES, ROLES, PlanError, TaskGraph, single_node_plan
+
+if TYPE_CHECKING:
+    from bioagents.core.blackboard import Blackboard
+    from bioagents.core.llm import Chat
+
+logger = logging.getLogger(__name__)
+
+#: Attempts to get a valid plan out of the model. Each retry carries the
+#: validation error, which is written to be repairable.
+MAX_PLAN_ATTEMPTS = 3
+
+_ROLE_TABLE = "\n".join(f"  {tier:<9} {', '.join(roles)}" for tier, roles in ROLES.items())
+
+PLANNER_SYSTEM = f"""You plan computational biology work for a team of agents.
+
+Reply with one JSON object and nothing else:
+
+{{"goal": "<restate the task in one line>",
+  "nodes": [
+    {{"id": "fetch_structure",
+      "role": "retrieval",
+      "goal": "what this agent must achieve, in one or two sentences",
+      "depends_on": [],
+      "deliverables": ["*.pdb"],
+      "acceptance": "the structure file exists and parses",
+      "budget_sec": 300}}
+  ]}}
+
+Roles, by tier:
+{_ROLE_TABLE}
+
+Every agent writes and runs Python in a shared sandbox with the project's
+`biokit` library, rdkit, torch and a shared /workspace directory. They are not
+limited to a fixed tool list, so do not plan around tool availability.
+
+How to plan well:
+- Fewer nodes is better. If the task is one piece of work, emit ONE node. Do
+  not invent a research or planning step; every node costs a model call.
+- Split only where branches are genuinely independent, because independent
+  nodes run at the same time. Two lookups that feed one analysis is a good
+  plan; a chain of five is usually one node pretending to be five.
+- `deliverables` are glob patterns for files the node must leave in
+  /workspace. The run is judged on those files. Declare them for any node
+  that produces a result.
+- `budget_sec` is wall-clock. Be realistic: a web lookup is ~120s, docking a
+  handful of ligands ~600s, training a model ~1800s.
+- Do not add a reporting node. The run writes its own summary.
+"""
+
+SYNTHESIZER_SYSTEM = """You write the final answer for a computational biology run.
+
+You are given the task and what the agents established. You have no tools and
+cannot run anything: report what was found, nothing more.
+
+- Lead with the answer to the question that was asked.
+- Give the actual numbers, with units, and say which file each came from.
+- If something failed or was not done, say so plainly in one line. Do not
+  present a partial run as a complete one.
+- Never state a quantity that is not in the findings below. If a value was
+  never computed, say it was not computed.
+- No preamble, no restating the task, no offers to do more.
+"""
+
+
+def plan_run(
+    chat: Chat,
+    task: str,
+    *,
+    usage: Usage | None = None,
+    max_attempts: int = MAX_PLAN_ATTEMPTS,
+) -> TaskGraph:
+    """Ask the model for a plan, validating and repairing it.
+
+    A rejected plan goes back with the validation error attached, because
+    those messages name the node and suggest the fix. After *max_attempts* the
+    run falls back to a single coder node rather than failing: a task that
+    cannot be decomposed is still a task that can be done.
+    """
+    counter = usage if usage is not None else Usage()
+    messages = [Message("system", PLANNER_SYSTEM), Message("user", task)]
+    last_error = ""
+
+    for attempt in range(1, max_attempts + 1):
+        reply = chat(messages, model=model_for("plan"))
+        counter.add(reply)
+        try:
+            graph = TaskGraph.from_json(reply.text)
+        except PlanError as exc:
+            last_error = str(exc)
+            logger.info("plan attempt %d rejected: %s", attempt, last_error)
+            messages.append(Message("assistant", reply.text))
+            messages.append(
+                Message(
+                    "user", f"That plan was rejected: {last_error}\nReply with a corrected plan."
+                )
+            )
+            continue
+
+        if not graph.goal:
+            graph = TaskGraph(nodes=graph.nodes, goal=task)
+        return graph
+
+    logger.warning("planner failed %d times (%s); running a single node", max_attempts, last_error)
+    return single_node_plan(task)
+
+
+def synthesize(
+    chat: Chat,
+    task: str,
+    blackboard: Blackboard,
+    *,
+    usage: Usage | None = None,
+    failures: tuple[str, ...] = (),
+) -> str:
+    """Write the final answer from the blackboard alone.
+
+    Args:
+        failures: Node ids that failed or were skipped. Named explicitly so the
+            write-up cannot present a partial run as a complete one — the
+            previous benchmark's prose routinely did.
+    """
+    counter = usage if usage is not None else Usage()
+    parts = [f"Task: {task}", "", blackboard.digest()]
+    if failures:
+        parts.extend(["", "These steps did not complete: " + ", ".join(failures) + ". Say so."])
+
+    reply = chat(
+        [Message("system", SYNTHESIZER_SYSTEM), Message("user", "\n".join(parts))],
+        model=model_for("report"),
+    )
+    counter.add(reply)
+    return reply.text.strip()
+
+
+def describe_roles() -> str:
+    """The role list, for a prompt or a UI dropdown."""
+    return ", ".join(sorted(ALL_ROLES))
+
+
+__all__ = [
+    "MAX_PLAN_ATTEMPTS",
+    "PLANNER_SYSTEM",
+    "SYNTHESIZER_SYSTEM",
+    "describe_roles",
+    "plan_run",
+    "synthesize",
+]

@@ -1,0 +1,319 @@
+"""Tests for the two LLM calls that bracket a run.
+
+The planner's job is not to produce a plan — any model does that. Its job is
+to produce a plan the scheduler can actually run, or to get out of the way.
+Half of these tests are about the second half of that sentence.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from bioagents.core.blackboard import Blackboard
+from bioagents.core.llm import Message, Reply, Usage
+from bioagents.core.plan import ALL_ROLES, Node, TaskGraph
+from bioagents.core.planner import (
+    MAX_PLAN_ATTEMPTS,
+    PLANNER_SYSTEM,
+    SYNTHESIZER_SYSTEM,
+    describe_roles,
+    plan_run,
+    synthesize,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
+class StubChat:
+    """A Chat that replays canned texts and records what it was asked."""
+
+    def __init__(self, *texts: str) -> None:
+        self.texts = list(texts)
+        self.seen: list[list[Message]] = []
+        self.models: list[str] = []
+
+    def __call__(self, messages: Sequence[Message], *, model: str, timeout: float = 180.0) -> Reply:
+        self.seen.append(list(messages))
+        self.models.append(model)
+        text = self.texts.pop(0) if self.texts else self.texts_exhausted()
+        return Reply(text=text, model=model, prompt_tokens=10, completion_tokens=5)
+
+    def texts_exhausted(self) -> str:
+        raise AssertionError("the planner asked for more replies than the test supplied")
+
+
+def _plan(**overrides: Any) -> str:
+    node = {
+        "id": "dock",
+        "role": "coder",
+        "goal": "Dock the ligands",
+        "depends_on": [],
+        "deliverables": ["*.csv"],
+        "acceptance": "a csv of scores exists",
+        "budget_sec": 600,
+    }
+    node.update(overrides)
+    return json.dumps({"goal": "Dock things", "nodes": [node]})
+
+
+# -- planning -----------------------------------------------------------
+
+
+def test_a_valid_plan_is_parsed() -> None:
+    # Arrange
+    chat = StubChat(_plan())
+
+    # Act
+    graph = plan_run(chat, "dock some ligands")
+
+    # Assert
+    assert [n.id for n in graph.nodes] == ["dock"]
+    assert graph.goal == "Dock things"
+
+
+def test_the_task_becomes_the_goal_when_the_model_omits_one() -> None:
+    # Arrange
+    chat = StubChat(json.dumps({"nodes": json.loads(_plan())["nodes"]}))
+
+    # Act
+    graph = plan_run(chat, "dock some ligands")
+
+    # Assert
+    assert graph.goal == "dock some ligands"
+
+
+def test_an_invalid_plan_is_retried_with_the_reason_attached() -> None:
+    # Arrange: an unknown role is the common failure, and the error suggests one.
+    chat = StubChat(_plan(role="chemistrer"), _plan())
+
+    # Act
+    graph = plan_run(chat, "dock some ligands")
+
+    # Assert
+    assert len(graph.nodes) == 1
+    assert len(chat.seen) == 2
+    followup = chat.seen[1][-1].content
+    assert "rejected" in followup
+    assert "chemistrer" in followup, "the model must be told what it got wrong"
+
+
+def test_the_retry_carries_the_models_own_bad_plan_back() -> None:
+    # Arrange
+    chat = StubChat("not json at all", _plan())
+
+    # Act
+    plan_run(chat, "task")
+
+    # Assert — assistant turn preserved, so the model can see its own output.
+    roles = [m.role for m in chat.seen[1]]
+    assert roles == ["system", "user", "assistant", "user"]
+
+
+def test_a_hopeless_planner_falls_back_to_one_node() -> None:
+    # Arrange: never valid. A task that cannot be decomposed is still a task.
+    chat = StubChat(*["{}"] * MAX_PLAN_ATTEMPTS)
+
+    # Act
+    graph = plan_run(chat, "count the atoms")
+
+    # Assert
+    assert len(graph.nodes) == 1
+    assert graph.nodes[0].goal == "count the atoms"
+    assert len(chat.seen) == MAX_PLAN_ATTEMPTS
+
+
+def test_the_fallback_is_not_reached_while_attempts_remain() -> None:
+    # Arrange: fails twice, succeeds on the last allowed attempt.
+    chat = StubChat("{}", "{}", _plan())
+
+    # Act
+    graph = plan_run(chat, "task", max_attempts=3)
+
+    # Assert
+    assert graph.nodes[0].id == "dock"
+
+
+def test_planning_is_charged_to_the_usage_counter() -> None:
+    # Arrange
+    usage = Usage()
+    chat = StubChat("{}", _plan())
+
+    # Act
+    plan_run(chat, "task", usage=usage)
+
+    # Assert — the repair attempt costs real money and must be counted.
+    assert usage.calls == 2
+    assert usage.prompt_tokens == 20
+
+
+def test_planning_uses_the_plan_tier() -> None:
+    # Act
+    chat = StubChat(_plan())
+    plan_run(chat, "task")
+
+    # Assert
+    assert chat.models == ["gpt-5.1"]
+
+
+def test_a_json_fenced_plan_is_accepted() -> None:
+    # Arrange: models fence their JSON however often you ask them not to.
+    chat = StubChat(f"```json\n{_plan()}\n```")
+
+    # Act
+    graph = plan_run(chat, "task")
+
+    # Assert
+    assert graph.nodes[0].id == "dock"
+
+
+# -- the planner prompt -------------------------------------------------
+
+
+def test_the_prompt_lists_every_role() -> None:
+    # A role the planner never hears about is a role no plan can use.
+    for role in ALL_ROLES:
+        assert role in PLANNER_SYSTEM
+
+
+def test_the_prompt_argues_against_pointless_decomposition() -> None:
+    # The v1 failure was 4-9 agent hops before any code ran.
+    assert "ONE node" in PLANNER_SYSTEM
+    assert "Fewer nodes is better" in PLANNER_SYSTEM
+
+
+def test_the_prompt_does_not_ask_for_a_reporting_node() -> None:
+    # The run synthesizes its own answer; a reporting node is a wasted call.
+    assert "Do not add a reporting node" in PLANNER_SYSTEM
+
+
+def test_describe_roles_names_them_all() -> None:
+    # Act
+    described = describe_roles()
+
+    # Assert
+    assert set(described.split(", ")) == set(ALL_ROLES)
+
+
+# -- synthesis ----------------------------------------------------------
+
+
+def _board() -> Blackboard:
+    board = Blackboard()
+    board.record(Node(id="dock", role="coder", goal="dock"), "Best score -9.4 kcal/mol")
+    return board
+
+
+def test_the_answer_is_returned_stripped() -> None:
+    # Arrange
+    chat = StubChat("  The best pose scores -9.4 kcal/mol.\n")
+
+    # Act
+    answer = synthesize(chat, "how good is the binding?", _board())
+
+    # Assert
+    assert answer == "The best pose scores -9.4 kcal/mol."
+
+
+def test_the_synthesizer_is_given_the_findings() -> None:
+    # Arrange
+    chat = StubChat("ok")
+
+    # Act
+    synthesize(chat, "how good is the binding?", _board())
+
+    # Assert
+    prompt = chat.seen[0][-1].content
+    assert "-9.4 kcal/mol" in prompt
+    assert "how good is the binding?" in prompt
+
+
+def test_failures_are_named_so_a_partial_run_cannot_read_as_complete() -> None:
+    # Arrange
+    chat = StubChat("ok")
+
+    # Act
+    synthesize(chat, "task", _board(), failures=("fetch_pdb", "train"))
+
+    # Assert
+    prompt = chat.seen[0][-1].content
+    assert "fetch_pdb" in prompt
+    assert "train" in prompt
+
+
+def test_nothing_about_failures_is_said_when_nothing_failed() -> None:
+    # Arrange
+    chat = StubChat("ok")
+
+    # Act
+    synthesize(chat, "task", _board())
+
+    # Assert
+    assert "did not complete" not in chat.seen[0][-1].content
+
+
+def test_synthesis_uses_the_cheaper_report_tier() -> None:
+    # The write-up reads a digest and writes prose; it does not need the
+    # strong model, and v1 made it one of the most expensive steps of a run.
+    chat = StubChat("ok")
+
+    # Act
+    synthesize(chat, "task", _board())
+
+    # Assert
+    assert chat.models == ["gpt-5.1-mini"]
+
+
+def test_synthesis_is_charged_to_the_usage_counter() -> None:
+    # Arrange
+    usage = Usage()
+    chat = StubChat("ok")
+
+    # Act
+    synthesize(chat, "task", _board(), usage=usage)
+
+    # Assert
+    assert usage.calls == 1
+
+
+def test_the_synthesizer_is_forbidden_from_inventing_numbers() -> None:
+    assert "Never state a quantity that is not in the findings" in SYNTHESIZER_SYSTEM
+
+
+def test_the_synthesizer_is_told_it_has_no_tools() -> None:
+    # v1's summary step had an executor and re-ran analyses while writing them up.
+    assert "cannot run anything" in SYNTHESIZER_SYSTEM
+
+
+def test_an_empty_blackboard_still_produces_a_prompt() -> None:
+    # Arrange: every node failed. The write-up must still happen, honestly.
+    chat = StubChat("Nothing completed.")
+
+    # Act
+    answer = synthesize(chat, "task", Blackboard(), failures=("a",))
+
+    # Assert
+    assert answer == "Nothing completed."
+
+
+def test_plan_run_rejects_a_graph_whose_nodes_are_not_a_list() -> None:
+    # Arrange
+    chat = StubChat(json.dumps({"nodes": "dock"}), _plan())
+
+    # Act
+    graph = plan_run(chat, "task")
+
+    # Assert
+    assert isinstance(graph, TaskGraph)
+    assert len(chat.seen) == 2
+
+
+def test_an_exhausted_stub_is_an_error_not_a_silent_pass() -> None:
+    # Guards the tests above: a planner that stopped retrying early would
+    # otherwise look like a pass.
+    chat = StubChat()
+    with pytest.raises(AssertionError):
+        plan_run(chat, "task")

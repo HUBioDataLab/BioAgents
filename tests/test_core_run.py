@@ -1,0 +1,345 @@
+"""Tests for the run entrypoint.
+
+These are about wiring, not about biology: that the sandbox is always closed,
+that a partial run reports itself as partial, that the answer is written from
+the blackboard, and that the whole thing is one readable path from a question
+to a workspace.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from bioagents.core.llm import Message, Reply, Usage
+from bioagents.core.plan import TaskGraph
+from bioagents.core.run import RunConfig, run_task
+from bioagents.sandbox.repl.client import ExecResult
+from bioagents.sandbox.repl.protocol import Status
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+
+class FakeSandbox:
+    """Records its lifecycle so the tests can insist on close()."""
+
+    def __init__(self, config: Any) -> None:
+        self.config = config
+        self.started = 0
+        self.closed = 0
+        self.cells: list[str] = []
+        self.fail_on_start = False
+
+    def start(self) -> None:
+        self.started += 1
+        if self.fail_on_start:
+            raise RuntimeError("docker is not running")
+
+    def close(self) -> None:
+        self.closed += 1
+
+    def execute(self, code: str, *, budget: float = 0.0) -> ExecResult:
+        self.cells.append(code)
+        (self.config.workspace / "scores.csv").write_text("name,score\na,-9.4\n", encoding="utf-8")
+        return ExecResult(
+            status=Status.FINAL_ANSWER, stdout="wrote scores.csv", value="-9.4 kcal/mol"
+        )
+
+
+class ScriptedChat:
+    """Replies by tier: a plan for plan, code for execute, prose for report."""
+
+    def __init__(self, *, plan: str, code: str = "```python\nfinal_answer(1)\n```") -> None:
+        self.plan = plan
+        self.code = code
+        self.calls: list[tuple[str, list[Message]]] = []
+
+    def __call__(self, messages: Sequence[Message], *, model: str, timeout: float = 180.0) -> Reply:
+        self.calls.append((model, list(messages)))
+        system = messages[0].content
+        if "You plan computational biology work" in system:
+            text = self.plan
+        elif "You write the final answer" in system:
+            text = "Best score -9.4 kcal/mol, from scores.csv."
+        else:
+            text = self.code
+        return Reply(text=text, model=model, prompt_tokens=10, completion_tokens=4)
+
+
+def _plan_json(*, node_id: str = "dock", deliverables: list[str] | None = None) -> str:
+    return json.dumps(
+        {
+            "goal": "Dock things",
+            "nodes": [
+                {
+                    "id": node_id,
+                    "role": "coder",
+                    "goal": "Dock the ligands and write scores",
+                    "depends_on": [],
+                    "deliverables": deliverables if deliverables is not None else ["*.csv"],
+                    "acceptance": "a csv of scores exists",
+                    "budget_sec": 60,
+                }
+            ],
+        }
+    )
+
+
+@pytest.fixture
+def sandboxes(monkeypatch: pytest.MonkeyPatch) -> list[FakeSandbox]:
+    """Capture every sandbox the run creates."""
+    made: list[FakeSandbox] = []
+
+    def factory(config: Any) -> FakeSandbox:
+        box = FakeSandbox(config)
+        made.append(box)
+        return box
+
+    monkeypatch.setattr("bioagents.core.run.Sandbox", factory)
+    return made
+
+
+# -- the happy path -----------------------------------------------------
+
+
+def test_a_run_plans_executes_and_answers(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # Arrange
+    chat = ScriptedChat(plan=_plan_json())
+
+    # Act
+    result = run_task("dock some ligands", RunConfig(workspace=tmp_path), chat=chat)
+
+    # Assert
+    assert result.ok
+    assert result.answer == "Best score -9.4 kcal/mol, from scores.csv."
+    assert [n.id for n in result.graph.nodes] == ["dock"]
+    assert (tmp_path / "scores.csv").exists()
+
+
+def test_the_run_costs_exactly_plan_plus_work_plus_report(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # One node of work must not cost more than three model calls. v1's
+    # equivalent spent four to nine before any code ran.
+    chat = ScriptedChat(plan=_plan_json())
+
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=chat)
+
+    # Assert
+    assert result.usage.calls == 3
+    assert [model for model, _ in chat.calls] == ["gpt-5.1", "gpt-5.1", "gpt-5.1-mini"]
+
+
+def test_a_supplied_plan_skips_the_planner(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # Arrange: the benchmark pins plans so a run measures execution, not luck.
+    graph = TaskGraph.from_json(_plan_json())
+    chat = ScriptedChat(plan="should never be asked for")
+
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path, plan=graph), chat=chat)
+
+    # Assert
+    assert result.usage.calls == 2
+    assert result.graph is graph
+
+
+def test_the_workspace_is_created_and_absolute(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange
+    target = tmp_path / "runs" / "today"
+    chat = ScriptedChat(plan=_plan_json())
+
+    # Act
+    result = run_task("task", RunConfig(workspace=target), chat=chat)
+
+    # Assert
+    assert result.workspace.is_absolute()
+    assert result.workspace.is_dir()
+
+
+def test_the_sandbox_is_bound_to_the_run_workspace(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Act
+    run_task(
+        "task", RunConfig(workspace=tmp_path, image="x:1"), chat=ScriptedChat(plan=_plan_json())
+    )
+
+    # Assert
+    assert sandboxes[0].config.workspace == tmp_path.resolve()
+    assert sandboxes[0].config.image == "x:1"
+
+
+def test_one_sandbox_is_shared_by_the_whole_run(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange: two independent nodes. Shared state is the point of a shared
+    # workspace; a container each would also be far slower to start.
+    plan = json.loads(_plan_json())
+    plan["nodes"].append({**plan["nodes"][0], "id": "score"})
+    chat = ScriptedChat(plan=json.dumps(plan))
+
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=chat)
+
+    # Assert
+    assert len(sandboxes) == 1
+    assert len(result.report.completed) == 2
+
+
+# -- cleanup ------------------------------------------------------------
+
+
+def test_the_sandbox_is_closed_after_a_successful_run(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Act
+    run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    # Assert
+    assert sandboxes[0].closed == 1
+
+
+def test_the_sandbox_is_closed_when_the_run_blows_up(
+    tmp_path: Path, sandboxes: list[FakeSandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: a leaked container holds a port and a few hundred MB.
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("scheduler exploded")
+
+    monkeypatch.setattr("bioagents.core.run.Scheduler", explode)
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="scheduler exploded"):
+        run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+    assert sandboxes[0].closed == 1
+
+
+def test_a_sandbox_that_will_not_start_is_still_closed(
+    tmp_path: Path, sandboxes: list[FakeSandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    def factory(config: Any) -> FakeSandbox:
+        box = FakeSandbox(config)
+        box.fail_on_start = True
+        sandboxes.append(box)
+        return box
+
+    monkeypatch.setattr("bioagents.core.run.Sandbox", factory)
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="docker is not running"):
+        run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+    assert sandboxes[0].closed == 1
+
+
+# -- honesty about partial runs -----------------------------------------
+
+
+def test_a_node_whose_deliverable_never_appears_fails_the_run(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange: the agent claims success; the workspace holds no .pdb.
+    chat = ScriptedChat(plan=_plan_json(deliverables=["*.pdb"]))
+
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=chat)
+
+    # Assert — the verifier reads the disk, not the transcript.
+    assert not result.ok
+    assert result.report.failed == ("dock",)
+
+
+def test_the_synthesizer_is_told_which_nodes_did_not_finish(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange
+    chat = ScriptedChat(plan=_plan_json(deliverables=["*.pdb"]))
+
+    # Act
+    run_task("task", RunConfig(workspace=tmp_path), chat=chat)
+
+    # Assert
+    report_prompt = next(msgs for model, msgs in chat.calls if model == "gpt-5.1-mini")[-1].content
+    assert "did not complete" in report_prompt
+    assert "dock" in report_prompt
+
+
+# -- events and reporting ----------------------------------------------
+
+
+def test_events_let_a_ui_follow_the_run(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # Arrange
+    seen: list[str] = []
+
+    # Act
+    run_task(
+        "task",
+        RunConfig(workspace=tmp_path),
+        chat=ScriptedChat(plan=_plan_json()),
+        on_event=lambda kind, payload: seen.append(kind),
+    )
+
+    # Assert — the run brackets itself, and the scheduler fills the middle.
+    assert seen[0] == "plan_ready"
+    assert seen[-1] == "answer"
+    assert "node_started" in seen
+
+
+def test_the_result_serialises_for_a_run_log(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+    payload = result.to_dict()
+
+    # Assert
+    assert json.loads(json.dumps(payload))["ok"] is True
+    assert payload["plan"]["nodes"][0]["id"] == "dock"
+    assert payload["usage"]["calls"] == 3
+    assert payload["blackboard"]["facts"]
+
+
+def test_the_summary_names_the_workspace(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # A run nobody can find the output of is a run that did not happen.
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    # Assert
+    assert str(tmp_path.resolve()) in result.summary()
+    assert "tokens" in result.summary()
+
+
+def test_elapsed_time_is_recorded(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    # Assert
+    assert result.elapsed_sec >= 0.0
+
+
+def test_a_shared_usage_counter_sees_every_tier(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Act
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    # Assert
+    assert isinstance(result.usage, Usage)
+    assert set(result.usage.by_model) == {"gpt-5.1", "gpt-5.1-mini"}
+
+
+def test_environment_variables_reach_the_container(
+    tmp_path: Path, sandboxes: list[FakeSandbox]
+) -> None:
+    # Arrange: an NCBI key belongs in the sandbox, never in the code.
+    config = RunConfig(workspace=tmp_path, environment={"NCBI_API_KEY": "k"})
+
+    # Act
+    run_task("task", config, chat=ScriptedChat(plan=_plan_json()))
+
+    # Assert
+    assert sandboxes[0].config.environment == {"NCBI_API_KEY": "k"}

@@ -1,0 +1,171 @@
+"""One function that runs a task end to end.
+
+plan once, schedule deterministically, execute in one shared sandbox, verify
+against the workspace, synthesize from the blackboard. Two LLM calls bracket a
+middle that has no model in it.
+
+The whole pipeline is here, in one readable function, because the previous
+equivalent was spread across a LangGraph state machine, a supervisor node, a
+router, twenty near-identical agent modules and a streaming wrapper, and no
+one file said what a run actually did.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from bioagents.core.agent import DEFAULT_MAX_STEPS, code_executor
+from bioagents.core.blackboard import Blackboard
+from bioagents.core.llm import LitellmChat, Usage
+from bioagents.core.planner import plan_run, synthesize
+from bioagents.core.scheduler import DEFAULT_MAX_WORKERS, DEFAULT_RUN_BUDGET_SEC, Scheduler
+from bioagents.core.verify import deliverables_verifier
+from bioagents.sandbox.container import DEFAULT_IMAGE, Sandbox, SandboxConfig
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from bioagents.core.llm import Chat
+    from bioagents.core.plan import TaskGraph
+    from bioagents.core.scheduler import RunReport
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RunResult:
+    """Everything one run produced."""
+
+    task: str
+    answer: str
+    graph: TaskGraph
+    report: RunReport
+    usage: Usage
+    workspace: Path
+    elapsed_sec: float
+
+    @property
+    def ok(self) -> bool:
+        return self.report.ok
+
+    def summary(self) -> str:
+        return f"{self.report.summary()} | {self.usage.summary()} | workspace {self.workspace}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task": self.task,
+            "answer": self.answer,
+            "ok": self.ok,
+            "elapsed_sec": self.elapsed_sec,
+            "workspace": str(self.workspace),
+            "plan": self.graph.to_dict(),
+            "report": self.report.to_dict(),
+            "usage": {
+                "calls": self.usage.calls,
+                "prompt_tokens": self.usage.prompt_tokens,
+                "completion_tokens": self.usage.completion_tokens,
+                "cached_tokens": self.usage.cached_tokens,
+                "by_model": dict(self.usage.by_model),
+            },
+            "blackboard": self.report.blackboard.to_dict(),
+        }
+
+
+@dataclass
+class RunConfig:
+    """How a run is set up."""
+
+    workspace: Path = field(default_factory=lambda: Path("runs") / time.strftime("%Y%m%d-%H%M%S"))
+    image: str = DEFAULT_IMAGE
+    budget_sec: float = DEFAULT_RUN_BUDGET_SEC
+    max_workers: int = DEFAULT_MAX_WORKERS
+    max_steps: int = DEFAULT_MAX_STEPS
+    gpus: bool = False
+    environment: dict[str, str] = field(default_factory=dict)
+    plan: TaskGraph | None = None
+
+
+def run_task(
+    task: str,
+    config: RunConfig | None = None,
+    *,
+    chat: Chat | None = None,
+    on_event: Callable[[str, dict[str, Any]], None] | None = None,
+) -> RunResult:
+    """Plan, execute and report on *task*.
+
+    Args:
+        task: The user's question, as they asked it.
+        config: Workspace, image, budgets. Defaults to a timestamped workspace.
+        chat: Model access. Defaults to litellm.
+        on_event: Receives every scheduler and agent event, so a UI can follow
+            along without this function knowing a UI exists.
+
+    Returns:
+        A :class:`RunResult`. Note ``ok`` is false when any node failed: a
+        partial run is reported as partial, not dressed up as a success.
+    """
+    settings = config or RunConfig()
+    model = chat if chat is not None else LitellmChat()
+    usage = Usage()
+    workspace = Path(settings.workspace).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+
+    graph = settings.plan or plan_run(model, task, usage=usage)
+    logger.info("plan: %s", graph.summary())
+    if on_event is not None:
+        on_event("plan_ready", {"plan": graph.to_dict(), "summary": graph.summary()})
+
+    blackboard = Blackboard()
+    sandbox = Sandbox(
+        SandboxConfig(
+            image=settings.image,
+            workspace=workspace,
+            environment=dict(settings.environment),
+            gpus=settings.gpus,
+        )
+    )
+    try:
+        sandbox.start()
+        report = Scheduler(
+            graph,
+            code_executor(
+                model, sandbox, usage=usage, max_steps=settings.max_steps, on_event=on_event
+            ),
+            verifier=deliverables_verifier(workspace),
+            blackboard=blackboard,
+            budget_sec=settings.budget_sec,
+            max_workers=settings.max_workers,
+            on_event=on_event,
+        ).run()
+    finally:
+        # The container goes away; the workspace is what the run leaves behind.
+        sandbox.close()
+
+    answer = synthesize(
+        model,
+        task,
+        blackboard,
+        usage=usage,
+        failures=tuple(report.failed) + tuple(report.skipped),
+    )
+    if on_event is not None:
+        on_event("answer", {"text": answer})
+
+    return RunResult(
+        task=task,
+        answer=answer,
+        graph=graph,
+        report=report,
+        usage=usage,
+        workspace=workspace,
+        elapsed_sec=time.monotonic() - started,
+    )
+
+
+__all__ = ["RunConfig", "RunResult", "run_task"]
