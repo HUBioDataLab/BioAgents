@@ -1,0 +1,348 @@
+"""Tests for the code agent.
+
+The model and the sandbox are both stubbed. What is under test is the loop's
+economy: one cell can do work that cost the previous system one LLM turn per
+datum, observations cannot grow the prompt without limit, and the system
+prompt stays byte-identical so a provider can cache it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from bioagents.core.agent import (
+    MAX_OBSERVATION_CHARS,
+    SYSTEM_PROMPT,
+    CodeAgent,
+    clip,
+    code_executor,
+    extract_code,
+)
+from bioagents.core.llm import Message, Reply, Usage
+from bioagents.core.plan import Node
+
+
+@dataclass
+class _Exec:
+    """Stands in for ExecResult."""
+
+    status: str = "ok"
+    value: Any = None
+    stdout: str = ""
+    stderr: str = ""
+    traceback: str = ""
+    elapsed: float = 0.1
+    heartbeats: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+    @property
+    def is_final_answer(self) -> bool:
+        return self.status == "final_answer"
+
+
+class _Sandbox:
+    def __init__(self, results: list[_Exec]) -> None:
+        self.results = results
+        self.ran: list[str] = []
+
+    def execute(self, code: str, **kwargs: Any) -> _Exec:
+        self.ran.append(code)
+        return self.results[min(len(self.ran) - 1, len(self.results) - 1)]
+
+
+class _Chat:
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = replies
+        self.seen: list[list[Message]] = []
+        self.models: list[str] = []
+
+    def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+        self.seen.append(list(messages))
+        self.models.append(model)
+        text = self.replies[min(len(self.seen) - 1, len(self.replies) - 1)]
+        return Reply(text=text, model=model, prompt_tokens=100, completion_tokens=20)
+
+
+def _node(**kwargs: Any) -> Node:
+    return Node(
+        id=kwargs.pop("id", "dock"),
+        role=kwargs.pop("role", "docking"),
+        goal=kwargs.pop("goal", "dock the ligands"),
+        **kwargs,
+    )
+
+
+# -- code extraction ----------------------------------------------------
+
+
+def test_a_fenced_block_is_extracted() -> None:
+    assert extract_code("here you go\n```python\nprint(1)\n```") == "print(1)"
+
+
+def test_an_unlabelled_fence_works_too() -> None:
+    assert extract_code("```\nx = 1\n```") == "x = 1"
+
+
+def test_the_last_block_wins() -> None:
+    # Models often restate a prior cell before giving the real one.
+    assert extract_code("```python\nold\n```\nand now\n```python\nnew\n```") == "new"
+
+
+def test_prose_alone_yields_no_code() -> None:
+    assert extract_code("I would import rdkit and then compute the RMSD.") is None
+
+
+# -- clipping -----------------------------------------------------------
+
+
+def test_a_long_observation_is_clipped() -> None:
+    assert len(clip("x" * 100_000)) < MAX_OBSERVATION_CHARS + 200
+
+
+def test_clipping_keeps_the_head_and_the_tail() -> None:
+    # A traceback's cause is at the top and its message at the bottom.
+    text = "CAUSE" + ("-" * 50_000) + "FINAL LINE"
+    clipped = clip(text)
+    assert clipped.startswith("CAUSE")
+    assert clipped.endswith("FINAL LINE")
+
+
+def test_clipping_says_how_much_it_dropped() -> None:
+    assert "characters omitted" in clip("y" * 50_000)
+
+
+def test_short_text_is_untouched() -> None:
+    assert clip("  hello  ") == "hello"
+
+
+# -- the prompt ---------------------------------------------------------
+
+
+def test_the_system_prompt_does_not_vary_with_the_task() -> None:
+    # Interpolating the goal here defeats prefix caching on every call.
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    first = agent.instructions(_node(goal="dock A"), "")[0].content
+    second = agent.instructions(_node(goal="dock B"), "")[0].content
+    assert first == second
+
+
+def test_the_goal_is_in_the_user_message() -> None:
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    assert "dock the ligands" in agent.instructions(_node(), "")[1].content
+
+
+def test_a_role_note_is_appended_to_the_system_prompt() -> None:
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    system = agent.instructions(_node(role="docking"), "")[0].content
+    assert system.startswith(SYSTEM_PROMPT)
+    assert "co-crystallised ligand" in system
+
+
+def test_a_role_without_a_note_gets_the_bare_prompt() -> None:
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    assert agent.instructions(_node(role="coder"), "")[0].content == SYSTEM_PROMPT
+
+
+def test_deliverables_are_stated_as_files_not_as_a_summary() -> None:
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    user = agent.instructions(_node(deliverables=("*.pdbqt",)), "")[1].content
+    assert "*.pdbqt" in user
+    assert "not against your summary" in user
+
+
+def test_upstream_context_is_included_when_there_is_some() -> None:
+    agent = CodeAgent(_Chat([]), _Sandbox([]))
+    user = agent.instructions(_node(), "Established: 1HSG is fetched")[1].content
+    assert "1HSG is fetched" in user
+
+
+# -- the loop -----------------------------------------------------------
+
+
+def test_one_cell_that_calls_final_answer_ends_the_node() -> None:
+    # Arrange: the economy of the whole design. 190 variants is this, once.
+    chat = _Chat(["```python\nfinal_answer('done')\n```"])
+    sandbox = _Sandbox([_Exec(status="final_answer", value="done")])
+
+    # Act
+    result = CodeAgent(chat, sandbox).run(_node())
+
+    # Assert
+    assert result.ok
+    assert result.steps == 1
+    assert len(chat.seen) == 1
+
+
+def test_output_is_fed_back_so_the_next_cell_can_use_it() -> None:
+    # Arrange
+    chat = _Chat(["```python\nprint('45 actives')\n```", "```python\nfinal_answer(45)\n```"])
+    sandbox = _Sandbox([_Exec(stdout="45 actives"), _Exec(status="final_answer", value=45)])
+
+    # Act
+    CodeAgent(chat, sandbox).run(_node())
+
+    # Assert
+    assert "45 actives" in chat.seen[1][-1].content
+
+
+def test_a_traceback_reaches_the_model_verbatim_enough_to_fix() -> None:
+    # The previous design surfaced "tool call failed", which is unfixable.
+    chat = _Chat(["```python\nboom()\n```", "```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox(
+        [
+            _Exec(status="error", traceback="NameError: name 'boom' is not defined"),
+            _Exec(status="final_answer", value=1),
+        ]
+    )
+
+    CodeAgent(chat, sandbox).run(_node())
+
+    assert "NameError" in chat.seen[1][-1].content
+
+
+def test_a_reply_without_code_is_corrected_rather_than_failed() -> None:
+    # Arrange
+    chat = _Chat(["I will begin by considering the problem.", "```python\nfinal_answer('ok')\n```"])
+    sandbox = _Sandbox([_Exec(status="final_answer", value="ok")])
+
+    # Act
+    result = CodeAgent(chat, sandbox).run(_node())
+
+    # Assert
+    assert result.ok
+    assert "exactly one fenced" in chat.seen[1][-1].content
+
+
+def test_a_node_that_never_finishes_is_stopped_at_the_step_cap() -> None:
+    # A model stuck in a loop must cost bounded money.
+    chat = _Chat(["```python\nx = 1\n```"])
+    sandbox = _Sandbox([_Exec(stdout="")])
+
+    result = CodeAgent(chat, sandbox, max_steps=3).run(_node())
+
+    assert not result.ok
+    assert result.steps == 3
+    assert "all 3 steps" in result.summary
+
+
+def test_a_node_out_of_time_stops_without_another_model_call() -> None:
+    chat = _Chat(["```python\nx = 1\n```"])
+    result = CodeAgent(chat, _Sandbox([_Exec()])).run(_node(), budget=0.0)
+    assert not result.ok
+    assert "ran out of time" in result.summary
+    assert chat.seen == []
+
+
+def test_the_transcript_records_what_was_run() -> None:
+    chat = _Chat(["```python\nimport biokit\n```", "```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox([_Exec(), _Exec(status="final_answer", value=1)])
+    result = CodeAgent(chat, sandbox).run(_node())
+    assert result.transcript[0] == "import biokit"
+
+
+# -- routing and cost ---------------------------------------------------
+
+
+def test_a_cheap_role_does_not_use_the_strong_model() -> None:
+    # This is where multi-agent actually beats one loop.
+    from bioagents.core.llm import TIER_MODELS
+
+    chat = _Chat(["```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
+    CodeAgent(chat, sandbox).run(_node(role="literature"))
+
+    assert chat.models == [TIER_MODELS["retrieve"]]
+
+
+def test_an_execute_role_uses_the_strong_model() -> None:
+    from bioagents.core.llm import TIER_MODELS
+
+    chat = _Chat(["```python\nfinal_answer(1)\n```"])
+    CodeAgent(chat, _Sandbox([_Exec(status="final_answer", value=1)])).run(_node(role="dl"))
+    assert chat.models == [TIER_MODELS["execute"]]
+
+
+def test_tokens_are_counted_across_steps() -> None:
+    # Arrange
+    usage = Usage()
+    chat = _Chat(["```python\nx=1\n```", "```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox([_Exec(), _Exec(status="final_answer", value=1)])
+
+    # Act
+    CodeAgent(chat, sandbox, usage=usage).run(_node())
+
+    # Assert
+    assert usage.calls == 2
+    assert usage.total_tokens == 240
+
+
+def test_usage_summarises_itself() -> None:
+    usage = Usage()
+    usage.add(
+        Reply(text="", model="m", prompt_tokens=1000, completion_tokens=100, cached_tokens=800)
+    )
+    assert "1,100 tokens" in usage.summary()
+    assert "80% " in usage.summary() or "80%)" in usage.summary()
+
+
+def test_an_unknown_tier_is_refused_rather_than_defaulting() -> None:
+    # A silent fall back to the strong model costs 20x without saying so.
+    from bioagents.core.llm import model_for
+
+    with pytest.raises(KeyError):
+        model_for("nonexistent")
+
+
+# -- events -------------------------------------------------------------
+
+
+def test_the_ui_sees_the_code_and_its_output() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    chat = _Chat(["```python\nprint(1)\n```", "```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox([_Exec(stdout="1"), _Exec(status="final_answer", value=1)])
+
+    CodeAgent(chat, sandbox, on_event=lambda k, p: events.append((k, p))).run(_node())
+
+    kinds = [kind for kind, _ in events]
+    assert "code" in kinds
+    assert "output" in kinds
+
+
+def test_a_broken_listener_does_not_stop_the_agent() -> None:
+    def listener(kind: str, payload: dict[str, Any]) -> None:
+        raise ValueError("gone")
+
+    chat = _Chat(["```python\nfinal_answer(1)\n```"])
+    sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
+    assert CodeAgent(chat, sandbox, on_event=listener).run(_node()).ok
+
+
+# -- the scheduler adapter ----------------------------------------------
+
+
+def test_the_executor_adapter_reports_a_node_result() -> None:
+    chat = _Chat(["```python\nfinal_answer('ranked 12 ligands')\n```"])
+    sandbox = _Sandbox([_Exec(status="final_answer", value="ranked 12 ligands")])
+
+    result = code_executor(chat, sandbox)(_node(), "", budget=60.0)
+
+    assert result.ok
+    assert "ranked 12 ligands" in result.summary
+
+
+def test_every_role_shares_one_sandbox() -> None:
+    # No role can be in a state where execution is unavailable to it, which is
+    # how the previous system's research nodes pre-failed.
+    sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
+    execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
+
+    execute(_node(id="a", role="literature"), "", budget=60.0)
+    execute(_node(id="b", role="docking"), "", budget=60.0)
+
+    assert len(sandbox.ran) == 2

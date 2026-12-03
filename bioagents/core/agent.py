@@ -1,0 +1,314 @@
+"""The agent loop: a model writes Python, the sandbox runs it, repeat.
+
+This is where the previous system's cost actually came from, and it was not
+the number of agents. It was that capability was reached through *JSON tool
+schemas*: one LLM turn per scientific operation. Scoring 190 protein variants
+meant 190 turns, of which 3 completed in 262 seconds. Fetching a structure
+failed three times in a row because the model kept omitting one argument, with
+no way to see why.
+
+Here the model writes code. 190 variants is a `for` loop in one cell, biokit's
+functions have real signatures that fail loudly on the wrong argument, and a
+traceback says exactly what went wrong at the line it went wrong on.
+
+Three things keep it bounded:
+
+- **Observations are clipped.** A cell printing a dataframe cannot grow the
+  next prompt without limit; that is how one transcript reached 10.5M tokens.
+- **The system prompt is prefix-stable.** Nothing per-run precedes the
+  role instructions, so providers can cache the prefix across every agent in
+  every run.
+- **Steps and wall clock are both capped**, and the budget belongs to the
+  scheduler, which already refused to start this node without it.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from bioagents.core.llm import Message, Usage, model_for
+from bioagents.core.scheduler import NodeResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from bioagents.core.llm import Chat
+    from bioagents.core.plan import Node
+    from bioagents.sandbox.container import Sandbox
+
+logger = logging.getLogger(__name__)
+
+#: Characters of one cell's output shown back to the model.
+MAX_OBSERVATION_CHARS = 4000
+
+#: Code cells one node may run before it is stopped. Generous for real work,
+#: low enough that a model stuck in a loop costs bounded money.
+DEFAULT_MAX_STEPS = 12
+
+_CODE_BLOCK = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
+
+SYSTEM_PROMPT = """You are a computational biology agent working in a Python sandbox.
+
+You solve the task by writing Python code. Reply with exactly one fenced code
+block per turn and nothing else outside it. The block runs in a persistent
+namespace: variables, imports and files survive between your turns.
+
+Available to you:
+- `biokit`, this project's scientific library, already installed. Import what
+  you need: `biokit.chem`, `biokit.struct`, `biokit.dock`, `biokit.esm`,
+  `biokit.data.pdb`, `biokit.data.chembl`, `biokit.data.uniprot`,
+  `biokit.data.blast`, `biokit.data.pubmed`.
+- rdkit, numpy, pandas, scikit-learn, torch, transformers, biopython, vina,
+  meeko, gemmi, matplotlib.
+- `/workspace`, a directory shared with every other agent on this task. Write
+  every result there. Work that exists only in your output does not count.
+- `final_answer(value)`, which ends your turn and returns the result.
+
+Rules:
+- Call `final_answer(...)` as soon as the task is done. Do not keep exploring.
+- Write results to files under /workspace before calling final_answer.
+- Do not invent numbers. If a computation did not run, say so.
+- Prefer one substantial cell over many small ones; each turn costs a model
+  call, and the namespace persists so there is no reason to re-import.
+- If a cell raises, read the traceback and fix the actual cause. Do not retry
+  the same code.
+"""
+
+ROLE_NOTES: dict[str, str] = {
+    "docking": (
+        "Derive the search box from the structure's own co-crystallised ligand "
+        "with biokit.dock.box_from_ligand. A box guessed from the protein "
+        "centroid usually misses the site and every affinity is then meaningless."
+    ),
+    "structure": (
+        "Use biokit.struct.pose_rmsd for pose prediction — it corrects for "
+        "molecular symmetry and does not superpose. aligned_rmsd superposes "
+        "first and answers a different question."
+    ),
+    "cheminformatics": (
+        "Split datasets with biokit.chem.scaffold_split. A random split leaks "
+        "analogues across the boundary and inflates every metric."
+    ),
+    "retrieval": (
+        "Every biokit data function is capped and reports truncation. If a "
+        "result comes back truncated, narrow the query rather than paginating."
+    ),
+    "literature": ("biokit.data.pubmed batches: pass all the PMIDs at once, never one per call."),
+    "genomics": (
+        "BLAST is submit/poll/fetch. biokit.data.blast.wait returns the still-"
+        "valid job when its budget runs out; keep it and resume rather than "
+        "resubmitting."
+    ),
+}
+
+
+@dataclass
+class AgentResult:
+    """What one node's agent produced."""
+
+    ok: bool
+    summary: str
+    steps: int
+    elapsed_sec: float
+    transcript: tuple[str, ...] = ()
+
+    def as_node_result(self) -> NodeResult:
+        return NodeResult(ok=self.ok, summary=self.summary)
+
+
+def extract_code(text: str) -> str | None:
+    """Pull the Python out of a model reply, or None if there is none."""
+    blocks = _CODE_BLOCK.findall(text or "")
+    return blocks[-1].strip() if blocks else None
+
+
+def clip(text: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
+    """Keep the head and the tail: a traceback's cause and its final line."""
+    body = (text or "").strip()
+    if len(body) <= limit:
+        return body
+    head = limit // 2
+    tail = limit - head
+    return f"{body[:head]}\n... [{len(body) - limit:,} characters omitted] ...\n{body[-tail:]}"
+
+
+class CodeAgent:
+    """Runs one node to completion by writing and executing Python.
+
+    Args:
+        chat: The model.
+        sandbox: The container to run cells in. Shared across nodes, so files
+            one agent writes are there for the next.
+        usage: Running token counter for the whole run.
+        max_steps: Cells one node may run.
+        on_event: ``(kind, payload)`` for the UI — ``code``, ``output``,
+            ``thought``.
+    """
+
+    def __init__(
+        self,
+        chat: Chat,
+        sandbox: Sandbox,
+        *,
+        usage: Usage | None = None,
+        max_steps: int = DEFAULT_MAX_STEPS,
+        on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.chat = chat
+        self.sandbox = sandbox
+        self.usage = usage if usage is not None else Usage()
+        self.max_steps = max_steps
+        self.on_event = on_event
+
+    def _emit(self, kind: str, **payload: Any) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(kind, payload)
+        except Exception:
+            logger.exception("event listener failed for %r", kind)
+
+    def instructions(self, node: Node, context: str) -> list[Message]:
+        """Build the prompt. The system message never varies per run.
+
+        Keeping it byte-identical across nodes and runs is what lets a provider
+        serve the prefix from cache; interpolating the goal into it, as the
+        previous prompts did, defeats caching on every single call.
+        """
+        note = ROLE_NOTES.get(node.role, "")
+        system = SYSTEM_PROMPT + (f"\nFor this role specifically: {note}\n" if note else "")
+
+        parts = [f"Task: {node.goal}"]
+        if node.deliverables:
+            parts.append(
+                "You must leave these files in /workspace: "
+                + ", ".join(node.deliverables)
+                + ". The run is checked against the files, not against your summary."
+            )
+        if node.acceptance:
+            parts.append(f"It is done when: {node.acceptance}")
+        if context:
+            parts.append(context)
+
+        return [Message("system", system), Message("user", "\n\n".join(parts))]
+
+    def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:
+        """Work the node until it calls final_answer, or the caps are hit."""
+        started = time.monotonic()
+        deadline = started + budget
+        messages = self.instructions(node, context)
+        transcript: list[str] = []
+        model = model_for(node.tier)
+
+        for step in range(1, self.max_steps + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self._stopped(node, "ran out of time", step - 1, started, transcript)
+
+            reply = self.chat(messages, model=model, timeout=min(remaining, 180.0))
+            self.usage.add(reply)
+            messages.append(Message("assistant", reply.text))
+
+            code = extract_code(reply.text)
+            if code is None:
+                # Not a failure yet: say what was expected and let it retry.
+                self._emit("thought", node_id=node.id, text=clip(reply.text, 500))
+                messages.append(
+                    Message(
+                        "user",
+                        "That reply had no code block. Reply with exactly one fenced "
+                        "Python block, and call final_answer(...) when the task is done.",
+                    )
+                )
+                continue
+
+            self._emit("code", node_id=node.id, step=step, code=code)
+            transcript.append(code)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self._stopped(node, "ran out of time", step, started, transcript)
+
+            result = self.sandbox.execute(code, budget=remaining)
+            observation = self._observe(result)
+            self._emit("output", node_id=node.id, step=step, text=clip(observation, 2000))
+
+            if result.is_final_answer:
+                return AgentResult(
+                    ok=True,
+                    summary=clip(str(result.value or observation), 1500),
+                    steps=step,
+                    elapsed_sec=time.monotonic() - started,
+                    transcript=tuple(transcript),
+                )
+
+            messages.append(Message("user", observation))
+
+        return self._stopped(
+            node, f"used all {self.max_steps} steps", self.max_steps, started, transcript
+        )
+
+    @staticmethod
+    def _observe(result: Any) -> str:
+        """Render one execution back to the model, clipped."""
+        parts: list[str] = []
+        if result.stdout:
+            parts.append(clip(result.stdout))
+        if result.stderr:
+            parts.append("stderr:\n" + clip(result.stderr, 1500))
+        if result.traceback:
+            parts.append("The cell raised:\n" + clip(result.traceback, 2500))
+        elif result.value is not None:
+            parts.append(f"Value: {clip(str(result.value), 1000)}")
+        return "\n\n".join(parts) or "(the cell produced no output)"
+
+    def _stopped(
+        self, node: Node, why: str, steps: int, started: float, transcript: list[str]
+    ) -> AgentResult:
+        logger.info("node %s stopped: %s", node.id, why)
+        return AgentResult(
+            ok=False,
+            summary=f"node {node.id!r} {why} without calling final_answer",
+            steps=steps,
+            elapsed_sec=time.monotonic() - started,
+            transcript=tuple(transcript),
+        )
+
+
+def code_executor(
+    chat: Chat,
+    sandbox: Sandbox,
+    *,
+    usage: Usage | None = None,
+    max_steps: int = DEFAULT_MAX_STEPS,
+    on_event: Callable[[str, dict[str, Any]], None] | None = None,
+) -> Callable[..., NodeResult]:
+    """An :class:`~bioagents.core.scheduler.Executor` backed by :class:`CodeAgent`.
+
+    Every role shares one sandbox and one capability surface, so no node can be
+    in a state where execution is unavailable to it — which is how the previous
+    system's "research" nodes pre-failed before doing anything.
+    """
+    agent = CodeAgent(chat, sandbox, usage=usage, max_steps=max_steps, on_event=on_event)
+
+    def execute(node: Node, context: str, *, budget: float) -> NodeResult:
+        return agent.run(node, context, budget=budget).as_node_result()
+
+    return execute
+
+
+__all__ = [
+    "DEFAULT_MAX_STEPS",
+    "MAX_OBSERVATION_CHARS",
+    "ROLE_NOTES",
+    "SYSTEM_PROMPT",
+    "AgentResult",
+    "CodeAgent",
+    "clip",
+    "code_executor",
+    "extract_code",
+]
