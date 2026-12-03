@@ -178,7 +178,12 @@ class Blackboard:
         return tuple(seen)
 
     def context_for(
-        self, node: Node, graph: TaskGraph, *, max_chars: int = MAX_CONTEXT_CHARS
+        self,
+        node: Node,
+        graph: TaskGraph,
+        *,
+        max_chars: int = MAX_CONTEXT_CHARS,
+        include_own_history: bool = False,
     ) -> str:
         """The prompt context one node gets: only what it depends on.
 
@@ -186,23 +191,32 @@ class Blackboard:
         docking node, so nobody pays strong-model prices to read work that has
         no bearing on theirs.
 
+        Args:
+            include_own_history: Also include what *this* node recorded on an
+                earlier attempt. Off by default, because a node normally has no
+                history; on for a retry, since a retry that cannot see why the
+                last attempt failed simply repeats it.
+
         Returns:
-            Text, or ``""`` when the node has no upstream dependencies — a
-            first-layer node starts from the goal alone.
+            Text, or ``""`` when there is nothing to say — a first-layer node
+            on its first attempt starts from the goal alone.
         """
         upstream = self.upstream_of(node, graph)
-        if not upstream:
+        visible = {*upstream, node.id} if include_own_history else set(upstream)
+        facts = self.facts_from(visible)
+        artifacts = [ref for ref in self.artifacts if ref.node_id in visible]
+        if not facts and not artifacts:
             return ""
 
-        lines: list[str] = ["Established by earlier steps:"]
-        for fact in self.facts_from(upstream):
-            lines.append(f"- {fact.render()}")
-
-        relevant = [ref for ref in self.artifacts if ref.node_id in set(upstream)]
-        if relevant:
-            lines.append("")
+        lines: list[str] = []
+        if facts:
+            lines.append("Established by earlier steps:")
+            lines.extend(f"- {fact.render()}" for fact in facts)
+        if artifacts:
+            if lines:
+                lines.append("")
             lines.append("Files already in the workspace:")
-            lines.extend(f"- {ref.render()}" for ref in relevant)
+            lines.extend(f"- {ref.render()}" for ref in artifacts)
 
         return _clip("\n".join(lines), max_chars)
 

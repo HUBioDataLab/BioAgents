@@ -1,0 +1,179 @@
+"""Tests for deliverable verification.
+
+The benchmark's most expensive failure was not a crash. A node reported "I have
+calculated the RMSD and the value is approximately 2.3 A" with no file, no
+script and no number on disk, and the run was scored a success. Verification
+therefore looks at the workspace, never at what the agent said about itself.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING
+
+from bioagents.core.plan import Node
+from bioagents.core.verify import (
+    deliverables_verifier,
+    find_deliverables,
+    verify_deliverables,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _node(*deliverables: str) -> Node:
+    return Node(id="dock", role="docking", goal="dock it", deliverables=deliverables)
+
+
+# -- the headline -------------------------------------------------------
+
+
+def test_prose_alone_does_not_pass() -> None:
+    # Nothing on disk, however convincing the summary was.
+    verdict = verify_deliverables(_node("*.pdbqt"), "/nonexistent")
+    assert not verdict
+    assert "produced nothing matching" in verdict.detail
+
+
+def test_the_rejection_tells_the_agent_to_write_a_file(tmp_path: Path) -> None:
+    verdict = verify_deliverables(_node("ranking.csv"), tmp_path)
+    assert "write the result to a file rather than describing it" in verdict.detail
+
+
+def test_a_produced_file_passes(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
+
+    # Act / Assert
+    assert verify_deliverables(_node("*.pdbqt"), tmp_path)
+
+
+def test_every_declared_pattern_must_match(tmp_path: Path) -> None:
+    # Arrange: one of two deliverables written.
+    (tmp_path / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
+
+    # Act
+    verdict = verify_deliverables(_node("*.pdbqt", "ranking.csv"), tmp_path)
+
+    # Assert
+    assert not verdict
+    assert verdict.missing == ("ranking.csv",)
+
+
+def test_the_rejection_lists_what_was_there_instead(tmp_path: Path) -> None:
+    # The common case is work done and written under a different name. That is
+    # a one-line fix only if the agent can see what it actually produced.
+    (tmp_path / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
+    verdict = verify_deliverables(_node("ranking.csv"), tmp_path)
+    assert "The workspace holds: poses.pdbqt" in verdict.detail
+
+
+# -- empty files --------------------------------------------------------
+
+
+def test_an_empty_file_does_not_count(tmp_path: Path) -> None:
+    # A zero-byte PNG is the shape of a tool that crashed after opening it.
+    (tmp_path / "plot.png").write_bytes(b"")
+    assert not verify_deliverables(_node("*.png"), tmp_path)
+
+
+# -- scope --------------------------------------------------------------
+
+
+def test_a_node_declaring_nothing_passes(tmp_path: Path) -> None:
+    # Not every step leaves a file; inventing the requirement blocks real work.
+    verdict = verify_deliverables(Node(id="a", role="retrieval", goal="look it up"), tmp_path)
+    assert verdict
+    assert "no deliverables declared" in verdict.detail
+
+
+def test_nested_files_are_found(tmp_path: Path) -> None:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
+    assert verify_deliverables(_node("*.pdbqt"), tmp_path)
+
+
+def test_cache_directories_are_not_deliverables(tmp_path: Path) -> None:
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "x.csv").write_text("a,b\n", encoding="utf-8")
+    assert not verify_deliverables(_node("*.csv"), tmp_path)
+
+
+def test_the_verdict_lists_what_it_found(tmp_path: Path) -> None:
+    (tmp_path / "a.csv").write_text("x\n", encoding="utf-8")
+    (tmp_path / "b.csv").write_text("y\n", encoding="utf-8")
+    assert set(verify_deliverables(_node("*.csv"), tmp_path).found) == {"a.csv", "b.csv"}
+
+
+# -- staleness ----------------------------------------------------------
+
+
+def test_a_file_from_before_the_attempt_does_not_count(tmp_path: Path) -> None:
+    # Arrange: a retry must not pass on an earlier node's leftovers.
+    stale = tmp_path / "ranking.csv"
+    stale.write_text("old\n", encoding="utf-8")
+
+    # Act — the attempt "started" well after the file was written.
+    verdict = verify_deliverables(_node("ranking.csv"), tmp_path, since=time.time() + 60)
+
+    # Assert
+    assert not verdict
+
+
+def test_a_file_written_during_the_attempt_counts(tmp_path: Path) -> None:
+    started = time.time()
+    (tmp_path / "ranking.csv").write_text("new\n", encoding="utf-8")
+    assert verify_deliverables(_node("ranking.csv"), tmp_path, since=started)
+
+
+def test_without_a_start_time_any_matching_file_counts(tmp_path: Path) -> None:
+    (tmp_path / "ranking.csv").write_text("old\n", encoding="utf-8")
+    assert verify_deliverables(_node("ranking.csv"), tmp_path)
+
+
+# -- matching -----------------------------------------------------------
+
+
+def test_each_pattern_reports_its_own_matches(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "a.pdbqt").write_text("x", encoding="utf-8")
+    (tmp_path / "b.csv").write_text("y", encoding="utf-8")
+
+    # Act
+    matched = find_deliverables(tmp_path, ["*.pdbqt", "*.csv", "*.png"])
+
+    # Assert
+    assert len(matched["*.pdbqt"]) == 1
+    assert len(matched["*.csv"]) == 1
+    assert matched["*.png"] == ()
+
+
+def test_matching_a_missing_workspace_is_empty_not_an_error(tmp_path: Path) -> None:
+    assert find_deliverables(tmp_path / "gone", ["*"]) == {"*": ()}
+
+
+def test_matches_come_back_sorted(tmp_path: Path) -> None:
+    for name in ("c.csv", "a.csv", "b.csv"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    found = find_deliverables(tmp_path, ["*.csv"])["*.csv"]
+    assert [p.name for p in found] == ["a.csv", "b.csv", "c.csv"]
+
+
+# -- the scheduler adapter ----------------------------------------------
+
+
+def test_the_adapter_reports_a_node_result(tmp_path: Path) -> None:
+    # Act
+    verify = deliverables_verifier(tmp_path)
+    result = verify(_node("ranking.csv"), started_at=time.time())
+
+    # Assert
+    assert result.ok is False
+    assert "ranking.csv" in result.summary
+
+
+def test_the_adapter_passes_a_node_that_delivered(tmp_path: Path) -> None:
+    started = time.time()
+    (tmp_path / "ranking.csv").write_text("x\n", encoding="utf-8")
+    assert deliverables_verifier(tmp_path)(_node("ranking.csv"), started_at=started).ok
