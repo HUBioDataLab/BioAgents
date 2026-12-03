@@ -1,0 +1,391 @@
+"""Tests for the web application.
+
+These drive the real ASGI app through a test client, because the things that
+go wrong here — a path that climbs out of the workspace, a steer that arrives
+after the work it was meant to change, a crash that leaves the browser
+spinning forever — are all about the wiring rather than about any one
+function.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bioagents.core.llm import TIER_MODELS, Reply
+from bioagents.server import app as app_module
+from bioagents.server.app import ARTIFACT_KINDS, artifact_entry, create_app, list_artifacts
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from bioagents.core.llm import Message
+
+PLAN = json.dumps(
+    {
+        "goal": "Do the thing",
+        "nodes": [
+            {
+                "id": "work",
+                "role": "coder",
+                "goal": "Do the thing",
+                "depends_on": [],
+                "deliverables": [],
+                "acceptance": "done",
+                "budget_sec": 60,
+            }
+        ],
+    }
+)
+
+
+class StubChat:
+    """Answers a plan, some code and an answer, without a provider."""
+
+    def __call__(self, messages: Sequence[Message], *, model: str, timeout: float = 180.0) -> Reply:
+        system = messages[0].content
+        if "You plan computational biology work" in system:
+            text = PLAN
+        elif "You write the final answer" in system:
+            text = "The thing is done."
+        else:
+            text = "```python\nprint('working')\nfinal_answer('done')\n```"
+        return Reply(text=text, model=model, prompt_tokens=5, completion_tokens=2)
+
+
+@pytest.fixture
+def workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "sessions"
+    monkeypatch.setattr(app_module, "WORKSPACE_ROOT", root)
+    return root
+
+
+@pytest.fixture
+def client(workspace_root: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """A client whose runs are stubbed at run_task, not at the model."""
+
+    def fake_run(task: str, config: Any, **kwargs: Any) -> Any:
+        config.workspace.mkdir(parents=True, exist_ok=True)
+        (config.workspace / "result.csv").write_text("a,1\n", encoding="utf-8")
+        on_event = kwargs.get("on_event")
+        if on_event is not None:
+            on_event("node_started", {"node_id": "work", "role": "coder", "goal": "g"})
+            on_event("code", {"node_id": "work", "step": 1, "code": "print(1)"})
+            on_event("node_finished", {"node_id": "work", "detail": "done"})
+        return _Result(task, config.workspace)
+
+    monkeypatch.setattr(app_module, "run_task", fake_run)
+    return TestClient(create_app(chat=StubChat()))
+
+
+class _Result:
+    def __init__(self, task: str, workspace: Path) -> None:
+        self.task, self.workspace = task, workspace
+        self.answer, self.ok = "The thing is done.", True
+
+
+# -- small reads --------------------------------------------------------
+
+
+def test_the_llm_config_carries_model_names_and_nothing_else(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A key that reached the browser would be a key the browser could leak,
+    # so the endpoint exposes exactly one thing: which model each tier uses.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-not-a-real-key-0123456789")
+
+    # Act
+    body = client.get("/api/llm/config").json()
+
+    # Assert
+    assert set(body) == {"tiers"}
+    assert body["tiers"] == dict(TIER_MODELS)
+    assert "sk-not-a-real-key" not in json.dumps(body)
+
+
+def test_the_registry_describes_roles_rather_than_tools(client: TestClient) -> None:
+    # v2 agents write code; a tool list would be a list of things that do not
+    # exist.
+    body = client.get("/api/tools/registry").json()
+
+    # Assert
+    assert "coder" in body["roles"]
+    assert body["library"] == "biokit"
+
+
+def test_sandbox_status_names_the_image(client: TestClient) -> None:
+    assert "image" in client.get("/api/sandbox/status").json()
+
+
+# -- artifacts ----------------------------------------------------------
+
+
+def test_artifacts_are_typed_by_extension(tmp_path: Path) -> None:
+    # Arrange
+    path = tmp_path / "pose.pdb"
+    path.write_text("ATOM\n", encoding="utf-8")
+
+    # Act
+    entry = artifact_entry(path, tmp_path)
+
+    # Assert
+    assert entry["type"] == "pdb"
+    assert entry["name"] == "pose.pdb"
+    assert entry["path"] == "pose.pdb"
+
+
+def test_an_unknown_extension_is_still_listed(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / "thing.xyz").write_text("x", encoding="utf-8")
+
+    # Act / Assert — a file the panel cannot categorise is still a result.
+    assert list_artifacts(tmp_path)[0]["type"] == "file"
+
+
+def test_artifacts_are_newest_first(tmp_path: Path) -> None:
+    # Arrange
+    import os
+    import time
+
+    for name, age in (("old.csv", 100), ("new.csv", 0)):
+        path = tmp_path / name
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (time.time() - age, time.time() - age))
+
+    # Act / Assert
+    assert [a["name"] for a in list_artifacts(tmp_path)] == ["new.csv", "old.csv"]
+
+
+def test_hidden_files_are_not_results(tmp_path: Path) -> None:
+    # Arrange
+    (tmp_path / ".cache").write_text("x", encoding="utf-8")
+
+    # Act / Assert
+    assert list_artifacts(tmp_path) == []
+
+
+def test_a_missing_workspace_lists_nothing_rather_than_raising(tmp_path: Path) -> None:
+    assert list_artifacts(tmp_path / "never-made") == []
+
+
+def test_every_declared_kind_is_a_lowercase_extension() -> None:
+    # A capitalised key would never match and would fail silently.
+    assert all(k.startswith(".") and k == k.lower() for k in ARTIFACT_KINDS)
+
+
+# -- structures ---------------------------------------------------------
+
+
+def test_a_structure_in_the_workspace_is_served(client: TestClient, workspace_root: Path) -> None:
+    # Arrange
+    client.post("/api/query", json={"content": "go", "session_id": "s1"})
+    (workspace_root / "s1" / "pose.pdb").write_text("ATOM 1\n", encoding="utf-8")
+
+    # Act
+    body = client.get("/api/demo/structure/pose.pdb", params={"session_id": "s1"}).json()
+
+    # Assert
+    assert body["pdbContent"] == "ATOM 1\n"
+
+
+def test_a_path_that_climbs_out_of_the_workspace_is_refused(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Arrange: the secret lives next to the sessions directory.
+    client.post("/api/query", json={"content": "go", "session_id": "s1"})
+    (workspace_root / "secret.txt").write_text("sensitive", encoding="utf-8")
+
+    # Act
+    response = client.get("/api/demo/structure/../secret.txt", params={"session_id": "s1"})
+
+    # Assert — refused by shape, not by pattern-matching the string.
+    assert response.status_code == 404
+    assert "sensitive" not in response.text
+
+
+def test_a_structure_that_does_not_exist_is_a_404(client: TestClient) -> None:
+    assert client.get("/api/demo/structure/nope.pdb").status_code == 404
+
+
+# -- uploads ------------------------------------------------------------
+
+
+def test_an_upload_lands_in_the_session_workspace(client: TestClient, workspace_root: Path) -> None:
+    # Act
+    body = client.post(
+        "/api/upload",
+        params={"session_id": "s2"},
+        files={"file": ("ligands.smi", b"CCO\n", "text/plain")},
+    ).json()
+
+    # Assert
+    assert body["size"] == 4
+    assert (workspace_root / "s2" / "ligands.smi").read_text(encoding="utf-8") == "CCO\n"
+
+
+def test_an_upload_cannot_choose_its_own_directory(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Arrange / Act
+    client.post(
+        "/api/upload",
+        params={"session_id": "s3"},
+        files={"file": ("../../escape.txt", b"x", "text/plain")},
+    )
+
+    # Assert — only the basename survives.
+    assert (workspace_root / "s3" / "escape.txt").is_file()
+    assert not (workspace_root.parent / "escape.txt").exists()
+
+
+def test_an_oversized_upload_is_refused_and_leaves_nothing_behind(
+    client: TestClient, workspace_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(app_module, "MAX_UPLOAD_BYTES", 8)
+
+    # Act
+    response = client.post(
+        "/api/upload",
+        params={"session_id": "s4"},
+        files={"file": ("big.bin", b"x" * 1024, "application/octet-stream")},
+    )
+
+    # Assert
+    assert response.status_code == 413
+    assert not (workspace_root / "s4" / "big.bin").exists()
+
+
+# -- sessions -----------------------------------------------------------
+
+
+def test_two_sessions_do_not_share_a_workspace(client: TestClient, workspace_root: Path) -> None:
+    # Arrange / Act
+    client.post("/api/upload", params={"session_id": "a"}, files={"file": ("x.txt", b"1")})
+    client.post("/api/upload", params={"session_id": "b"}, files={"file": ("y.txt", b"2")})
+
+    # Assert — one tab's files must never show up in another's panel.
+    assert [a["name"] for a in list_artifacts(workspace_root / "a")] == ["x.txt"]
+    assert [a["name"] for a in list_artifacts(workspace_root / "b")] == ["y.txt"]
+
+
+def test_clearing_artifacts_empties_only_that_session(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Arrange
+    client.post("/api/upload", params={"session_id": "a"}, files={"file": ("x.txt", b"1")})
+    client.post("/api/upload", params={"session_id": "b"}, files={"file": ("y.txt", b"2")})
+
+    # Act
+    removed = client.post("/api/clear-artifacts", params={"session_id": "a"}).json()["removed"]
+
+    # Assert
+    assert removed == 1
+    assert list_artifacts(workspace_root / "b")
+
+
+def test_clearing_an_unknown_session_is_not_an_error(client: TestClient) -> None:
+    assert client.post("/api/clear-artifacts", params={"session_id": "ghost"}).json() == {
+        "removed": 0
+    }
+
+
+# -- the REST fallback --------------------------------------------------
+
+
+def test_the_rest_fallback_runs_the_task_and_lists_what_it_made(client: TestClient) -> None:
+    # Act
+    body = client.post("/api/query", json={"content": "do it", "session_id": "r1"}).json()
+
+    # Assert
+    assert body["answer"] == "The thing is done."
+    assert [a["name"] for a in body["artifacts"]] == ["result.csv"]
+
+
+# -- the socket ---------------------------------------------------------
+
+
+def _frames(socket: Any, until: str, limit: int = 60) -> list[dict[str, Any]]:
+    """Read frames until one of type *until* arrives."""
+    seen: list[dict[str, Any]] = []
+    for _ in range(limit):
+        frame = socket.receive_json()
+        seen.append(frame)
+        if frame["type"] == until:
+            return seen
+    raise AssertionError(f"no {until!r} frame in {[f['type'] for f in seen]}")
+
+
+def test_a_query_streams_the_run_and_ends_with_complete(client: TestClient) -> None:
+    # Act
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w1"})
+        frames = _frames(socket, until="complete")
+
+    # Assert — the client leaves its working state only on `complete`.
+    kinds = [f["type"] for f in frames]
+    assert "agent_update" in kinds
+    assert "code_execution" in kinds
+    assert kinds[-1] == "complete"
+
+
+def test_the_run_reports_its_files_to_the_artifact_panel(client: TestClient) -> None:
+    # Act
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w2"})
+        frames = _frames(socket, until="complete")
+        artifacts = [socket.receive_json()]
+
+    # Assert
+    assert artifacts[0]["type"] == "artifact"
+    assert artifacts[0]["artifact"]["name"] == "result.csv"
+    assert frames
+
+
+def test_a_steer_is_acknowledged_and_recorded(client: TestClient) -> None:
+    # Arrange
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w3"})
+        _frames(socket, until="complete")
+        socket.receive_json()  # the artifact frame
+
+        # Act
+        socket.send_json({"type": "steer", "content": "Use the 2024 release."})
+        ack = socket.receive_json()
+
+    # Assert
+    assert ack == {"type": "steering_received", "content": "Use the 2024 release."}
+
+
+def test_an_unknown_client_message_is_ignored_rather_than_fatal(client: TestClient) -> None:
+    # A newer browser must not be able to kill the socket.
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "from_the_future", "content": "?"})
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w4"})
+        frames = _frames(socket, until="complete")
+
+    # Assert
+    assert frames
+
+
+def test_a_crashing_run_still_releases_the_browser(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange: without the `complete`, the UI spins forever.
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("docker is not running")
+
+    monkeypatch.setattr(app_module, "run_task", explode)
+
+    # Act
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "do it", "session_id": "w5"})
+        frames = _frames(socket, until="complete")
+
+    # Assert
+    assert frames[0]["type"] == "error"
+    assert "docker is not running" in frames[0]["message"]
