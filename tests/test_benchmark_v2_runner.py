@@ -316,3 +316,59 @@ def test_a_stale_file_does_not_satisfy_a_deliverable(fake_run: Any, tmp_path: Pa
 
     # Assert
     assert result.missing_deliverables == ["*.csv"]
+
+
+def test_a_failed_run_records_why_it_failed(fake_run: Any, tmp_path: Path) -> None:
+    # A benchmark record that says a run failed and gives no reason is the one
+    # thing a failed run must not produce.
+    events = [
+        ("node_started", {"node_id": "dock", "role": "docking", "goal": "dock"}),
+        ("node_failed", {"node_id": "dock", "detail": "no final_answer in 12 steps"}),
+    ]
+    fake_run(FakeRun(ok=False, events=events))
+
+    # Act
+    result = run_use_case_v2(_use_case(), workspace_root=tmp_path)
+
+    # Assert
+    assert result.error_message == "dock: no final_answer in 12 steps"
+    assert result.failure_mode is FailureMode.INCOMPLETE
+
+
+def test_a_skipped_node_is_named_in_the_reason(fake_run: Any, tmp_path: Path) -> None:
+    # Arrange
+    events = [
+        ("node_started", {"node_id": "dock", "role": "docking", "goal": "dock"}),
+        ("node_failed", {"node_id": "dock", "detail": "crashed"}),
+        ("node_skipped", {"node_id": "rank", "reason": "blocked by dock"}),
+    ]
+    fake_run(FakeRun(ok=False, events=events))
+
+    # Act
+    result = run_use_case_v2(_use_case(), workspace_root=tmp_path)
+
+    # Assert — what a failure made impossible is part of why the run failed.
+    assert result.error_message is not None
+    assert "rank: skipped (blocked by dock)" in result.error_message
+
+
+def test_a_crash_is_distinguished_from_a_bad_finish(fake_run: Any, tmp_path: Path) -> None:
+    # Arrange
+    fake_run(FakeRun(raises=RuntimeError("boom")))
+
+    # Act
+    crashed = run_use_case_v2(_use_case(), workspace_root=tmp_path)
+
+    # Assert
+    assert crashed.failure_mode is FailureMode.EXCEPTION
+
+
+def test_a_clean_run_records_no_reason(fake_run: Any, tmp_path: Path) -> None:
+    # Arrange
+    fake_run(FakeRun())
+
+    # Act
+    result = run_use_case_v2(_use_case(), workspace_root=tmp_path)
+
+    # Assert
+    assert result.error_message is None

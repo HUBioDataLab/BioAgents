@@ -49,6 +49,7 @@ class _Recorder:
         self.cells: list[ToolCallRecord] = []
         self.steps: list[AgentStep] = []
         self.flow: list[str] = []
+        self.failures: list[str] = []
         self._started: dict[str, float] = {}
         self._roles: dict[str, str] = {}
         self._pending: dict[str, list[dict[str, Any]]] = {}
@@ -73,7 +74,11 @@ class _Recorder:
             self._pending.setdefault(node_id, []).append(
                 {"step": payload.get("step"), "code": str(payload.get("code") or "")}
             )
+        elif kind == "node_skipped":
+            self.failures.append(f"{node_id}: skipped ({payload.get('reason')})")
         elif kind in {"node_finished", "node_failed"}:
+            if kind == "node_failed":
+                self.failures.append(f"{node_id}: {payload.get('detail')}")
             self.steps.append(
                 AgentStep(
                     step=len(self.steps) + 1,
@@ -86,12 +91,11 @@ class _Recorder:
             )
 
 
-def _failure_mode(ok: bool, missing: list[str], error: str | None) -> FailureMode:
-    if error is not None:
+def _failure_mode(ok: bool, missing: list[str], *, crashed: bool) -> FailureMode:
+    """A run that died is not the same as a run that finished badly."""
+    if crashed:
         return FailureMode.EXCEPTION
-    if not ok:
-        return FailureMode.INCOMPLETE
-    if missing:
+    if not ok or missing:
         return FailureMode.INCOMPLETE
     return FailureMode.COMPLETED
 
@@ -121,6 +125,7 @@ def run_use_case_v2(
     if image:
         run_config.image = image
 
+    crashed = False
     error: str | None = None
     answer = ""
     ok = False
@@ -130,6 +135,7 @@ def run_use_case_v2(
     except Exception as exc:  # one bad case must not end a seven-case sweep
         logger.exception("use case %s raised", use_case.id)
         error = f"{type(exc).__name__}: {exc}"
+        crashed = True
         elapsed = time.monotonic() - started
     else:
         answer = result.answer
@@ -141,9 +147,14 @@ def run_use_case_v2(
             total_tokens=result.usage.total_tokens,
         )
 
+    if not crashed and not ok and recorder.failures:
+        # Without this the benchmark record said a run failed and gave no
+        # reason at all, which is the one thing a failed run must not do.
+        error = "; ".join(recorder.failures)
+
     found = find_deliverables(workspace, use_case.expected_output_files, since=started_wall)
     missing = [pattern for pattern, paths in found.items() if not paths]
-    if missing and not error:
+    if missing and not crashed:
         logger.info("use case %s is missing %s", use_case.id, ", ".join(missing))
 
     return RunResult(
@@ -152,13 +163,13 @@ def run_use_case_v2(
         prompt=use_case.prompt,
         execution_time=elapsed,
         total_steps=len(recorder.steps),
-        workflow_completed=ok and not missing and error is None,
+        workflow_completed=ok and not missing and not crashed,
         agent_flow=list(recorder.flow),
         tool_calls=list(recorder.cells),
         final_messages=[answer] if answer else [],
         raw_output=answer or None,
         error_message=error,
-        failure_mode=_failure_mode(ok, missing, error),
+        failure_mode=_failure_mode(ok, missing, crashed=crashed),
         token_usage=usage,
         agent_steps=list(recorder.steps),
         missing_deliverables=missing,
