@@ -61,6 +61,12 @@ DEFAULT_MAX_PAGES = 20
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
+#: Pass as ``cache_ttl`` for a response that never goes stale, such as a PDB
+#: file for a released structure. ``cache_ttl=None`` means *do not cache* —
+#: the safe default, because a cached poll of a running job would be replayed
+#: for the life of the entry and the job would never be seen to finish.
+CACHE_FOREVER = float("inf")
+
 USER_AGENT = "biokit/1.0 (computational biology agent; +https://github.com/HUBioDataLab)"
 
 
@@ -189,9 +195,10 @@ class HttpClient:
         return self.cache_dir / f"{digest}.json"
 
     def _cache_read(self, path: Path | None, ttl: float | None) -> Any | None:
-        if path is None or not path.exists():
+        """Read a cached payload. ``ttl=None`` never hits: caching is opt-in."""
+        if path is None or ttl is None or not path.exists():
             return None
-        if ttl is not None and (time.time() - path.stat().st_mtime) > ttl:
+        if (time.time() - path.stat().st_mtime) > ttl:
             return None
         try:
             return json.loads(path.read_text(encoding="utf-8"))
@@ -292,7 +299,13 @@ class HttpClient:
     ) -> Any:
         host = self._check_url(url)
 
-        cache_path = self._cache_path(method, url, params) if method == "GET" else None
+        # Caching is opt-in per request. Without a TTL nothing is stored, so a
+        # status poll cannot be answered from disk after the job has moved on.
+        cache_path = (
+            self._cache_path(method, url, params)
+            if method == "GET" and cache_ttl is not None
+            else None
+        )
         cached = self._cache_read(cache_path, cache_ttl)
         if cached is not None:
             logger.debug("cache hit %s %s", method, url)

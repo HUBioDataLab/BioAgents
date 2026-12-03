@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 import pytest
 
-from biokit._http import HttpClient, HttpError, Page
+from biokit._http import CACHE_FOREVER, HttpClient, HttpError, Page
 
 
 @pytest.fixture
@@ -233,7 +233,8 @@ def test_cache_round_trips_a_payload(tmp_path: Path) -> None:
     client._cache_write(path, {"hello": "world"})
 
     # Assert
-    assert client._cache_read(path, ttl=None) == {"hello": "world"}
+    assert client._cache_read(path, ttl=3600) == {"hello": "world"}
+    assert client._cache_read(path, ttl=CACHE_FOREVER) == {"hello": "world"}
 
 
 def test_cache_entries_expire(tmp_path: Path) -> None:
@@ -275,6 +276,18 @@ def test_a_corrupt_cache_entry_is_ignored_rather_than_raising(tmp_path: Path) ->
     path.write_text("{not json", encoding="utf-8")
 
     # Act / Assert
+    assert client._cache_read(path, ttl=CACHE_FOREVER) is None
+
+
+def test_caching_is_opt_in_per_request(tmp_path: Path) -> None:
+    # Arrange: a cached status poll replayed after the job finished is how a
+    # long-running BLAST search would never be seen to complete.
+    client = HttpClient(allowed_hosts=["www.ebi.ac.uk"], cache_dir=tmp_path)
+    path = client._cache_path("GET", "https://www.ebi.ac.uk/x", None)
+    assert path is not None
+    client._cache_write(path, {"status": "WAITING"})
+
+    # Act / Assert — no TTL means no hit, even though the entry is on disk.
     assert client._cache_read(path, ttl=None) is None
 
 
