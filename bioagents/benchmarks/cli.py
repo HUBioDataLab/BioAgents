@@ -56,6 +56,18 @@ AUTONOMY_BLOCK = (
     " unavailable capabilities separately."
 )
 
+#: The v2 equivalent. Shorter because v2 agents write code rather than
+#: selecting tools, so most of the v1 block was telling them about a tool
+#: protocol that no longer exists. The two substantive rules survive: do not
+#: install packages, and do not fabricate a result you could not compute.
+AUTONOMY_BLOCK_V2 = (
+    "\n\nRun autonomously; do not ask for input. Everything you write goes in"
+    " /workspace, which is the run's output directory. The sandbox's packages"
+    " are fixed: do not install, upgrade or downgrade anything — report a"
+    " missing dependency instead. If you cannot compute what was asked, say so"
+    " and keep the partial result; never substitute a different calculation."
+)
+
 OUTPUT_DIR_BLOCK = (
     "\n\n\n[EXPERIMENT OUTPUT DIRECTORY]\n"
     "Save this task's outputs under {output_dir}. "
@@ -76,16 +88,24 @@ class BenchmarkSettings:
     temperature: float
     judge: bool
     show_trace: bool
+    engine: str = "v1"
+    image: str | None = None
 
 
-def build_prompt(use_case: UseCase, output_dir: Path) -> str:
+def build_prompt(use_case: UseCase, output_dir: Path, *, engine: str = "v1") -> str:
     """Return the fully rendered prompt for *use_case*.
 
     The raw task statement is kept in the YAML; the autonomy preamble and the
     output-directory block are appended here so that the stored use-case file
     stays readable and the rendering rule lives in exactly one place.
+
+    The v1 rendering is byte-for-byte what produced the runs in ``runs/``, so
+    a re-run stays comparable. v2 gets its own preamble because it has a
+    workspace rather than an output-directory argument.
     """
     prompt = use_case.prompt
+    if engine == "v2":
+        return prompt + (AUTONOMY_BLOCK_V2 if use_case.autonomous else "")
     if use_case.autonomous:
         prompt += AUTONOMY_BLOCK
     return prompt + OUTPUT_DIR_BLOCK.format(output_dir=output_dir.as_posix())
@@ -146,7 +166,7 @@ def run_single_case(
     case_dir.mkdir(parents=True, exist_ok=True)
 
     rendered = UseCase.from_dict(
-        {**use_case.to_dict(), "prompt": build_prompt(use_case, output_dir)}
+        {**use_case.to_dict(), "prompt": build_prompt(use_case, output_dir, engine=settings.engine)}
     )
     config = ExperimentConfig(
         id=run_id[:8],
@@ -158,11 +178,13 @@ def run_single_case(
     )
 
     with tee_stdout(case_dir / "console.log"):
-        print(f"BioAgents Experiment | run_id={run_id} | cases=1")
+        print(f"BioAgents Experiment | run_id={run_id} | engine={settings.engine} | cases=1")
         print()
         print("─" * 80)
         print(f"USE CASE: {use_case.name}")
         print("─" * 80)
+        if settings.engine == "v2":
+            return _finish_v2(rendered, use_case, config, settings, case_dir, run_id, output_dir)
         experiment = run_experiment(
             [rendered],
             config=config,
@@ -184,6 +206,41 @@ def run_single_case(
         "execution_time": getattr(result, "execution_time", None),
         "judge_score": getattr(result, "judge_score", None),
         "missing_deliverables": getattr(result, "missing_deliverables", None),
+    }
+
+
+def _finish_v2(
+    rendered: UseCase,
+    use_case: UseCase,
+    config: ExperimentConfig,
+    settings: BenchmarkSettings,
+    case_dir: Path,
+    run_id: str,
+    output_dir: Path,
+) -> dict[str, object]:
+    """Run one case on the v2 runtime, writing the same files v1 writes."""
+    from bioagents.benchmarks.v2_runner import run_use_case_v2
+
+    result = run_use_case_v2(
+        rendered, config, workspace_root=settings.artifact_root / run_id, image=settings.image
+    )
+    print(result.raw_output or result.error_message or "(no answer)")
+    (case_dir / "run.json").write_text(
+        json.dumps(
+            {"run_id": run_id, "engine": "v2", "results": [result.to_dict()]},
+            indent=1,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+    return {
+        "use_case_id": use_case.id,
+        "run_id": run_id,
+        "output_dir": output_dir.as_posix(),
+        "failure_mode": result.failure_mode.value,
+        "execution_time": result.execution_time,
+        "judge_score": result.judge_score,
+        "missing_deliverables": result.missing_deliverables,
     }
 
 
@@ -227,6 +284,18 @@ def parse_args(argv: Sequence[str] | None = None) -> BenchmarkSettings:
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--judge", action="store_true", help="Enable scoring of each run.")
     parser.add_argument("--show-trace", action="store_true", help="Print the per-step trace.")
+    parser.add_argument(
+        "--engine",
+        choices=("v1", "v2"),
+        default="v1",
+        help="Runtime to benchmark: v1 is the LangGraph tree, v2 the planner "
+        "and scheduler (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--image",
+        default=None,
+        help="Sandbox image for --engine v2 (default: the runtime's own).",
+    )
     parser.add_argument("--list", action="store_true", help="List available use cases and exit.")
 
     args = parser.parse_args(argv)
@@ -246,6 +315,8 @@ def parse_args(argv: Sequence[str] | None = None) -> BenchmarkSettings:
         temperature=args.temperature,
         judge=args.judge,
         show_trace=args.show_trace,
+        engine=args.engine,
+        image=args.image,
     )
 
 

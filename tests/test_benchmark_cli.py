@@ -14,6 +14,7 @@ import pytest
 
 from bioagents.benchmarks.cli import (
     AUTONOMY_BLOCK,
+    AUTONOMY_BLOCK_V2,
     build_prompt,
     parse_args,
     select_use_cases,
@@ -163,3 +164,84 @@ def test_parse_args_collects_repeated_case_flags() -> None:
 
     # Assert
     assert settings.case_ids == ("task6_bbbp_classification", "task7_esol_regression")
+
+
+# -- choosing a runtime -------------------------------------------------
+
+
+def test_v1_is_the_default_engine() -> None:
+    # The committed runs/ were produced by v1; changing the default would
+    # silently change what a bare `bioagents-bench` measures.
+    assert parse_args([]).engine == "v1"
+
+
+def test_the_v2_engine_can_be_selected() -> None:
+    # Act
+    settings = parse_args(["--engine", "v2", "--image", "bioagents-sandbox:v2"])
+
+    # Assert
+    assert settings.engine == "v2"
+    assert settings.image == "bioagents-sandbox:v2"
+
+
+def test_an_unknown_engine_is_refused() -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--engine", "v3"])
+
+
+def test_the_v2_prompt_points_at_the_workspace(tmp_path: Path) -> None:
+    # Arrange
+    case = UseCase(id="x", name="x", prompt="Do the thing.", autonomous=True)
+
+    # Act
+    rendered = build_prompt(case, tmp_path, engine="v2")
+
+    # Assert
+    assert "/workspace" in rendered
+    assert rendered.startswith("Do the thing.")
+
+
+def test_the_v2_prompt_drops_the_v1_tool_protocol(tmp_path: Path) -> None:
+    # Most of the v1 block described selecting tools and calling final_answer
+    # through a tool list. v2 agents write code; that text would be a lie.
+    case = UseCase(id="x", name="x", prompt="Do the thing.", autonomous=True)
+
+    # Act
+    rendered = build_prompt(case, tmp_path, engine="v2")
+
+    # Assert
+    assert AUTONOMY_BLOCK not in rendered
+    assert AUTONOMY_BLOCK_V2 in rendered
+
+
+def test_the_v2_prompt_keeps_the_two_rules_that_matter(tmp_path: Path) -> None:
+    # Arrange
+    case = UseCase(id="x", name="x", prompt="Do the thing.", autonomous=True)
+
+    # Act
+    rendered = build_prompt(case, tmp_path, engine="v2")
+
+    # Assert — package installs and fabricated results are what the benchmark
+    # actually had to police.
+    assert "do not install" in rendered
+    assert "never substitute a different calculation" in rendered
+
+
+def test_a_non_autonomous_case_gets_no_v2_preamble(tmp_path: Path) -> None:
+    # Arrange
+    case = UseCase(id="x", name="x", prompt="Do the thing.", autonomous=False)
+
+    # Act / Assert
+    assert build_prompt(case, tmp_path, engine="v2") == "Do the thing."
+
+
+def test_v1_rendering_is_untouched_by_the_v2_path(tmp_path: Path) -> None:
+    # Arrange
+    case = UseCase(id="x", name="x", prompt="Do the thing.", autonomous=True)
+
+    # Act
+    rendered = build_prompt(case, tmp_path)
+
+    # Assert
+    assert AUTONOMY_BLOCK in rendered
+    assert AUTONOMY_BLOCK_V2 not in rendered
