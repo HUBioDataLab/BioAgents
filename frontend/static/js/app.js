@@ -16,38 +16,42 @@ const CONFIG = {
     storageKey: 'bioagents_sessions',
 };
 
-// Agent configuration
+// How many trace lines the Reasoning tab keeps. Enough to scroll back
+// through a long run, bounded so a chatty run cannot grow the DOM forever.
+const REASONING_TRACE_LINES = 400;
+
+// The seventeen roles the runtime actually schedules, grouped by the tier
+// that decides which model they get. Keys are the role names the server sends
+// in `agent_update`; a key that is not a real role is a panel that can never
+// light up, which is what the previous roster was — thirty-one entries, of
+// which fourteen named agents the rewrite removed.
 const AGENTS = {
-    supervisor: { label: 'Orchestrator', icon: 'alt_route', color: 'slate', description: 'Routing tasks...', category: 'Core' },
-    research: { label: 'LitSearcher', icon: 'menu_book', color: 'blue', description: 'Searching literature...', category: 'Research' },
-    analysis: { label: 'Analyzer', icon: 'analytics', color: 'emerald', description: 'Analyzing data...', category: 'Computation' },
-    coder: { label: 'CodeGen', icon: 'code', color: 'amber', description: 'Generating code...', category: 'Computation' },
-    report: { label: 'Reporter', icon: 'description', color: 'pink', description: 'Writing report...', category: 'Quality' },
-    tool_builder: { label: 'ToolBuilder', icon: 'build', color: 'indigo', description: 'Building tools...', category: 'Meta' },
-    protein_design: { label: 'ProteinFolder', icon: 'polymer', color: 'primary', description: 'Folding protein...', category: 'Domain' },
-    critic: { label: 'Validator', icon: 'fact_check', color: 'rose', description: 'Validating results...', category: 'Quality' },
-    ml: { label: 'ML-Expert', icon: 'psychology', color: 'purple', description: 'Training ML model...', isTraining: true, category: 'Computation' },
-    dl: { label: 'DL-Specialist', icon: 'memory', color: 'cyan', description: 'Designing neural network...', isTraining: true, category: 'Computation' },
-    summary: { label: 'Summarizer', icon: 'summarize', color: 'pink', description: 'Summarizing results...', category: 'Quality' },
-    literature: { label: 'Literature', icon: 'library_books', color: 'blue', description: 'Searching papers...', category: 'Research' },
-    web_browser: { label: 'WebBrowser', icon: 'travel_explore', color: 'sky', description: 'Browsing web...', category: 'Research' },
-    paper_replication: { label: 'PaperReplicator', icon: 'content_copy', color: 'teal', description: 'Replicating paper...', category: 'Research' },
-    data_acquisition: { label: 'DataAcquirer', icon: 'download', color: 'green', description: 'Downloading data...', category: 'Research' },
-    genomics: { label: 'Genomics', icon: 'genetics', color: 'lime', description: 'Analyzing sequences...', category: 'Domain' },
-    transcriptomics: { label: 'Transcriptomics', icon: 'biotech', color: 'yellow', description: 'Analyzing expression...', category: 'Domain' },
-    structural_biology: { label: 'StructBio', icon: 'view_in_ar', color: 'orange', description: 'Analyzing structures...', category: 'Domain' },
-    phylogenetics: { label: 'Phylogenetics', icon: 'park', color: 'green', description: 'Building trees...', category: 'Domain' },
-    docking: { label: 'Docking', icon: 'hub', color: 'red', description: 'Docking molecules...', category: 'Domain' },
-    planner: { label: 'Planner', icon: 'checklist', color: 'violet', description: 'Planning tasks...', category: 'Meta' },
-    tool_validator: { label: 'ToolValidator', icon: 'verified', color: 'emerald', description: 'Validating tools...', category: 'Meta' },
-    tool_discovery: { label: 'ToolDiscovery', icon: 'search', color: 'blue', description: 'Discovering tools...', category: 'Meta' },
-    prompt_optimizer: { label: 'PromptOptimizer', icon: 'tune', color: 'amber', description: 'Optimizing prompts...', category: 'Meta' },
-    result_checker: { label: 'ResultChecker', icon: 'rule', color: 'rose', description: 'Checking results...', category: 'Meta' },
-    shell: { label: 'Shell', icon: 'terminal', color: 'slate', description: 'Running commands...', category: 'Infrastructure' },
-    git: { label: 'Git', icon: 'commit', color: 'orange', description: 'Managing repos...', category: 'Infrastructure' },
-    environment: { label: 'Environment', icon: 'settings_applications', color: 'teal', description: 'Setting up environment...', category: 'Infrastructure' },
-    visualization: { label: 'Visualizer', icon: 'bar_chart', color: 'fuchsia', description: 'Creating plots...', category: 'Infrastructure' },
-    user_input: { label: 'Awaiting Input', icon: 'person', color: 'cyan', description: 'Waiting for your response...', category: 'Core' },
+    // plan — the strong model, twice per run
+    planner: { label: 'Planner', icon: 'checklist', color: 'violet', description: 'Breaking the task into nodes...', category: 'Plan' },
+    replanner: { label: 'Replanner', icon: 'restart_alt', color: 'violet', description: 'Revising the plan...', category: 'Plan' },
+
+    // execute — the strong model; these are the ones that write code
+    coder: { label: 'Coder', icon: 'code', color: 'amber', description: 'Writing and running code...', category: 'Execute' },
+    ml: { label: 'ML', icon: 'psychology', color: 'purple', description: 'Training a model...', category: 'Execute' },
+    dl: { label: 'Deep Learning', icon: 'memory', color: 'cyan', description: 'Training a network...', category: 'Execute' },
+    docking: { label: 'Docking', icon: 'hub', color: 'red', description: 'Docking ligands...', category: 'Execute' },
+    structure: { label: 'Structure', icon: 'view_in_ar', color: 'orange', description: 'Working on structures...', category: 'Execute' },
+    cheminformatics: { label: 'Cheminformatics', icon: 'science', color: 'teal', description: 'Working on molecules...', category: 'Execute' },
+    protein_design: { label: 'Protein Design', icon: 'polymer', color: 'primary', description: 'Scoring variants...', category: 'Execute' },
+
+    // retrieve — the cheap model; fetching is not reasoning
+    retrieval: { label: 'Retrieval', icon: 'download', color: 'green', description: 'Fetching data...', category: 'Retrieve' },
+    literature: { label: 'Literature', icon: 'library_books', color: 'blue', description: 'Searching papers...', category: 'Retrieve' },
+    genomics: { label: 'Genomics', icon: 'genetics', color: 'lime', description: 'Working on sequences...', category: 'Retrieve' },
+    mutation_db: { label: 'Mutation DB', icon: 'database', color: 'sky', description: 'Resolving variants...', category: 'Retrieve' },
+
+    // assure — the cheap model; checking is cheaper than being wrong
+    verifier: { label: 'Verifier', icon: 'fact_check', color: 'emerald', description: 'Checking the files on disk...', category: 'Assure' },
+    critic: { label: 'Critic', icon: 'rule', color: 'rose', description: 'Challenging the result...', category: 'Assure' },
+
+    // report — the mid model
+    synthesizer: { label: 'Synthesizer', icon: 'summarize', color: 'pink', description: 'Writing the answer...', category: 'Report' },
+    reporter: { label: 'Reporter', icon: 'description', color: 'pink', description: 'Writing up findings...', category: 'Report' },
 };
 
 // =====================================================
@@ -75,7 +79,6 @@ const state = {
     })(),
     sessions: [],
     messages: [],
-    auditLog: [],
     artifacts: [],
     codeSteps: [],
     currentAgent: null,
@@ -572,8 +575,8 @@ function cacheElements() {
     elements.viewerPlaceholder = document.getElementById('viewerPlaceholder');
     elements.viewerContainer = document.getElementById('viewerContainer');
     elements.artifactsList = document.getElementById('artifactsList');
-    elements.auditLog = document.getElementById('auditLog');
     elements.terminalContent = document.getElementById('terminalContent');
+    elements.reasoningTrace = document.getElementById('reasoningTrace');
     elements.toastContainer = document.getElementById('toastContainer');
     elements.quickChips = document.getElementById('quickChips');
     elements.recentSessions = document.getElementById('recentSessions');
@@ -634,8 +637,21 @@ function initializeApp() {
     }
 
     logTerminal('System initialized');
-    logTerminal('GPU Acceleration: Ready');
+    // The previous line here announced "GPU Acceleration: Ready" on every
+    // load, on every machine, whether or not one existed. The sandbox is
+    // asked instead.
+    reportSandbox();
     logTerminal('Awaiting user input...');
+}
+
+async function reportSandbox() {
+    try {
+        const response = await fetch(`${CONFIG.apiBaseUrl}/api/sandbox/status`);
+        const status = await response.json();
+        logTerminal(`Sandbox image: ${status.image}`);
+    } catch (error) {
+        logTerminal('Sandbox status unavailable');
+    }
 }
 
 // =====================================================
@@ -650,13 +666,11 @@ async function startNewSession() {
         createdAt: new Date().toISOString(),
         messages: [],
         artifacts: [],
-        auditLog: [],
-    };
+        };
 
     state.currentSessionId = sessionId;
     state.messages = [];
     state.artifacts = [];  // Clear artifacts for new session
-    state.auditLog = [];
     state.codeSteps = [];
     state.currentAgent = null;
     state.currentPdbContent = null;  // Clear loaded structure
@@ -695,7 +709,6 @@ function loadSession(sessionId) {
     state.currentSessionId = sessionId;
     state.messages = session.messages || [];
     state.artifacts = session.artifacts || [];
-    state.auditLog = session.auditLog || [];
     state.codeSteps = session.codeSteps || [];
 
     elements.projectTitle.textContent = session.title;
@@ -704,7 +717,6 @@ function loadSession(sessionId) {
     renderAllMessages();
 
     renderArtifacts();
-    updateAuditLog(state.auditLog);
     renderCodeExecution(state.codeSteps, state.currentAgent);
     renderRecentSessions();
 
@@ -717,7 +729,6 @@ function saveCurrentSession() {
     if (session) {
         session.messages = state.messages;
         session.artifacts = state.artifacts;
-        session.auditLog = state.auditLog;
         session.codeSteps = state.codeSteps;
 
         // Update title from first user message
@@ -785,8 +796,7 @@ function loadFromStorage() {
             if (session) {
                 state.messages = session.messages || [];
                 state.artifacts = [];  // Don't load old artifacts
-                state.auditLog = session.auditLog || [];
-            }
+                        }
         }
     } catch (e) {
         console.error('Storage load error:', e);
@@ -849,20 +859,8 @@ function handleMessage(data) {
         case 'message':
             addAssistantMessage(data.content, data.agent, data.references);
             break;
-        case 'tool_call':
-            addToolCallMessage(data.agent, data.tool_name, data.arguments);
-            break;
-        case 'tool_result':
-            addToolResultMessage(data.agent, data.tool_name, data.content);
-            break;
-        case 'audit':
-            updateAuditLog(data.entries);
-            break;
         case 'artifact':
             addArtifact(data.artifact);
-            break;
-        case 'structure':
-            loadStructure(data.pdbContent);
             break;
         case 'complete':
             if (data.all_references) {
@@ -876,32 +874,11 @@ function handleMessage(data) {
         case 'log':
             logTerminal(data.message);
             break;
-        case 'metrics':
-            updateLiveMetrics(data.metrics);
-            break;
         case 'code_execution':
             renderCodeExecution(data.steps, data.agent);
             break;
         case 'steering_received':
             updateSteeringBannerStatus(data.content);
-            break;
-        case 'tool_approval_request':
-            showToolApprovalPanel(data);
-            break;
-        case 'engagement_request':
-            showEngagementPanel(data);
-            break;
-        case 'engagement_response_received':
-            updateEngagementPanelStatus(data.id, 'received');
-            break;
-        case 'engagement_timeout':
-            updateEngagementPanelStatus(data.id, 'timeout');
-            break;
-        case 'tool_policy_blocked':
-            showToolBlockedNotification(data);
-            break;
-        case 'tool_policy_stats':
-            updateToolPolicyStats(data);
             break;
     }
 }
@@ -991,27 +968,6 @@ function renderCodeExecution(steps, agentId) {
     if (codeTabBtn) codeTabBtn.click();
 }
 
-function updateLiveMetrics(metrics) {
-    if (!metrics) return;
-
-    const lossEl = document.getElementById('live-loss');
-    const lossBar = document.getElementById('loss-bar');
-    const accEl = document.getElementById('live-accuracy');
-    const accBar = document.getElementById('accuracy-bar');
-
-    if (metrics.loss !== undefined && lossEl && lossBar) {
-        lossEl.textContent = metrics.loss.toFixed(4);
-        // Normalize loss for bar (assume max loss 2.0 for visualization)
-        const lossPercent = Math.max(0, Math.min(100, (metrics.loss / 2.0) * 100));
-        lossBar.style.width = lossPercent + '%';
-    }
-
-    if (metrics.accuracy !== undefined && accEl && accBar) {
-        const accVal = metrics.accuracy > 1 ? metrics.accuracy : metrics.accuracy * 100;
-        accEl.textContent = accVal.toFixed(2) + '%';
-        accBar.style.width = accVal + '%';
-    }
-}
 
 function handleComplete() {
     setProcessingState(false);
@@ -1363,10 +1319,17 @@ function updateSteeringBannerStatus(content) {
     logTerminal('Steering prompt applied by agents');
 }
 
+// Outside advanced mode the stream shows the question and the answer, and
+// keeps the per-node chatter in the Code and Reasoning tabs. These are the
+// roles that write the answer; the server names one of them on the `answer`
+// frame, and a mismatch here means the run's one visible result never
+// appears. A test checks the two lists against each other.
+const ANSWER_ROLES = ['synthesizer', 'reporter'];
+
 function shouldShowMessage(message) {
     if (message.role === 'user') return true;
     if (state.settings.advancedMode) return true;
-    return message.role === 'assistant' && message.agent === 'summary';
+    return message.role === 'assistant' && ANSWER_ROLES.includes(message.agent);
 }
 
 function addAssistantMessage(content, agent = null, references = null) {
@@ -1384,35 +1347,7 @@ function addAssistantMessage(content, agent = null, references = null) {
     }
 }
 
-function addToolCallMessage(agent, toolName, args) {
-    const message = {
-        role: 'tool_call',
-        agent,
-        toolName,
-        arguments: args,
-        timestamp: new Date().toISOString(),
-    };
-    state.messages.push(message);
-    if (state.settings.advancedMode) {
-        renderToolCallMessage(message);
-        scrollToBottom();
-    }
-}
 
-function addToolResultMessage(agent, toolName, content) {
-    const message = {
-        role: 'tool_result',
-        agent,
-        toolName,
-        content,
-        timestamp: new Date().toISOString(),
-    };
-    state.messages.push(message);
-    if (state.settings.advancedMode) {
-        renderToolResultMessage(message);
-        scrollToBottom();
-    }
-}
 
 function renderUserMessage(message) {
     const time = formatTime(new Date(message.timestamp));
@@ -1572,376 +1507,18 @@ function renderToolResultMessage(message) {
 // Tool Approval UI
 // ---------------------------------------------------------------------------
 
-function showToolApprovalPanel(data) {
-    const agent = AGENTS[data.agent] || { label: data.agent || 'Agent', icon: 'smart_toy', color: 'slate' };
-    const riskColors = {
-        none: { bg: 'rgba(52,211,153,0.08)', border: 'rgba(52,211,153,0.2)', text: 'rgba(52,211,153,0.9)' },
-        low: { bg: 'rgba(96,165,250,0.08)', border: 'rgba(96,165,250,0.2)', text: 'rgba(96,165,250,0.9)' },
-        medium: { bg: 'rgba(251,191,36,0.08)', border: 'rgba(251,191,36,0.2)', text: 'rgba(251,191,36,0.9)' },
-        high: { bg: 'rgba(251,113,133,0.08)', border: 'rgba(251,113,133,0.2)', text: 'rgba(251,113,133,0.9)' },
-    };
-    const risk = riskColors[data.risk_level] || riskColors.medium;
-    const riskLabel = (data.risk_level || 'medium').toUpperCase();
 
-    const panelId = `approval-${data.request_id}`;
-    const html = `
-        <div id="${panelId}" class="flex gap-2 animate-fadeIn ml-2 mr-2 my-3">
-            <div class="flex-1">
-                <div class="rounded-2xl border-2 overflow-hidden" style="background: ${risk.bg}; border-color: ${risk.border}">
-                    <!-- Header -->
-                    <div class="px-4 py-3 flex items-center gap-3 border-b" style="border-color: ${risk.border}">
-                        <div class="h-9 w-9 rounded-xl flex items-center justify-center" style="background: ${risk.border}">
-                            <span class="material-symbols-outlined text-[18px] text-text-theme">verified_user</span>
-                        </div>
-                        <div class="flex-1">
-                            <div class="flex items-center gap-2">
-                                <span class="text-xs font-bold text-text-theme/90">Tool Approval Required</span>
-                                <span class="text-[9px] font-bold px-2 py-0.5 rounded-full" style="background: ${risk.border}; color: white">${riskLabel} RISK</span>
-                            </div>
-                            <span class="text-[10px] text-text-subtle">${escapeHtml(agent.label)} wants to call an external tool</span>
-                        </div>
-                        <div class="approval-pulse h-3 w-3 rounded-full animate-pulse" style="background: ${risk.text}"></div>
-                    </div>
 
-                    <!-- Tool info -->
-                    <div class="px-4 py-3 space-y-2.5">
-                        <div class="flex items-center gap-2">
-                            <span class="material-symbols-outlined text-[14px] text-text-subtle">build</span>
-                            <span class="text-[10px] font-bold text-text-subtle uppercase tracking-wider">Tool</span>
-                            <span class="text-xs font-mono font-semibold text-text-theme/90">${escapeHtml(data.tool_name)}</span>
-                        </div>
 
-                        <div class="flex items-start gap-2">
-                            <span class="material-symbols-outlined text-[14px] text-text-subtle mt-0.5">info</span>
-                            <div>
-                                <span class="text-[10px] font-bold text-text-subtle uppercase tracking-wider block">Reason</span>
-                                <span class="text-xs text-text-theme/70">${escapeHtml(data.reason || 'External API tool — requires user approval')}</span>
-                            </div>
-                        </div>
 
-                        <div class="bg-hover-bg rounded-xl p-3 border border-border-subtle-inv">
-                            <details>
-                                <summary class="flex items-center gap-1 text-[10px] text-text-muted hover:text-text-theme transition-colors cursor-pointer">
-                                    <span class="material-symbols-outlined chevron-icon text-[12px]">chevron_right</span>
-                                    <span>View full message</span>
-                                </summary>
-                                <pre class="mt-2 text-[10px] font-mono text-text-subtle whitespace-pre-wrap leading-relaxed">${escapeHtml(data.content || '')}</pre>
-                            </details>
-                        </div>
-                    </div>
 
-                    <!-- Actions -->
-                    <div class="px-4 py-3 flex items-center gap-2 border-t" style="border-color: ${risk.border}; background: rgba(0,0,0,0.15)">
-                        <button onclick="handleToolApproval('${data.request_id}', '${escapeHtml(data.tool_name)}', true)"
-                            class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all hover:scale-[1.02] active:scale-[0.98]"
-                            style="background: rgba(52,211,153,0.15); color: rgba(52,211,153,0.95); border: 1px solid rgba(52,211,153,0.25)">
-                            <span class="material-symbols-outlined text-[16px]">check_circle</span>
-                            Approve
-                        </button>
-                        <button onclick="handleToolApproval('${data.request_id}', '${escapeHtml(data.tool_name)}', false)"
-                            class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all hover:scale-[1.02] active:scale-[0.98]"
-                            style="background: rgba(251,113,133,0.15); color: rgba(251,113,133,0.95); border: 1px solid rgba(251,113,133,0.25)">
-                            <span class="material-symbols-outlined text-[16px]">cancel</span>
-                            Reject
-                        </button>
-                        <button onclick="handleToolApproval('${data.request_id}', '${escapeHtml(data.tool_name)}', true, true)"
-                            class="flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-[10px] font-medium transition-all hover:scale-[1.02] active:scale-[0.98]"
-                            style="background: rgba(96,165,250,0.1); color: rgba(96,165,250,0.8); border: 1px solid rgba(96,165,250,0.2)"
-                            title="Approve this tool for the rest of the session">
-                            <span class="material-symbols-outlined text-[14px]">done_all</span>
-                            Always
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    `;
-    elements.chatMessages.insertAdjacentHTML('beforeend', html);
-    scrollToBottom();
-}
 
-function handleToolApproval(requestId, toolName, approved, alwaysApprove = false) {
-    // Send approval response to server
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-        state.ws.send(JSON.stringify({
-            type: 'tool_approval_response',
-            request_id: requestId,
-            tool_name: toolName,
-            approved: approved,
-            always: alwaysApprove,
-        }));
-    }
 
-    // Update the panel to show the response
-    const panel = document.getElementById(`approval-${requestId}`);
-    if (panel) {
-        const statusColor = approved ? 'rgba(52,211,153,0.15)' : 'rgba(251,113,133,0.15)';
-        const statusBorder = approved ? 'rgba(52,211,153,0.3)' : 'rgba(251,113,133,0.3)';
-        const statusText = approved ? 'Approved' : 'Rejected';
-        const statusIcon = approved ? 'check_circle' : 'cancel';
-        const statusTextColor = approved ? 'rgba(52,211,153,0.9)' : 'rgba(251,113,133,0.9)';
-
-        panel.innerHTML = `
-            <div class="flex-1">
-                <div class="rounded-2xl border px-4 py-3 flex items-center gap-3" style="background: ${statusColor}; border-color: ${statusBorder}">
-                    <span class="material-symbols-outlined text-[20px]" style="color: ${statusTextColor}">${statusIcon}</span>
-                    <span class="text-xs font-bold" style="color: ${statusTextColor}">${escapeHtml(toolName)} — ${statusText}</span>
-                    ${alwaysApprove && approved ? '<span class="text-[10px] text-blue-400 ml-2">Approved for this session</span>' : ''}
-                </div>
-            </div>
-        `;
-    }
-
-    if (approved) {
-        showToast(`Tool "${toolName}" approved`, 'success');
-    } else {
-        showToast(`Tool "${toolName}" rejected`, 'warning');
-    }
-}
-
-// =====================================================
-// ENGAGEMENT PANELS — Agent asks user for input
-// =====================================================
-
-const ENGAGEMENT_COLORS = {
-    clarification: { bg: 'rgba(96,165,250,0.08)', border: 'rgba(96,165,250,0.25)', accent: 'rgba(96,165,250,0.9)', icon: 'help', label: 'CLARIFICATION' },
-    confirmation: { bg: 'rgba(251,191,36,0.08)', border: 'rgba(251,191,36,0.25)', accent: 'rgba(251,191,36,0.9)', icon: 'priority_high', label: 'CONFIRMATION' },
-    decision_fork: { bg: 'rgba(168,85,247,0.08)', border: 'rgba(168,85,247,0.25)', accent: 'rgba(168,85,247,0.9)', icon: 'call_split', label: 'DECISION' },
-    stuck: { bg: 'rgba(251,113,133,0.08)', border: 'rgba(251,113,133,0.25)', accent: 'rgba(251,113,133,0.9)', icon: 'error_outline', label: 'NEEDS HELP' },
-    progress_check: { bg: 'rgba(52,211,153,0.08)', border: 'rgba(52,211,153,0.25)', accent: 'rgba(52,211,153,0.9)', icon: 'flag', label: 'PROGRESS' },
-};
-
-function showEngagementPanel(data) {
-    const colors = ENGAGEMENT_COLORS[data.engagement_type] || ENGAGEMENT_COLORS.clarification;
-    const agent = AGENTS[data.agent] || AGENTS.user_input;
-    const panelId = `engagement-${data.id}`;
-    const optionsHtml = (data.options && data.options.length > 0)
-        ? data.options.map((opt, i) => `
-            <button onclick="selectEngagementOption('${panelId}', ${i}, '${escapeHtml(opt.replace(/'/g, "\\'"))}')"
-                class="engagement-option-${data.id} flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium transition-all hover:scale-[1.02] active:scale-[0.98] text-left"
-                style="background: rgba(255,255,255,0.04); color: rgba(255,255,255,0.8); border: 1px solid rgba(255,255,255,0.08)"
-                data-option="${escapeHtml(opt)}">
-                <span class="flex-shrink-0 h-5 w-5 rounded-full border-2 flex items-center justify-center text-[9px] font-bold"
-                    style="border-color: ${colors.accent}; color: ${colors.accent}">${i + 1}</span>
-                <span>${escapeHtml(opt)}</span>
-            </button>
-        `).join('')
-        : '';
-
-    const hasOptions = optionsHtml.length > 0;
-    const showFreeText = data.engagement_type === 'clarification' || data.engagement_type === 'stuck' || !hasOptions;
-
-    const html = `
-        <div id="${panelId}" class="flex gap-2 animate-fadeIn ml-2 mr-2 my-3">
-            <div class="flex-1">
-                <div class="rounded-2xl border-2 overflow-hidden engagement-panel" style="background: ${colors.bg}; border-color: ${colors.border}; animation: engagement-pulse 2s ease-in-out 3">
-                    <!-- Header -->
-                    <div class="px-4 py-3 flex items-center gap-3 border-b" style="border-color: ${colors.border}">
-                        <div class="h-9 w-9 rounded-xl flex items-center justify-center" style="background: ${colors.accent}">
-                            <span class="material-symbols-outlined text-[18px] text-text-theme">${agent.icon}</span>
-                        </div>
-                        <div class="flex-1">
-                            <div class="flex items-center gap-2">
-                                <span class="text-xs font-bold text-text-theme/90">${agent.label}</span>
-                                <span class="text-[9px] font-bold px-2 py-0.5 rounded-full" style="background: ${colors.accent}; color: white">${colors.label}</span>
-                            </div>
-                            <span class="text-[10px] text-text-subtle">has a question for you</span>
-                        </div>
-                        <div class="h-3 w-3 rounded-full animate-pulse" style="background: ${colors.accent}"></div>
-                    </div>
-
-                    <!-- Question -->
-                    <div class="px-4 py-3 space-y-3">
-                        <div class="flex items-start gap-2.5">
-                            <span class="material-symbols-outlined text-[18px] mt-0.5" style="color: ${colors.accent}">${colors.icon}</span>
-                            <div>
-                                <p class="text-sm text-text-theme/90 font-medium leading-relaxed">${escapeHtml(data.question)}</p>
-                                ${data.context ? `<p class="text-[11px] text-text-subtle mt-1.5">${escapeHtml(data.context)}</p>` : ''}
-                            </div>
-                        </div>
-
-                        ${hasOptions ? `
-                        <div class="space-y-1.5" id="engagement-options-${data.id}">
-                            ${optionsHtml}
-                        </div>
-                        ` : ''}
-
-                        ${showFreeText ? `
-                        <div class="relative">
-                            <textarea id="engagement-input-${data.id}"
-                                class="w-full bg-hover-bg rounded-xl px-3 py-2.5 text-xs text-text-theme/90 placeholder-slate-500 border border-border-subtle-inv focus:border-border-inverse focus:outline-none resize-none transition-colors"
-                                rows="2"
-                                placeholder="${hasOptions ? 'Or type a custom response...' : 'Type your response...'}"></textarea>
-                        </div>
-                        ` : ''}
-                    </div>
-
-                    <!-- Actions -->
-                    <div class="px-4 py-3 flex items-center gap-2 border-t" style="border-color: ${colors.border}; background: rgba(0,0,0,0.1)">
-                        <button onclick="submitEngagementResponse('${panelId}', '${data.id}')"
-                            class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all hover:scale-[1.02] active:scale-[0.98]"
-                            style="background: ${colors.accent}20; color: ${colors.accent}; border: 1px solid ${colors.accent}40">
-                            <span class="material-symbols-outlined text-[16px]">send</span>
-                            Reply
-                        </button>
-                        <button onclick="submitEngagementResponse('${panelId}', '${data.id}', true)"
-                            class="flex items-center justify-center gap-1 px-3 py-2.5 rounded-xl text-[10px] font-medium transition-all hover:scale-[1.02] active:scale-[0.98]"
-                            style="background: rgba(255,255,255,0.04); color: rgba(255,255,255,0.4); border: 1px solid rgba(255,255,255,0.06)"
-                            title="Let the agent decide">
-                            <span class="material-symbols-outlined text-[14px]">auto_awesome</span>
-                            Auto
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    `;
-
-    elements.chatMessages.insertAdjacentHTML('beforeend', html);
-    scrollToBottom();
-
-    // Focus the input if present
-    const input = document.getElementById(`engagement-input-${data.id}`);
-    if (input) {
-        setTimeout(() => input.focus(), 100);
-    }
-}
-
-function selectEngagementOption(panelId, optionIndex, optionText) {
-    const panel = document.getElementById(panelId);
-    if (!panel) return;
-
-    // Clear previous selection
-    const allOptions = panel.querySelectorAll('[class*="engagement-option-"]');
-    allOptions.forEach(btn => {
-        btn.style.background = 'rgba(255,255,255,0.04)';
-        btn.style.borderColor = 'rgba(255,255,255,0.08)';
-    });
-
-    // Highlight selected
-    const selected = allOptions[optionIndex];
-    if (selected) {
-        selected.style.background = 'rgba(255,255,255,0.1)';
-        selected.style.borderColor = 'rgba(255,255,255,0.2)';
-        selected.dataset.selected = 'true';
-    }
-
-    // Store selection
-    panel.dataset.selectedOption = optionText;
-}
-
-function submitEngagementResponse(panelId, engagementId, autoDecide = false) {
-    const panel = document.getElementById(panelId);
-    if (!panel) return;
-
-    let content = '';
-    let selectedOption = null;
-
-    if (autoDecide) {
-        content = 'Proceed with your best judgment.';
-    } else {
-        // Check if an option was selected
-        selectedOption = panel.dataset.selectedOption || null;
-
-        // Check free-text input
-        const input = document.getElementById(`engagement-input-${engagementId}`);
-        const freeText = input ? input.value.trim() : '';
-
-        if (!selectedOption && !freeText) {
-            showToast('Please select an option or type a response', 'warning');
-            return;
-        }
-
-        content = freeText || selectedOption;
-    }
-
-    // Send response
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-        state.ws.send(JSON.stringify({
-            type: 'engagement_response',
-            engagement_id: engagementId,
-            content: content,
-            selected_option: selectedOption,
-        }));
-    }
-
-    // Update panel to show "sent" state
-    updateEngagementPanelStatus(engagementId, 'sent', content);
-}
-
-function updateEngagementPanelStatus(engagementId, status, userResponse = '') {
-    const panel = document.getElementById(`engagement-${engagementId}`);
-    if (!panel) return;
-
-    const statusConfig = {
-        sent: { icon: 'schedule', text: 'Response sent', color: 'rgba(96,165,250,0.8)', bg: 'rgba(96,165,250,0.08)' },
-        received: { icon: 'check_circle', text: userResponse ? `"${userResponse.substring(0, 60)}${userResponse.length > 60 ? '...' : ''}"` : 'Response applied', color: 'rgba(52,211,153,0.9)', bg: 'rgba(52,211,153,0.08)' },
-        timeout: { icon: 'timer_off', text: 'Timed out — agent proceeded with best judgment', color: 'rgba(251,191,36,0.8)', bg: 'rgba(251,191,36,0.08)' },
-    };
-
-    const cfg = statusConfig[status] || statusConfig.sent;
-
-    // Replace the entire panel content with a compact status
-    const innerPanel = panel.querySelector('.engagement-panel');
-    if (innerPanel) {
-        innerPanel.style.animation = 'none';
-        innerPanel.style.background = cfg.bg;
-        innerPanel.style.borderColor = cfg.color + '30';
-        innerPanel.innerHTML = `
-            <div class="px-4 py-3 flex items-center gap-3">
-                <span class="material-symbols-outlined text-[18px]" style="color: ${cfg.color}">${cfg.icon}</span>
-                <span class="text-xs font-medium" style="color: ${cfg.color}">${cfg.text}</span>
-            </div>
-        `;
-    }
-}
-
-function showToolBlockedNotification(data) {
-    const toolName = data.tool_name || 'Unknown tool';
-    showToast(`Tool "${toolName}" blocked by safety policy`, 'error');
-
-    // Also render a subtle blocked indicator in chat
-    const html = `
-        <div class="flex gap-2 animate-fadeIn ml-6 my-1">
-            <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg border" style="background: rgba(244,63,94,0.05); border-color: rgba(244,63,94,0.15)">
-                <span class="material-symbols-outlined text-[12px]" style="color: rgba(251,113,133,0.7)">block</span>
-                <span class="text-[10px] font-mono text-red-400/80">${escapeHtml(toolName)}</span>
-                <span class="text-[10px] text-red-400/50">blocked by policy</span>
-            </div>
-        </div>
-    `;
-    elements.chatMessages.insertAdjacentHTML('beforeend', html);
-    scrollToBottom();
-}
 
 // ---------------------------------------------------------------------------
 // Tool Policy Stats
 // ---------------------------------------------------------------------------
 
-function updateToolPolicyStats(data) {
-    const container = document.getElementById('toolPolicyStats');
-    if (!container) return;
-
-    const parts = [];
-    if (data.auto_approved > 0) parts.push(`<span class="text-emerald-400">${data.auto_approved}</span> auto`);
-    if (data.user_approved > 0) parts.push(`<span class="text-blue-400">${data.user_approved}</span> approved`);
-    if (data.blocked > 0) parts.push(`<span class="text-red-400">${data.blocked}</span> blocked`);
-    if (data.filtered_at_discovery > 0) parts.push(`<span class="text-amber-400">${data.filtered_at_discovery}</span> filtered`);
-
-    if (parts.length === 0) {
-        container.classList.add('hidden');
-        return;
-    }
-
-    container.classList.remove('hidden');
-    container.innerHTML = `
-        <div class="flex items-center gap-1.5 text-[9px]">
-            <span class="material-symbols-outlined text-[12px] text-text-muted">shield</span>
-            <span class="text-text-muted">Tool Policy:</span>
-            ${parts.join('<span class="text-text-muted">|</span>')}
-        </div>
-    `;
-}
 
 function renderAllMessages() {
     if (!elements.chatMessages) return;
@@ -2022,42 +1599,6 @@ function renderAgentList() {
         const colorClass = getColorClass(agent.color);
 
         if (isActive) {
-            let trainingVisual = '';
-            if (agent.isTraining) {
-                trainingVisual = `
-                    <div class="mt-3 p-3 bg-surface-darker rounded-lg border border-border-subtle-inv overflow-hidden relative">
-                        <div class="flex justify-between items-center mb-2">
-                            <span class="text-[10px] font-mono text-text-subtle uppercase tracking-wider">Live Monitor</span>
-                            <div class="flex gap-1">
-                                <span class="w-1 h-3 bg-primary/40 animate-[bounce_1s_infinite]"></span>
-                                <span class="w-1 h-3 bg-primary/60 animate-[bounce_1.2s_infinite]"></span>
-                                <span class="w-1 h-3 bg-primary/80 animate-[bounce_0.8s_infinite]"></span>
-                            </div>
-                        </div>
-                        <div class="space-y-2">
-                            <div class="flex justify-between text-[10px] font-mono">
-                                <span class="text-text-muted">Loss</span>
-                                <span class="text-rose-400" id="live-loss">0.0000</span>
-                            </div>
-                            <div class="h-1 w-full bg-hover-bg-strong rounded-full overflow-hidden">
-                                <div class="h-full bg-rose-500/50 transition-all duration-1000" id="loss-bar" style="width: 0%"></div>
-                            </div>
-                            <div class="flex justify-between text-[10px] font-mono">
-                                <span class="text-text-muted">Accuracy</span>
-                                <span class="text-emerald-500" id="live-accuracy">0.00%</span>
-                            </div>
-                            <div class="h-1 w-full bg-hover-bg-strong rounded-full overflow-hidden">
-                                <div class="h-full bg-emerald-500/50 transition-all duration-1000" id="accuracy-bar" style="width: 0%"></div>
-                            </div>
-                        </div>
-                        <div class="mt-3 flex justify-center">
-                            <svg class="w-full h-8 opacity-50" viewBox="0 0 100 20">
-                                <path d="M0 10 Q 10 2, 20 10 T 40 10 T 60 10 T 80 10 T 100 10" fill="none" stroke="currentColor" stroke-width="0.5" class="text-primary animate-[pulse_2s_infinite]"></path>
-                            </svg>
-                        </div>
-                    </div>
-                `;
-            }
 
             return `
                 <div class="relative flex flex-col gap-2 p-4 rounded-xl border border-primary/50 bg-primary/5 shadow-[0_0_20px_rgba(7,182,213,0.1)] transition-all duration-300">
@@ -2073,7 +1614,6 @@ function renderAgentList() {
                         <div class="h-full bg-primary transition-all duration-500" style="width: ${progress || 50}%"></div>
                     </div>
                     <p class="text-xs text-primary font-medium">${agent.description}</p>
-                    ${trainingVisual}
                     <div class="flex gap-2 mt-1">
                         <span class="text-[10px] font-mono text-text-subtle bg-hover-bg px-1.5 py-0.5 rounded border border-border-subtle-inv">CPU: ${Math.floor(Math.random() * 30 + 60)}%</span>
                     </div>
@@ -2098,8 +1638,6 @@ function renderAgentList() {
     elements.agentList.innerHTML = html;
 }
 
-let metricsInterval = null;
-
 function setActiveAgent(agentId, progress = 50) {
     state.currentAgent = agentId;
     if (agentId) {
@@ -2107,27 +1645,10 @@ function setActiveAgent(agentId, progress = 50) {
     }
     renderAgentList();
 
-    // Clear existing interval
-    if (metricsInterval) {
-        clearInterval(metricsInterval);
-        metricsInterval = null;
-    }
-
     if (agentId) {
         const agent = AGENTS[agentId] || { label: agentId };
         updateStatus('processing');
         logTerminal(`Agent: ${agent.label} activated`);
-
-        // Start simulated metrics if it's a training agent
-        if (agent.isTraining) {
-            let simLoss = 1.2;
-            let simAcc = 45;
-            metricsInterval = setInterval(() => {
-                simLoss = Math.max(0.1, simLoss - (Math.random() * 0.05));
-                simAcc = Math.min(99, simAcc + (Math.random() * 2));
-                updateLiveMetrics({ loss: simLoss, accuracy: simAcc });
-            }, 2000);
-        }
     }
 }
 
@@ -2439,22 +1960,6 @@ function getFileIconInfo(type) {
 // AUDIT LOG
 // =====================================================
 
-function updateAuditLog(entries) {
-    state.auditLog = entries;
-    if (!elements.auditLog) return;
-
-    const formattedLog = JSON.stringify(entries, null, 2);
-
-    // Syntax highlight JSON
-    const highlighted = formattedLog
-        .replace(/"([^"]+)":/g, '<span class="text-blue-400">"$1"</span>:')
-        .replace(/: "([^"]+)"/g, ': <span class="text-amber-300">"$1"</span>')
-        .replace(/: (\d+)/g, ': <span class="text-emerald-400">$1</span>')
-        .replace(/: (true|false)/g, ': <span class="text-purple-400">$1</span>')
-        .replace(/: (null)/g, ': <span class="text-text-muted">$1</span>');
-
-    elements.auditLog.innerHTML = `<pre class="whitespace-pre-wrap text-[10px] leading-relaxed">${highlighted}</pre>`;
-}
 
 // =====================================================
 // 3D MOLECULAR VIEWER
@@ -3019,7 +2524,6 @@ function exportCurrentSession() {
         exportedAt: new Date().toISOString(),
         messages: state.messages,
         artifacts: state.artifacts.map(a => ({ name: a.name, type: a.type, size: a.size })),
-        auditLog: state.auditLog,
         codeSteps: state.codeSteps,
     };
 
@@ -3441,8 +2945,7 @@ async function showSettingsPanel() {
             state.sessions = [];
             state.messages = [];
             state.artifacts = [];
-            state.auditLog = [];
-            startNewSession();
+                    startNewSession();
             modal.remove();
             showToast('All data cleared', 'success');
         }
@@ -3588,7 +3091,31 @@ function updateStatus(status) {
     }
 }
 
+// The Reasoning tab keeps the whole trace; the strip at the foot of the
+// window keeps the last few lines. Same source, two different questions:
+// "what is it doing now" and "what has it done".
+function appendReasoning(message) {
+    if (!elements.reasoningTrace) return;
+
+    if (elements.reasoningTrace.dataset.live !== 'true') {
+        elements.reasoningTrace.innerHTML = '';
+        elements.reasoningTrace.dataset.live = 'true';
+    }
+
+    const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+    const line = document.createElement('p');
+    line.className = 'whitespace-pre-wrap';
+    line.innerHTML = `<span class="text-text-muted">[${time}]</span> ${escapeHtml(message)}`;
+    elements.reasoningTrace.appendChild(line);
+
+    while (elements.reasoningTrace.children.length > REASONING_TRACE_LINES) {
+        elements.reasoningTrace.firstChild.remove();
+    }
+    elements.reasoningTrace.scrollTop = elements.reasoningTrace.scrollHeight;
+}
+
 function logTerminal(message) {
+    appendReasoning(message);
     if (!elements.terminalContent) return;
 
     const time = new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });

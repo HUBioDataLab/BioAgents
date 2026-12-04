@@ -4,6 +4,7 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>BioAgents — Multi-Agent Biology Research</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2307b6d5'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='bold' text-anchor='middle' fill='%2304181d'%3EB%3C/text%3E%3C/svg%3E"/>
 
     <!-- Anti-flash: set theme class before paint -->
     <script>
@@ -288,12 +289,6 @@
         }
         .animate-fadeIn { animation: fadeIn 0.3s ease-out; }
 
-        /* Engagement panel pulse animation */
-        @keyframes engagement-pulse {
-            0%, 100% { box-shadow: 0 0 0 0 rgba(96,165,250,0); }
-            50% { box-shadow: 0 0 20px 4px rgba(96,165,250,0.15); }
-        }
-
     </style>
 </head>
 
@@ -433,9 +428,6 @@
                 </div>
                 <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 custom-scrollbar min-h-0" id="agentList">
                     <!-- Agents will be rendered here by JS -->
-                </div>
-                <!-- Tool Policy Stats -->
-                <div id="toolPolicyStats" class="hidden px-4 py-2 border-t border-border-subtle-inv flex-shrink-0">
                 </div>
             </div>
 
@@ -638,8 +630,8 @@
                     <!-- Tab Content: Logs -->
                     <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="logsTab">
                         <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-3">Reasoning Trace</h4>
-                        <div class="bg-code-block-bg rounded-lg p-3 font-mono text-[10px] text-text-subtle border border-border-subtle-inv overflow-auto" id="auditLog">
-                            <pre class="whitespace-pre-wrap">// Reasoning trace will appear here when agents process your query...</pre>
+                        <div class="bg-code-block-bg rounded-lg p-3 font-mono text-[10px] text-text-subtle border border-border-subtle-inv overflow-auto space-y-0.5" id="reasoningTrace">
+                            <p class="text-text-muted">Planning, scheduling and per-node progress appear here while a run is going.</p>
                         </div>
                     </div>
 

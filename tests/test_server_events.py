@@ -258,3 +258,35 @@ def test_code_from_an_unannounced_node_still_renders() -> None:
     # Assert
     assert _types(frames) == ["code_execution"]
     assert frames[0]["agent"] == "ghost"
+
+
+def test_the_answer_is_attributed_to_a_real_role() -> None:
+    """The UI looks the agent name up in its roster, so it has to be in it."""
+    from bioagents.core.plan import ALL_ROLES
+    from bioagents.server.events import EventTranslator
+
+    frames = EventTranslator().feed("answer", {"text": "42"})
+
+    message = next(frame for frame in frames if frame["type"] == "message")
+    assert message["agent"] in ALL_ROLES
+
+
+def test_the_client_shows_the_role_the_answer_is_attributed_to() -> None:
+    """Outside advanced mode app.js renders only ANSWER_ROLES.
+
+    The server names the role on the `answer` frame. If the two disagree the
+    run completes, the artifacts land, and the user sees no answer at all.
+    """
+    import re
+    from pathlib import Path
+
+    from bioagents.server.events import EventTranslator
+
+    source = (Path(__file__).resolve().parents[1] / "frontend/static/js/app.js").read_text()
+    match = re.search(r"const ANSWER_ROLES = \[([^\]]*)\]", source)
+    assert match, "ANSWER_ROLES is gone from app.js"
+    shown = {name.strip().strip("'\"") for name in match.group(1).split(",") if name.strip()}
+
+    frames = EventTranslator().feed("answer", {"text": "42"})
+    message = next(frame for frame in frames if frame["type"] == "message")
+    assert message["agent"] in shown

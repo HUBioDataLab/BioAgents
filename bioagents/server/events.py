@@ -16,28 +16,21 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-#: Every ``data.type`` ``app.js`` handles. Checked against the file in tests.
+#: Every ``data.type`` ``app.js`` handles, checked against the file in tests.
+#: The set is deliberately small: eleven of the client's branches handled
+#: frames the v2 server has no way to send — tool approvals, engagement
+#: prompts, a tool-policy strip — and a branch that cannot fire is a feature
+#: a reader believes in.
 CLIENT_VOCABULARY: frozenset[str] = frozenset(
     {
         "agent_update",
         "message",
-        "tool_call",
-        "tool_result",
-        "audit",
         "artifact",
-        "structure",
         "complete",
         "error",
         "log",
-        "metrics",
         "code_execution",
         "steering_received",
-        "tool_approval_request",
-        "engagement_request",
-        "engagement_response_received",
-        "engagement_timeout",
-        "tool_policy_blocked",
-        "tool_policy_stats",
     }
 )
 
@@ -193,8 +186,11 @@ class EventTranslator:
         return [{"type": "log", "message": str(payload.get("summary") or "")}]
 
     def _on_answer(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        # Attributed to the role that wrote it. "summary" was not a role, so
+        # the UI looked it up in its roster, missed, and labelled the run's
+        # one visible answer with a name no agent has.
         return [
-            {"type": "message", "agent": "summary", "content": str(payload.get("text") or "")},
+            {"type": "message", "agent": "synthesizer", "content": str(payload.get("text") or "")},
             {"type": "complete"},
         ]
 
