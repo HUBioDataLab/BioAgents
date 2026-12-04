@@ -26,6 +26,7 @@ checking what landed on disk before it answers.
 - [How a run works](#how-a-run-works)
 - [Install](#install)
 - [Use](#use)
+- [The web UI](#the-web-ui)
 - [The agents](#the-agents)
 - [biokit](#biokit)
 - [Configuration](#configuration)
@@ -149,6 +150,38 @@ print(result.answer)
 print(result.workspace)   # everything the run wrote
 ```
 
+## The web UI
+
+One page, no build step: `frontend/index.html`, one stylesheet and one
+`app.js`, served by the same FastAPI app that runs the graph. A run opens a
+WebSocket; the server translates run events into frames in
+`bioagents/server/events.py`, and a test parses the shipped `app.js` to check
+that the two vocabularies still agree — a frame the client does not name is
+dropped in silence, which is the one failure mode a browser cannot show you.
+
+What it does:
+
+| | |
+| --- | --- |
+| Chat | the question, the agents' progress, the final answer |
+| Agents | the seventeen roles, lighting up as the scheduler starts them |
+| Code | each agent's cells and their output, as they execute |
+| Artifacts | every file the run wrote, downloadable, with previews |
+| Structure | NGL viewer; drop a PDB file on it to look at one without a run |
+| Logs | the raw event stream, retries and failures included |
+| Steering | type during a run and the agents see it on their next step |
+
+What it does not do, so that nothing on the page claims otherwise: there is no
+citation or reference panel (the server emits no citations), no tool-approval
+prompt (agents write code, they do not call approved tools), and no API-key
+form (keys are read from `.env` on the server and never reach the browser).
+Panels for all of those existed and were deleted rather than left to look
+functional.
+
+`/admin` is a second page over the same server — every run, the node that
+failed in it, what it cost, who has been using it — and is closed until
+`BIOAGENTS_ADMIN_PASSWORD` is set. See [the admin dashboard](#the-admin-dashboard).
+
 ## The agents
 
 Seventeen roles, grouped by the tier that decides which model they get. A role
@@ -181,11 +214,20 @@ with no model in it, which means every capability is testable on its own.
 | `biokit.struct` | structures, alignment, pose RMSD |
 | `biokit.dock` | AutoDock Vina, boxes from a reference ligand |
 | `biokit.esm` | ESM variant scoring at a pinned revision |
+| `biokit.fold` | Boltz-2 co-folding of a protein with its ligands |
 | `biokit.data.pdb` | RCSB |
 | `biokit.data.chembl` | ChEMBL |
 | `biokit.data.uniprot` | UniProt |
 | `biokit.data.blast` | NCBI BLAST, submit/poll/fetch |
 | `biokit.data.pubmed` | PubMed, batched |
+
+`biokit.fold` is the clearest case for the library existing at all. Boltz is
+installed in the image, in its own virtualenv because its pins conflict with
+the coder environment's — and for one benchmark run that made it invisible: the
+agent probed for a folding model, found nothing importable, and reported the
+capability missing. A module makes it one call, and `fold.available()` says
+whether a prediction is worth planning before an hour is spent discovering it
+is not.
 
 Every data function is capped and says so when it truncates, so an unbounded
 paginated read cannot quietly become the whole run. The HTTP client requires
