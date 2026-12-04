@@ -317,20 +317,39 @@ tests/
 ## Benchmark
 
 Seven tasks, scored on deliverables that exist on disk rather than on prose
-that sounds finished. Task 6 is BBBP classification over 2,039 molecules,
-against the same model for every system:
+that sounds finished. Wall clock, against the same model for every v2 run
+(`z-ai/glm-5.3-flash` through OpenRouter):
 
-| | v1 (this repo, before) | OpenCode | v2 |
+| Task | v1 | OpenCode | v2 |
 | --- | --- | --- | --- |
-| Wall clock | 474 s | **195 s** | 683 s |
-| Tokens | 23,669 (lower bound) | 626,085 | **187,953** |
-| Random-split test AUROC | **0.9805** | 0.9321 | 0.9434 |
-| Scaffold-split test AUROC | 0.8702 | 0.8528 | **0.9468** |
+| 1. 4GV1 ligand RMSD | partial, 1787 s | complete, 502 s | partial, **261 s** |
+| 2. AKT1 docking | partial, 3033 s | complete, 1598 s | **complete, 624 s** |
+| 3. MPXV target selection | timeout, 3622 s | complete, 22775 s | partial, 3333 s |
+| 4. CDK2 ESM-1b scan | complete, 3308 s | complete, 263 s | failed, 2649 s |
+| 5. Capivasertib analogues | timeout, 3609 s | complete, 3155 s | **complete, 126 s** |
+| 6. BBBP classification | complete, 474 s | complete, 195 s | **complete, 173 s** |
+| 7. ESOL regression | complete, 1144 s | complete, 152 s | **complete, 85 s** |
 
-v2 is 3.3× cheaper than OpenCode in fully counted tokens and has the best
-scaffold AUROC, which is the split that predicts generalisation to new
-chemistry. **It is still 3.5× slower than OpenCode**, and that is not fixed.
-Records of every run are kept under `runs/`.
+Four complete, two partial, one failed — and on the four it completes it is
+faster than OpenCode on every one, by 1.1× to 25×. Where it still loses:
+
+- **Task 4** is the step cap: the node did the work and ran out of turns
+  before reporting it. That is fixed (the agent is now told how many turns
+  it has and gets a reporting turn it cannot lose), but the table is from
+  the run before the fix and has not been re-measured.
+- **Tasks 1 and 4** want a GPU. The host has one; Docker cannot hand it over
+  without the NVIDIA container toolkit, so ESM-1b and Boltz run on the CPU.
+  See [GPUs](#gpus).
+- **Task 3** is an NCBI BLAST queue backlog, which cost OpenCode 6.3 hours
+  and costs this a one-hour budget.
+
+Science, where both finished: v2's scaffold-split ESOL RMSE is 1.957 against
+OpenCode's 1.846, its random-split RMSE 1.243 against 1.358; BBBP scaffold
+AUROC 0.845 against 0.853. Comparable, not dominant.
+
+Tokens are the clearest margin. Task 6: **23,618** against OpenCode's
+626,085, every call counted on both sides. Task 2: 156,950 against
+2,742,371. Records of every run are kept under `runs/`.
 
 ## Development
 
