@@ -243,10 +243,46 @@ def test_the_workspace_is_created_if_it_does_not_exist(
     assert target.is_dir()
 
 
-def test_no_workspace_means_no_mount(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_workspace_means_no_workspace_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
-    Sandbox().start()
-    assert fake.run_kwargs["volumes"] == {}
+    Sandbox(SandboxConfig(model_cache=tmp_path)).start()
+    binds = {v["bind"] for v in fake.run_kwargs["volumes"].values()}
+    assert binds == {mod.MODEL_CACHE_MOUNT}
+
+
+def test_model_weights_are_cached_on_the_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """ESM-1b is 2.5GB and Boltz-2 about 1GB.
+
+    Kept inside the container they die with it, so every run downloaded them
+    again — minutes per compute-heavy benchmark case, spent on bytes the host
+    already had.
+    """
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox(SandboxConfig(model_cache=tmp_path)).start()
+
+    assert fake.run_kwargs["volumes"][str(tmp_path)] == {
+        "bind": mod.MODEL_CACHE_MOUNT,
+        "mode": "rw",
+    }
+    environment = fake.run_kwargs["environment"]
+    assert environment["HF_HOME"] == f"{mod.MODEL_CACHE_MOUNT}/huggingface"
+    assert environment["BOLTZ_CACHE"] == f"{mod.MODEL_CACHE_MOUNT}/boltz"
+    # Docker would create a missing bind source as root, and the container
+    # runs as the caller, so the directories have to exist first.
+    assert (tmp_path / "huggingface").is_dir()
+    assert (tmp_path / "boltz").is_dir()
+
+
+def test_a_caller_can_override_a_cache_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    Sandbox(SandboxConfig(model_cache=tmp_path, environment={"HF_HOME": "/elsewhere"})).start()
+    assert fake.run_kwargs["environment"]["HF_HOME"] == "/elsewhere"
 
 
 def test_resource_limits_are_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -362,7 +398,7 @@ def test_the_convenience_helper_wires_up_a_workspace(
     with mod.sandbox(tmp_path, image="custom:tag", environment={"K": "v"}):
         pass
     assert fake.image == "custom:tag"
-    assert fake.run_kwargs["environment"] == {"K": "v"}
+    assert fake.run_kwargs["environment"]["K"] == "v"
 
 
 # -- file ownership -----------------------------------------------------

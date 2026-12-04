@@ -1,0 +1,217 @@
+"""Tests for biokit.fold.
+
+The model itself cannot run here — it needs the image, a GPU and a gigabyte of
+weights — so these cover what the wrapper decides before and after Boltz runs:
+the input it refuses, the YAML it writes, the refusal on a CPU-only sandbox,
+and what it does with what Boltz leaves behind.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from biokit import fold
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+SEQUENCE = "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ"
+LIGAND = "CC(=O)Oc1ccccc1C(=O)O"
+
+
+# -- what it refuses before spending anything ---------------------------
+
+
+def test_a_pdb_id_is_not_a_sequence(tmp_path: Path) -> None:
+    # The likeliest mistake: the agent has just fetched 4GV1 and passes the id.
+    with pytest.raises(fold.FoldError, match="not an amino-acid sequence"):
+        fold.cofold("4GV1", LIGAND, out_dir=tmp_path)
+
+
+def test_a_fasta_header_is_not_a_sequence(tmp_path: Path) -> None:
+    with pytest.raises(fold.FoldError, match="not an amino-acid sequence"):
+        fold.cofold(">sp|P12345|KINASE\nMKTAYIAK", out_dir=tmp_path)
+
+
+def test_no_protein_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(fold.FoldError, match="at least one protein"):
+        fold.cofold([], LIGAND, out_dir=tmp_path)
+
+
+def test_an_unknown_output_format_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(fold.FoldError, match="output_format"):
+        fold.cofold(SEQUENCE, out_dir=tmp_path, output_format="xyz")
+
+
+def test_a_cpu_only_sandbox_is_refused_rather_than_left_to_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Boltz on a CPU takes hours, and a run budget is an hour.
+
+    Starting it anyway spends the whole budget and produces nothing, which is
+    worse than saying so.
+    """
+    monkeypatch.setattr(
+        fold, "available", lambda: fold.Capability(boltz=True, gpu=False, detail="no CUDA")
+    )
+    with pytest.raises(fold.FoldError, match="CPU"):
+        fold.cofold(SEQUENCE, LIGAND, out_dir=tmp_path)
+
+
+def test_a_sandbox_without_boltz_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        fold, "available", lambda: fold.Capability(boltz=False, gpu=True, detail="no venv")
+    )
+    with pytest.raises(fold.FoldError, match="not usable"):
+        fold.cofold(SEQUENCE, out_dir=tmp_path)
+
+
+# -- the input it writes ------------------------------------------------
+
+
+def test_the_specification_names_every_chain_once() -> None:
+    text = fold._yaml([SEQUENCE, "MKV"], [LIGAND])
+    assert text.splitlines()[0] == "version: 1"
+    assert "      id: A" in text
+    assert "      id: B" in text
+    assert "      id: C" in text
+    assert f"      sequence: {SEQUENCE}" in text
+    assert f"      smiles: '{LIGAND}'" in text
+
+
+def test_a_ligand_only_complex_still_starts_chains_at_a() -> None:
+    # Protein chains come first, so a single-protein run is always chain A —
+    # which is what every downstream superposition assumes.
+    text = fold._yaml([SEQUENCE], [])
+    assert "      id: A" in text
+    assert "      id: B" not in text
+
+
+# -- what it does with Boltz's output -----------------------------------
+
+
+class _Boltz:
+    """A stand-in for the CLI that writes the files Boltz would write."""
+
+    def __init__(self, *, returncode: int = 0, produce: bool = True) -> None:
+        self.returncode = returncode
+        self.produce = produce
+        self.command: list[str] = []
+
+    def __call__(self, command: Sequence[str], **kwargs: Any) -> Any:
+        self.command = list(command)
+        out_dir = Path(command[command.index("--out_dir") + 1])
+        name = Path(command[2]).stem  # boltz predict <spec.yaml>
+        if self.produce:
+            nested = out_dir / f"boltz_results_{name}" / "predictions" / name
+            nested.mkdir(parents=True, exist_ok=True)
+            (nested / f"{name}_model_0.pdb").write_text("ATOM      1  N   MET A   1\n")
+            (nested / f"confidence_{name}_model_0.json").write_text(
+                json.dumps({"confidence_score": 0.81, "ptm": 0.77, "iptm": 0.64, "chains": ["A"]})
+            )
+
+        class _Completed:
+            returncode = self.returncode
+            stdout = ""
+            stderr = "boltz exploded"
+
+        return _Completed()
+
+
+@pytest.fixture
+def on_a_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        fold, "available", lambda: fold.Capability(boltz=True, gpu=True, version="2.2.1")
+    )
+    monkeypatch.setenv("BOLTZ_CACHE", str(tmp_path / "weights"))
+
+
+def test_a_successful_run_returns_the_structure_and_its_confidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    monkeypatch.setattr(fold.subprocess, "run", _Boltz())
+    prediction = fold.cofold(SEQUENCE, LIGAND, out_dir=tmp_path)
+
+    assert prediction.structure == tmp_path / "complex.pdb"
+    assert prediction.structure.is_file()
+    # iptm, not ptm, is the number that means anything for a complex.
+    assert prediction.iptm == pytest.approx(0.64)
+    assert prediction.ptm == pytest.approx(0.77)
+    # A non-numeric field in Boltz's json must not end up in a float dict.
+    assert "chains" not in prediction.confidence
+
+
+def test_the_structure_is_copied_to_a_predictable_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    """Boltz buries its output under boltz_results_<name>/predictions/<name>/.
+
+    An agent that has to guess that path writes a glob, gets it wrong, and
+    reports a missing file for a prediction that succeeded.
+    """
+    monkeypatch.setattr(fold.subprocess, "run", _Boltz())
+    prediction = fold.cofold(SEQUENCE, out_dir=tmp_path, name="p38")
+    assert prediction.structure == tmp_path / "p38.pdb"
+
+
+def test_a_failed_run_raises_with_boltzs_own_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    monkeypatch.setattr(fold.subprocess, "run", _Boltz(returncode=1, produce=False))
+    with pytest.raises(fold.FoldError, match="boltz exploded"):
+        fold.cofold(SEQUENCE, out_dir=tmp_path)
+
+
+def test_a_run_that_writes_nothing_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    # Exit code 0 with no structure is the shape of a silent failure, and the
+    # one case where a wrapper must not report success.
+    monkeypatch.setattr(fold.subprocess, "run", _Boltz(produce=False))
+    with pytest.raises(fold.FoldError, match="wrote no"):
+        fold.cofold(SEQUENCE, out_dir=tmp_path)
+
+
+def test_the_msa_server_is_used_unless_turned_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    # Single-sequence Boltz is markedly worse, so the accurate path is default.
+    boltz = _Boltz()
+    monkeypatch.setattr(fold.subprocess, "run", boltz)
+    fold.cofold(SEQUENCE, out_dir=tmp_path)
+    assert "--use_msa_server" in boltz.command
+
+    fold.cofold(SEQUENCE, out_dir=tmp_path, use_msa_server=False)
+    assert "--use_msa_server" not in boltz.command
+
+
+def test_the_weight_cache_is_passed_to_boltz(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    boltz = _Boltz()
+    monkeypatch.setattr(fold.subprocess, "run", boltz)
+    fold.cofold(SEQUENCE, out_dir=tmp_path)
+    assert boltz.command[boltz.command.index("--cache") + 1] == str(fold.cache_dir())
+    assert fold.cache_dir().is_dir()
+
+
+# -- capability reporting -----------------------------------------------
+
+
+def test_a_missing_environment_is_reported_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``available`` is the call a plan is made from; it must always answer."""
+    monkeypatch.setattr(fold, "VENV_ROOT", Path("/nowhere"))
+    capability = fold.available()
+    assert capability.boltz is False
+    assert capability.usable is False
+    assert "/nowhere" in capability.detail
+
+
+def test_boltz_without_a_gpu_is_not_usable() -> None:
+    capability = fold.Capability(boltz=True, gpu=False)
+    assert capability.usable is False
+    assert capability.as_dict()["usable"] is False

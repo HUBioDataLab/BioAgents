@@ -39,6 +39,25 @@ DEFAULT_IMAGE = "bioagents-sandbox:v2"
 #: a per-agent copy is what made the previous system's handoffs silently stale.
 WORKSPACE_MOUNT = "/workspace"
 
+#: Where downloaded model weights are mounted. ESM-1b is 2.5GB and Boltz-2
+#: about 1GB; without a mount each lives inside the container and dies with
+#: it, so every single run paid the download again. On the benchmark that was
+#: minutes per compute-heavy case, spent on bytes the host already had.
+MODEL_CACHE_MOUNT = "/models"
+
+#: The host directory those weights are kept in, shared by every run.
+DEFAULT_MODEL_CACHE = Path(
+    os.environ.get("BIOAGENTS_MODEL_CACHE") or Path.home() / ".cache" / "bioagents" / "models"
+)
+
+#: Where each library looks for its weights, pointed at the mount. Set in the
+#: container rather than the image so a caller can still override them.
+MODEL_CACHE_ENVIRONMENT = {
+    "HF_HOME": f"{MODEL_CACHE_MOUNT}/huggingface",
+    "BOLTZ_CACHE": f"{MODEL_CACHE_MOUNT}/boltz",
+    "TORCH_HOME": f"{MODEL_CACHE_MOUNT}/torch",
+}
+
 #: The port the in-container REPL listens on.
 REPL_PORT = 8899
 
@@ -112,6 +131,10 @@ class SandboxConfig:
     cpu_count: float = 4.0
     network: str = "bridge"
     environment: dict[str, str] = field(default_factory=dict)
+    #: Host directory for downloaded model weights, shared across runs and
+    #: mounted at :data:`MODEL_CACHE_MOUNT`. ``None`` uses
+    #: :data:`DEFAULT_MODEL_CACHE`; pass a path to isolate a run's downloads.
+    model_cache: Path | str | None = None
     #: ``"auto"``, ``"on"``, ``"off"``, or a bool for either end. Default
     #: ``None`` reads ``BIOAGENTS_GPUS``, which defaults to ``auto``.
     #:
@@ -135,6 +158,18 @@ class SandboxConfig:
         choice = self.gpus.strip().lower()
         return choice if choice in GPU_MODES else "auto"
 
+    def model_cache_dir(self) -> Path:
+        """The host directory weights are cached in, created if missing.
+
+        The subdirectories are made here too: the container runs as the
+        caller's uid, and a directory Docker creates for a bind mount belongs
+        to root, which the container could then not write to.
+        """
+        cache = Path(self.model_cache or DEFAULT_MODEL_CACHE).expanduser().resolve()
+        for inside in MODEL_CACHE_ENVIRONMENT.values():
+            (cache / Path(inside).relative_to(MODEL_CACHE_MOUNT)).mkdir(parents=True, exist_ok=True)
+        return cache
+
     def runtime_user(self) -> str:
         """The uid:gid the container runs as."""
         if self.user is not None:
@@ -148,6 +183,8 @@ class SandboxConfig:
             workspace = Path(self.workspace).resolve()
             workspace.mkdir(parents=True, exist_ok=True)
             volumes[str(workspace)] = {"bind": WORKSPACE_MOUNT, "mode": "rw"}
+        cache = self.model_cache_dir()
+        volumes[str(cache)] = {"bind": MODEL_CACHE_MOUNT, "mode": "rw"}
 
         options: dict[str, Any] = {
             "detach": True,
@@ -160,7 +197,7 @@ class SandboxConfig:
             "mem_limit": self.memory_limit,
             "nano_cpus": int(self.cpu_count * 1e9),
             "network_mode": self.network,
-            "environment": dict(self.environment),
+            "environment": {**MODEL_CACHE_ENVIRONMENT, **self.environment},
             "user": self.runtime_user(),
         }
         if self.gpu_choice() != "off":

@@ -97,6 +97,19 @@ biokit.esm.Variant(wild_type: 'str', position: 'int', mutant: 'str', score: 'flo
 biokit.esm.parse_variant(text: 'str') -> 'tuple[str, int, str]'
     Parse ``K45A`` into ``("K", 45, "A")``.
 
+biokit.fold.Capability(boltz: 'bool', gpu: 'bool', version: 'str' = '', detail: 'str' = '') -> None
+    What this sandbox can actually run, and on what.
+biokit.fold.FoldError(...)
+    A structure prediction could not be set up or completed.
+biokit.fold.Prediction(structure: 'Path', confidence: 'dict[str, float]' = <factory>, out_dir: 'Path' = PosixPath('.')) -> None
+    One predicted structure and the confidence Boltz reported for it.
+biokit.fold.available() -> 'Capability'
+    Whether a co-folding prediction can be run here, and why not if not.
+biokit.fold.cache_dir() -> 'Path'
+    Where Boltz keeps its weights, read at call time.
+biokit.fold.cofold(protein: 'str | Sequence[str]', ligand: 'str | Sequence[str]' = (), *, out_dir: 'Path | str', name: 'str' = 'complex', recycling_steps: 'int' = 3, sampling_steps: 'int' = 200, diffusion_samples: 'int' = 1, use_msa_server: 'bool' = True, output_format: 'str' = 'pdb', timeout_sec: 'float' = 3600.0) -> 'Prediction'
+    Predict the structure of one or more chains, optionally with ligands.
+
 biokit.data.pdb.Ligand(residue_name: 'str', chain: 'str', residue_number: 'int', atom_count: 'int', atoms: 'tuple[tuple[str, float, float, float], ...]', elements: 'tuple[str, ...]' = ()) -> None
     A non-solvent HETATM group found in a structure.
 biokit.data.pdb.Pdb(cache_dir: 'Path | str | None' = None) -> 'None'

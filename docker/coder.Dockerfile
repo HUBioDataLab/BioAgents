@@ -56,6 +56,11 @@ RUN chmod +x /usr/local/bin/bioagents-python && command -v obabel
 COPY biokit /opt/biokit/biokit
 ENV PYTHONPATH=/app:/opt/biokit
 
+# Boltz downloads ~1GB of weights on first use. Without a fixed cache it puts
+# them under $HOME, which is per-container, so every run paid for them again.
+ENV BOLTZ_CACHE=/opt/boltz-cache
+RUN mkdir -p /opt/boltz-cache
+
 # The REPL server, not a Jupyter kernel gateway. The hand-rolled kernel client
 # this replaces is the single largest defect the benchmark exposed: a workload
 # that finishes in 1.17s here sat for 606.6s there with no way to tell a slow
@@ -63,7 +68,7 @@ ENV PYTHONPATH=/app:/opt/biokit
 # silence means dead and only the budget cuts a live cell short.
 COPY bioagents/sandbox/repl/protocol.py bioagents/sandbox/repl/server.py /opt/repl/
 RUN python -c "import sys; sys.path.insert(0, '/opt/repl'); import server" \
-    && python -c "import sys; sys.path.insert(0, '/opt/biokit'); import biokit.chem, biokit.struct, biokit.dock"
+    && python -c "import sys; sys.path.insert(0, '/opt/biokit'); import biokit.chem, biokit.struct, biokit.dock, biokit.fold"
 
 EXPOSE 8899
 CMD ["python", "/opt/repl/server.py"]
