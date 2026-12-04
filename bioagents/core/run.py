@@ -71,6 +71,7 @@ class RunResult:
                 "cached_tokens": self.usage.cached_tokens,
                 "by_model": dict(self.usage.by_model),
             },
+            "time": self.usage.breakdown(self.elapsed_sec),
             "blackboard": self.report.blackboard.to_dict(),
         }
 
@@ -161,6 +162,21 @@ def run_task(
     if on_event is not None:
         on_event("answer", {"text": answer})
 
+    elapsed = time.monotonic() - started
+    # Logged every run, not only when someone goes looking: "slower than the
+    # single-agent baseline" is only actionable once you know which of the
+    # three it was.
+    split = usage.breakdown(elapsed)
+    logger.info(
+        "time: %.0fs wall = %.0fs model (%.0f%%) + %.0fs sandbox (%.0f%%) + %.0fs other",
+        split["wall_sec"],
+        split["model_sec"],
+        split["model_share"] * 100,
+        split["sandbox_sec"],
+        split["sandbox_share"] * 100,
+        split["other_sec"],
+    )
+
     return RunResult(
         task=task,
         answer=answer,
@@ -168,7 +184,7 @@ def run_task(
         report=report,
         usage=usage,
         workspace=workspace,
-        elapsed_sec=time.monotonic() - started,
+        elapsed_sec=elapsed,
     )
 
 

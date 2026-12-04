@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -54,13 +55,17 @@ class Message:
 
 @dataclass(frozen=True)
 class Reply:
-    """What a model returned, with what it cost."""
+    """What a model returned, with what it cost in tokens and in seconds."""
 
     text: str
     model: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
+    #: How long the call took. Tokens say what a run cost; this says why it
+    #: took as long as it did, which is a different question and the one the
+    #: benchmark kept raising.
+    elapsed_sec: float = 0.0
 
     @property
     def total_tokens(self) -> int:
@@ -77,12 +82,23 @@ class Chat(Protocol):
 
 @dataclass
 class Usage:
-    """Running token count for a whole run, safe to update from several agents."""
+    """What a whole run spent, safe to update from several agents at once.
+
+    Tokens and seconds both live here because they answer the two questions a
+    run raises, and because every agent already holds this object. The time
+    split is what turns "we are slower than the single-agent baseline" from an
+    opinion into a measurement: if the model hours dominate, the fix is fewer
+    or cheaper calls; if the sandbox does, the fix is the sandbox.
+    """
 
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
     calls: int = 0
+    #: Seconds spent waiting for models, summed across threads.
+    model_sec: float = 0.0
+    #: Seconds spent running code in the sandbox, summed across threads.
+    sandbox_sec: float = 0.0
     by_model: dict[str, int] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -92,7 +108,32 @@ class Usage:
             self.completion_tokens += reply.completion_tokens
             self.cached_tokens += reply.cached_tokens
             self.calls += 1
+            self.model_sec += reply.elapsed_sec
             self.by_model[reply.model] = self.by_model.get(reply.model, 0) + reply.total_tokens
+
+    def add_sandbox(self, seconds: float) -> None:
+        """Record time spent executing a cell."""
+        with self._lock:
+            self.sandbox_sec += seconds
+
+    def breakdown(self, wall_sec: float) -> dict[str, float]:
+        """Where *wall_sec* went.
+
+        Nodes run in parallel, so the parts can add up to more than the whole:
+        four agents each waiting ten seconds spend forty seconds of model time
+        in ten seconds of wall-clock. ``other_sec`` is therefore clamped at
+        zero rather than going negative, and a share above 1.0 is the signal
+        that the run really was parallel.
+        """
+        accounted = self.model_sec + self.sandbox_sec
+        return {
+            "wall_sec": wall_sec,
+            "model_sec": self.model_sec,
+            "sandbox_sec": self.sandbox_sec,
+            "other_sec": max(0.0, wall_sec - accounted),
+            "model_share": (self.model_sec / wall_sec) if wall_sec > 0 else 0.0,
+            "sandbox_share": (self.sandbox_sec / wall_sec) if wall_sec > 0 else 0.0,
+        }
 
     @property
     def total_tokens(self) -> int:
@@ -106,7 +147,8 @@ class Usage:
         )
         return (
             f"{self.calls} calls, {self.total_tokens:,} tokens "
-            f"({self.prompt_tokens:,} in / {self.completion_tokens:,} out{cached})"
+            f"({self.prompt_tokens:,} in / {self.completion_tokens:,} out{cached}), "
+            f"{self.model_sec:.1f}s model / {self.sandbox_sec:.1f}s sandbox"
         )
 
 
@@ -137,6 +179,7 @@ class LitellmChat:
     ) -> Reply:
         import litellm
 
+        started = time.monotonic()
         response = litellm.completion(
             model=model,
             messages=[m.as_dict() for m in messages],
@@ -144,6 +187,7 @@ class LitellmChat:
             api_base=self.api_base,
             **self.extra,
         )
+        elapsed = time.monotonic() - started
         usage = getattr(response, "usage", None)
         details = getattr(usage, "prompt_tokens_details", None)
         return Reply(
@@ -152,6 +196,7 @@ class LitellmChat:
             prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
             completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
             cached_tokens=int(getattr(details, "cached_tokens", 0) or 0),
+            elapsed_sec=elapsed,
         )
 
 

@@ -276,7 +276,9 @@ class CodeAgent:
             if remaining <= 0:
                 return self._stopped(node, "ran out of time", step, started, transcript)
 
+            cell_started = time.monotonic()
             result = self.sandbox.execute(code, budget=remaining)
+            self.usage.add_sandbox(time.monotonic() - cell_started)
             observation = self._observe(result)
             self._emit("output", node_id=node.id, step=step, text=clip(observation, 2000))
 
