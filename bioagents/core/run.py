@@ -203,6 +203,11 @@ def run_task(
         split["sandbox_share"] * 100,
         split["other_sec"],
     )
+    # Alongside it, what was spent. The cached share is the one number that
+    # says whether the prompt prefix is doing its job: a run whose biokit
+    # reference and role notes are re-read uncached on every call pays for
+    # them in both money and latency.
+    logger.info("usage: %s", usage.summary())
 
     return RunResult(
         task=task,
