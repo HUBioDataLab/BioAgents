@@ -22,66 +22,47 @@ version = "0.1.0"
 description = "Multi Agent System for Bioinformatics"
 readme = "README.md"
 requires-python = ">=3.12"
+# Two programs live here, and this list is the union of what they import.
+#
+#   bioagents  — the orchestrator. It plans, schedules and talks to a model;
+#                the science happens in a container, so this half needs a web
+#                server, a Docker client and an LLM client, nothing more.
+#   biokit     — the library the agents import *inside* the sandbox. It is
+#                also importable on the host, which is how its tests run, so
+#                its scientific dependencies are declared here too.
+#
+# The sandbox image does not install this project. It copies biokit in and
+# pins its own environment in bioagents/sandbox/requirements/, so a version
+# here does not decide what an agent runs against.
 dependencies = [
-    "biopython>=1.86",
+    # Orchestrator.
     "docker>=7.1.0",
-    "ipykernel>=7.1.0",
-    "langchain>=1.0.5",
-    "langchain-google-genai>=4.0.0",
-    "langchain-openai>=1.0.2",
-    "langgraph>=1.0.3",
     "litellm>=1.79.3",
-    "networkx>=3.5",
-    "notebook>=7.4.7",
-    "pandas>=2.3.3",
-    "pytest>=9.0.1",
-    "pytest-cov>=7.0.0",
-    "python-dotenv>=1.2.1",
-    "pyyaml>=6.0.3",
-    "defusedxml>=0.7.1",
-    "smolagents[docker]>=1.23.0",
-    "tooluniverse>=1.0.3",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "websockets>=14.0",
-    "paper-qa>=2026.2.16",
-    "pydantic>=2.0.0",  # For input validation in rdkit tools
+    "pydantic>=2.0.0",
+    # Starlette parses the upload endpoint's multipart body with it, and fails
+    # at request time rather than at import time when it is absent.
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0.3",
+    # biokit: structures, chemistry, docking.
+    "biopython>=1.86",
+    "rdkit>=2024.3.1",
+    "scikit-learn>=1.5.0",
+    "numpy>=1.26",
     "vina>=1.2.7",
     "meeko>=0.7.1",
+    # meeko imports gemmi but does not declare it.
     "gemmi>=0.7.5",
-    "pymupdf>=1.25.0",
-    # Used by generated analysis scripts: create_heatmap imports seaborn and
-    # run_differential_expression imports statsmodels. Undeclared, both tools returned
-    # an ImportError traceback instead of a result.
-    "seaborn>=0.13.2",
-    "statsmodels>=0.14.2",
-    "tabulate>=0.10.0",
-    # Required by the real ESM tools (bioagents/tools/esm_tools.py) and by the local
-    # ProteinMPNN runner. These were previously only in the optional "esm" extra, so a
-    # plain `uv sync` removed them and those tools failed at import.
-    # cu130 wheels start at 2.14.1; earlier builds lack sm_120 kernels.
+    # biokit: the external databases it reads. defusedxml parses their XML,
+    # which is untrusted input.
+    "requests>=2.32.3",
+    "defusedxml>=0.7.1",
+    # biokit.esm. cu130 wheels start at 2.14.1; earlier builds lack the sm_120
+    # kernels a Blackwell card needs.
     "torch>=2.14.1",
     "transformers>=4.40.0",
-    # Required by ESMFold (run_esmfold) for weight loading/device placement.
-    "accelerate>=0.34.0",
-    # Imported directly by docking_tools (ligand preparation, SMILES->3D) and the drug
-    # discovery workflow nodes. It was never declared, so it only worked where someone
-    # had installed it by hand and a clean sync silently broke docking.
-    "rdkit>=2024.3.1",
-    # Scaffold-split model training and t-SNE embedding (benchmark tasks 5, 6 and 7).
-    # Every one of those tasks needs it and it was never declared, so the scaffold
-    # baselines only ran where someone had pip-installed it by hand.
-    "scikit-learn>=1.5.0",
-]
-# Note: rdkit-agent (Node.js CLI) must be installed separately:
-#   npm install -g rdkit-agent
-# Requires Node.js >= 16. See DEVELOPMENT.md for setup instructions.
-
-[project.optional-dependencies]
-# torch/transformers are core dependencies now; this extra only adds the standalone
-# fair-esm package for code that prefers it over the HuggingFace implementations.
-esm = [
-    "fair-esm>=2.0.0",
 ]
 
 [project.scripts]
@@ -90,22 +71,22 @@ bioagents-bench = "bioagents.benchmarks.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["bioagents*", "frontend*"]
+include = ["bioagents*", "biokit*"]
 exclude = ["tests*", "docs*", "data*", "config*", "notebooks*"]
 
 [tool.setuptools.package-data]
 "bioagents.sandbox" = ["requirements/*.txt"]
-"bioagents.tools" = ["selected_tools.json"]
 
 [dependency-groups]
 dev = [
+    "pytest>=9.0.1",
+    "pytest-cov>=7.0.0",
     "ruff>=0.14.4",
     "pre-commit>=4.0.1",
     "mypy>=1.14.1",
     "bandit>=1.8.0",
     "types-requests>=2.33.0.20260408",
     "types-pyyaml>=6.0.12.20260408",
-    "types-networkx>=3.6.1.20260408",
     "types-docker>=7.1.0,<7.2",
 ]
 
@@ -166,25 +147,15 @@ strict_equality = true
 
 [[tool.mypy.overrides]]
 module = [
-    "biopython.*",
+    "Bio.*",
     "docker.*",
-    "esm.*",
-    "langchain.*",
-    "rdkit.*",
-    "sascorer.*",
-    "sklearn.*",
-    "meeko.*",
-    "vina.*",
-    "transformers.*",
-    "langchain_google_genai.*",
-    "langgraph.*",
     "litellm.*",
+    "meeko.*",
+    "rdkit.*",
+    "sklearn.*",
     "torch.*",
-    "smolagents.*",
-    "tooluniverse.*",
-    "spacy.*",
-    "spacy_layout.*",
-    "ace.*",
+    "transformers.*",
+    "vina.*",
 ]
 ignore_missing_imports = true
 
