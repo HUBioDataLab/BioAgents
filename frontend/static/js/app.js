@@ -20,6 +20,10 @@ const CONFIG = {
 // through a long run, bounded so a chatty run cannot grow the DOM forever.
 const REASONING_TRACE_LINES = 400;
 
+// Shown when the server names a role this file does not know, which
+// should not happen and must not be a blank panel if it does.
+const UNKNOWN_AGENT = { label: 'Agent', icon: 'smart_toy', color: 'slate', description: '', category: 'Execute' };
+
 // The seventeen roles the runtime actually schedules, grouped by the tier
 // that decides which model they get. Keys are the role names the server sends
 // in `agent_update`; a key that is not a real role is a panel that can never
@@ -90,17 +94,9 @@ const state = {
         notifications: true,
         advancedMode: false,
         theme: 'dark',
-        apiKeys: {
-            openai: '',
-            gemini: '',
-            openrouter: '',
-        },
     },
     notifications: [],
     sidebarOpen: true,
-    // Reference tracking
-    references: new Map(),  // ref_id -> Reference object
-    referencesByMessage: new Map(),  // message_id -> [ref_ids]
     referenceCounter: 0,
     displayNumbers: new Map(),  // ref_id -> display number
 };
@@ -109,308 +105,19 @@ const state = {
 // REFERENCE MANAGEMENT
 // =====================================================
 
-function addReference(reference) {
-    // Check if reference already exists
-    if (state.references.has(reference.id)) {
-        return reference.id;
-    }
 
-    // Add reference to map
-    state.references.set(reference.id, reference);
 
-    // Assign display number if not already assigned
-    if (!state.displayNumbers.has(reference.id)) {
-        state.referenceCounter++;
-        state.displayNumbers.set(reference.id, state.referenceCounter);
-    }
 
-    return reference.id;
-}
 
-function getReferenceNumber(refId) {
-    return state.displayNumbers.get(refId) || null;
-}
 
-function getAllReferences() {
-    return Array.from(state.references.values())
-        .sort((a, b) => {
-            const numA = state.displayNumbers.get(a.id) || 0;
-            const numB = state.displayNumbers.get(b.id) || 0;
-            return numA - numB;
-        });
-}
-
-function getReferencesByType(type) {
-    return getAllReferences().filter(ref => ref.type === type);
-}
-
-function attachReferencesToMessage(messageId, refIds) {
-    state.referencesByMessage.set(messageId, refIds);
-}
-
-function getMessageReferences(messageId) {
-    return state.referencesByMessage.get(messageId) || [];
-}
 
 // =====================================================
 // CITATION PARSING
 // =====================================================
 
-function parseCitationsInContent(content, messageRefs) {
-    if (!content || !messageRefs || messageRefs.length === 0) {
-        return content;
-    }
 
-    // Build a mapping of reference IDs for quick lookup
-    const refMap = new Map();
-    messageRefs.forEach(ref => {
-        refMap.set(ref.id, ref);
-    });
 
-    let result = content;
 
-    // STEP 1: Convert inline academic citations to numbered format
-    // Pattern: (Source Name, Year) or (Source Name et al., Year)
-    const academicCitationPattern = /\(([A-Za-z\s&\-]+(?:\set\sal\.)?),?\s*(\d{4})\)/g;
-    const citationsToReplace = [];
-
-    let match;
-    while ((match = academicCitationPattern.exec(content)) !== null) {
-        const fullMatch = match[0];
-        const source = match[1].trim();
-        const year = match[2];
-
-        // Try to find matching reference
-        const matchingRef = messageRefs.find(ref => {
-            if (ref.type === 'paper') {
-                // Match by journal name or first author
-                if (ref.journal && source.includes(ref.journal)) return true;
-                if (ref.authors && ref.authors.length > 0 && source.includes(ref.authors[0])) return true;
-            }
-            // Match by title containing source keywords
-            if (ref.title && ref.title.toLowerCase().includes(source.toLowerCase())) return true;
-            if (source.toLowerCase().includes(ref.title.toLowerCase())) return true;
-
-            return false;
-        });
-
-        if (matchingRef) {
-            const displayNum = state.displayNumbers.get(matchingRef.id);
-            if (displayNum) {
-                citationsToReplace.push({
-                    original: fullMatch,
-                    replacement: `<sup class="citation" data-ref-id="${matchingRef.id}" data-ref-num="${displayNum}">${displayNum}</sup>`,
-                    position: match.index
-                });
-            }
-        }
-    }
-
-    // Apply replacements in reverse order to maintain positions
-    for (let i = citationsToReplace.length - 1; i >= 0; i--) {
-        const {original, replacement, position} = citationsToReplace[i];
-        result = result.substring(0, position) + replacement + result.substring(position + original.length);
-    }
-
-    // STEP 2: Handle existing [1], [2] format citations
-    const citationPattern = /\[(\d+(?:[-,]\d+)*)\]/g;
-    const matches = [...result.matchAll(citationPattern)];
-
-    // Process in reverse to maintain correct positions
-    for (let i = matches.length - 1; i >= 0; i--) {
-        const match = matches[i];
-        const fullMatch = match[0];
-        const numbers = match[1];
-        const position = match.index;
-
-        // Parse the numbers (handle ranges like 1-3 and lists like 1,2)
-        const refNumbers = [];
-        const parts = numbers.split(',');
-        parts.forEach(part => {
-            if (part.includes('-')) {
-                const [start, end] = part.split('-').map(Number);
-                for (let n = start; n <= end; n++) {
-                    refNumbers.push(n);
-                }
-            } else {
-                refNumbers.push(Number(part));
-            }
-        });
-
-        // Find matching reference IDs
-        const matchingRefs = messageRefs.filter(ref => {
-            const displayNum = state.displayNumbers.get(ref.id);
-            return displayNum && refNumbers.includes(displayNum);
-        });
-
-        if (matchingRefs.length > 0) {
-            // Create clickable citation spans
-            const citationHtml = refNumbers.map(num => {
-                const ref = messageRefs.find(r => state.displayNumbers.get(r.id) === num);
-                const refId = ref ? ref.id : '';
-                return `<sup class="citation" data-ref-id="${refId}" data-ref-num="${num}">${num}</sup>`;
-            }).join(',');
-
-            result = result.substring(0, position) + citationHtml + result.substring(position + fullMatch.length);
-        }
-    }
-
-    return result;
-}
-
-function renderReferenceHoverCard(refId, targetElement) {
-    const ref = state.references.get(refId);
-    if (!ref) return null;
-
-    const displayNum = state.displayNumbers.get(refId);
-
-    // Create hover card HTML based on reference type
-    let cardContent = '';
-
-    if (ref.type === 'paper') {
-        const authors = ref.authors && ref.authors.length > 0
-            ? ref.authors.join(', ')
-            : 'Unknown authors';
-        const year = ref.year || 'n.d.';
-        const journal = ref.journal ? ` <em>${ref.journal}</em>` : '';
-
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Paper</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.title}</div>
-                <div class="text-xs text-text-subtle mb-2">${authors} (${year})${journal}</div>
-                ${ref.doi ? `<div class="text-xs text-primary mb-1">DOI: ${ref.doi}</div>` : ''}
-                ${ref.pmid ? `<div class="text-xs text-primary mb-1">PMID: ${ref.pmid}</div>` : ''}
-                ${ref.url ? `<a href="${ref.url}" target="_blank" class="text-xs text-primary hover:underline">View paper →</a>` : ''}
-            </div>
-        `;
-    } else if (ref.type === 'database') {
-        const ids = ref.identifiers && ref.identifiers.length > 0
-            ? ref.identifiers.join(', ')
-            : '';
-
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Database</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.title}</div>
-                <div class="text-xs text-text-subtle mb-2">${ref.database_name}</div>
-                ${ids ? `<div class="text-xs text-text-theme mb-2">IDs: ${ids}</div>` : ''}
-                ${ref.url ? `<a href="${ref.url}" target="_blank" class="text-xs text-primary hover:underline">View entry →</a>` : ''}
-            </div>
-        `;
-    } else if (ref.type === 'structure') {
-        const source = ref.source || 'Unknown';
-        const method = ref.method ? ` (${ref.method})` : '';
-
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Structure</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.title}</div>
-                <div class="text-xs text-text-subtle mb-2">${source}${method}</div>
-                ${ref.pdb_id ? `<div class="text-xs text-text-theme mb-1">PDB: ${ref.pdb_id}</div>` : ''}
-                ${ref.uniprot_id ? `<div class="text-xs text-text-theme mb-1">UniProt: ${ref.uniprot_id}</div>` : ''}
-                ${ref.url ? `<a href="${ref.url}" target="_blank" class="text-xs text-primary hover:underline">View structure →</a>` : ''}
-            </div>
-        `;
-    } else if (ref.type === 'tool') {
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Tool</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.title}</div>
-                ${ref.description ? `<div class="text-xs text-text-subtle mb-2">${ref.description}</div>` : ''}
-                ${ref.source_url ? `<a href="${ref.source_url}" target="_blank" class="text-xs text-primary hover:underline">View tool →</a>` : ''}
-            </div>
-        `;
-    } else if (ref.type === 'artifact') {
-        const size = ref.size ? ` (${formatFileSize(ref.size)})` : '';
-
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Artifact</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.file_name}</div>
-                <div class="text-xs text-text-subtle mb-2">${ref.file_type || 'File'}${size}</div>
-                ${ref.agent ? `<div class="text-xs text-text-theme mb-1">Generated by: ${ref.agent}</div>` : ''}
-            </div>
-        `;
-    } else {
-        // Generic reference
-        cardContent = `
-            <div class="reference-hover-card" id="refCard-${refId}">
-                <div class="flex items-start justify-between mb-2">
-                    <span class="text-xs font-bold text-primary">[${displayNum}] Reference</span>
-                    <button onclick="closeHoverCard('${refId}')" class="text-text-subtle hover:text-text-theme">
-                        <span class="material-symbols-outlined text-sm">close</span>
-                    </button>
-                </div>
-                <div class="text-sm font-medium text-text-theme mb-1">${ref.title}</div>
-                ${ref.url ? `<a href="${ref.url}" target="_blank" class="text-xs text-primary hover:underline">View →</a>` : ''}
-            </div>
-        `;
-    }
-
-    return cardContent;
-}
-
-function showHoverCard(refId, event) {
-    // Remove any existing hover cards
-    document.querySelectorAll('.reference-hover-card').forEach(card => card.remove());
-
-    const cardHtml = renderReferenceHoverCard(refId, event.target);
-    if (!cardHtml) return;
-
-    // Create and position the card
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = cardHtml;
-    const card = tempDiv.firstElementChild;
-
-    document.body.appendChild(card);
-
-    // Position near the citation
-    const rect = event.target.getBoundingClientRect();
-    card.style.position = 'fixed';
-    card.style.left = `${rect.left}px`;
-    card.style.top = `${rect.bottom + 5}px`;
-    card.style.zIndex = '1000';
-
-    // Adjust if off-screen
-    const cardRect = card.getBoundingClientRect();
-    if (cardRect.right > window.innerWidth) {
-        card.style.left = `${window.innerWidth - cardRect.width - 10}px`;
-    }
-    if (cardRect.bottom > window.innerHeight) {
-        card.style.top = `${rect.top - cardRect.height - 5}px`;
-    }
-}
-
-function closeHoverCard(refId) {
-    const card = document.getElementById(`refCard-${refId}`);
-    if (card) card.remove();
-}
 
 function formatFileSize(bytes) {
     if (bytes < 1024) return bytes + ' B';
@@ -418,142 +125,8 @@ function formatFileSize(bytes) {
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function updateReferencePanel() {
-    const referenceList = document.getElementById('referenceList');
-    const referenceCount = document.getElementById('referenceCount');
 
-    if (!referenceList || !referenceCount) return;
 
-    const allRefs = getAllReferences();
-
-    if (allRefs.length === 0) {
-        referenceList.innerHTML = `
-            <div class="text-center py-6 text-text-subtle text-xs">
-                <span class="material-symbols-outlined text-2xl text-border-dark mb-2 block">article</span>
-                No references yet
-            </div>
-        `;
-        referenceCount.textContent = '0 refs';
-        return;
-    }
-
-    referenceCount.textContent = `${allRefs.length} ref${allRefs.length !== 1 ? 's' : ''}`;
-
-    // Group references by type
-    const byType = {
-        paper: [],
-        database: [],
-        tool: [],
-        structure: [],
-        artifact: []
-    };
-
-    allRefs.forEach(ref => {
-        if (byType[ref.type]) {
-            byType[ref.type].push(ref);
-        }
-    });
-
-    let html = '';
-
-    // Render each type group
-    Object.entries(byType).forEach(([type, refs]) => {
-        if (refs.length === 0) return;
-
-        const typeLabels = {
-            paper: '📄 Papers',
-            database: '🗃️ Databases',
-            tool: '🔧 Tools',
-            structure: '🧬 Structures',
-            artifact: '📁 Artifacts'
-        };
-
-        html += `<div class="mb-3">`;
-        html += `<div class="text-[9px] font-bold text-text-muted uppercase tracking-wider mb-1.5">${typeLabels[type]}</div>`;
-
-        refs.forEach(ref => {
-            const displayNum = state.displayNumbers.get(ref.id);
-            const truncTitle = ref.title.length > 50 ? ref.title.substring(0, 50) + '...' : ref.title;
-
-            let subtitle = '';
-            if (type === 'paper' && ref.authors && ref.authors.length > 0) {
-                subtitle = `${ref.authors[0]} ${ref.year ? `(${ref.year})` : ''}`;
-            } else if (type === 'database') {
-                subtitle = ref.database_name || '';
-            } else if (type === 'structure') {
-                subtitle = ref.source || '';
-            } else if (type === 'tool') {
-                subtitle = ref.tool_name || '';
-            } else if (type === 'artifact') {
-                subtitle = ref.file_type || '';
-            }
-
-            html += `
-                <div class="reference-item p-2 rounded bg-surface-dark border border-border-subtle-inv hover:border-primary/20 mb-1.5 transition-all" data-ref-id="${ref.id}" data-ref-num="${displayNum}">
-                    <div class="flex items-start gap-2">
-                        <span class="citation-number text-[10px]">[${displayNum}]</span>
-                        <div class="flex-1 min-w-0">
-                            <div class="text-[11px] font-medium text-text-theme truncate">${truncTitle}</div>
-                            ${subtitle ? `<div class="text-[10px] text-text-muted truncate">${subtitle}</div>` : ''}
-                            ${ref.url ? `<a href="${ref.url}" target="_blank" class="text-[10px] text-primary hover:underline" onclick="event.stopPropagation()">View →</a>` : ''}
-                        </div>
-                    </div>
-                </div>
-            `;
-        });
-
-        html += `</div>`;
-    });
-
-    referenceList.innerHTML = html;
-
-    // Add click handlers
-    document.querySelectorAll('.reference-item').forEach(item => {
-        item.addEventListener('click', (e) => {
-            const refId = e.currentTarget.dataset.refId;
-            if (refId) {
-                // Show expanded view in a modal or highlight
-                showReferenceDetails(refId);
-            }
-        });
-    });
-}
-
-function scrollToReference(refNum) {
-    // Switch to references tab
-    const referencesTab = document.querySelector('[data-tab="references"]');
-    if (referencesTab) {
-        referencesTab.click();
-    }
-
-    // Scroll to the reference item
-    setTimeout(() => {
-        const refItem = document.querySelector(`[data-ref-num="${refNum}"]`);
-        if (refItem) {
-            refItem.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            refItem.classList.add('ring-2', 'ring-primary');
-            setTimeout(() => {
-                refItem.classList.remove('ring-2', 'ring-primary');
-            }, 2000);
-        }
-    }, 100);
-}
-
-function showReferenceDetails(refId) {
-    const ref = state.references.get(refId);
-    if (!ref) return;
-
-    // For now, just show the hover card
-    const fakeEvent = {
-        target: document.querySelector(`[data-ref-id="${refId}"]`),
-        clientX: window.innerWidth / 2,
-        clientY: window.innerHeight / 2
-    };
-
-    if (fakeEvent.target) {
-        showHoverCard(refId, fakeEvent);
-    }
-}
 
 // =====================================================
 // DOM ELEMENTS
@@ -787,8 +360,13 @@ function loadFromStorage() {
                 oldModelKeys.forEach(key => delete state.settings[key]);
                 saveToStorage();
             }
-            if (!state.settings.apiKeys) {
-                state.settings.apiKeys = { openai: '', gemini: '' };
+            // An older client offered to keep API keys in localStorage and
+            // sent them with every query. The server has never read them, so
+            // they bought nothing and sat in storage any XSS could read.
+            // Delete what it stored rather than carrying it forward.
+            if ('apiKeys' in state.settings) {
+                delete state.settings.apiKeys;
+                saveToStorage();
             }
 
             // Load current session data (but NOT artifacts - they should be regenerated)
@@ -857,15 +435,12 @@ function handleMessage(data) {
             setActiveAgent(data.agent, data.progress);
             break;
         case 'message':
-            addAssistantMessage(data.content, data.agent, data.references);
+            addAssistantMessage(data.content, data.agent);
             break;
         case 'artifact':
             addArtifact(data.artifact);
             break;
         case 'complete':
-            if (data.all_references) {
-                console.log('Received all references:', data.all_references);
-            }
             handleComplete();
             break;
         case 'error':
@@ -898,7 +473,7 @@ function renderCodeExecution(steps, agentId) {
         return;
     }
 
-    const agent = AGENTS[agentId] || { label: agentId, color: 'slate' };
+    const agent = AGENTS[agentId] || { ...UNKNOWN_AGENT, label: agentId || UNKNOWN_AGENT.label };
     const colorClass = getColorClass(agent.color);
 
     const html = steps.map(step => {
@@ -1033,25 +608,15 @@ async function handleSubmit() {
     logTerminal(`Query: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`);
 
     try {
-        const apiKeys = getApiKeysPayload();
         if (state.isConnected && state.ws?.readyState === WebSocket.OPEN) {
-            state.ws.send(JSON.stringify({ type: 'query', content: query, api_keys: apiKeys, session_id: state.currentSessionId, client_id: state.clientId }));
+            state.ws.send(JSON.stringify({ type: 'query', content: query, session_id: state.currentSessionId, client_id: state.clientId }));
         } else {
-            await sendQueryViaRest(query, apiKeys);
+            await sendQueryViaRest(query);
         }
     } catch (error) {
         console.error('Query error:', error);
         handleError('Failed to send query: ' + error.message);
     }
-}
-
-function getApiKeysPayload() {
-    const keys = state.settings?.apiKeys || {};
-    const payload = {};
-    if (keys.openai?.trim()) payload.openai = keys.openai.trim();
-    if (keys.gemini?.trim()) payload.gemini = keys.gemini.trim();
-    if (keys.openrouter?.trim()) payload.openrouter = keys.openrouter.trim();
-    return Object.keys(payload).length ? payload : undefined;
 }
 
 function handleSteer(steeringText) {
@@ -1071,11 +636,10 @@ function handleSteer(steeringText) {
     }
 }
 
-async function sendQueryViaRest(query, apiKeys) {
+async function sendQueryViaRest(query) {
     logTerminal('Using REST API fallback');
 
     const body = { query };
-    if (apiKeys && Object.keys(apiKeys).length) body.api_keys = apiKeys;
 
     const response = await fetch(`${CONFIG.apiBaseUrl}/api/query`, {
         method: 'POST',
@@ -1332,13 +896,12 @@ function shouldShowMessage(message) {
     return message.role === 'assistant' && ANSWER_ROLES.includes(message.agent);
 }
 
-function addAssistantMessage(content, agent = null, references = null) {
+function addAssistantMessage(content, agent = null) {
     const message = {
         role: 'assistant',
         content,
         agent,
         timestamp: new Date().toISOString(),
-        references: references || []
     };
     state.messages.push(message);
     if (shouldShowMessage(message)) {
@@ -1368,31 +931,16 @@ function renderUserMessage(message) {
 }
 
 function renderAssistantMessage(message) {
-    const agent = AGENTS[message.agent] || AGENTS.supervisor;
+    // Not AGENTS.supervisor: there is no such role, so an unknown agent
+    // read `undefined.color` and took the whole message down with it.
+    const agent = AGENTS[message.agent] || UNKNOWN_AGENT;
     const colorClass = getColorClass(agent.color);
     const time = formatTime(new Date(message.timestamp));
-
-    // Add references from message if provided
-    let messageRefs = [];
-    if (message.references && Array.isArray(message.references)) {
-        console.log('Processing references for message:', message.references);
-        message.references.forEach(ref => {
-            addReference(ref);
-            messageRefs.push(ref);
-        });
-        updateReferencePanel();
-        console.log('Total references now:', state.references.size);
-    }
 
     // Parse markdown
     let contentHtml = message.content;
     if (typeof marked !== 'undefined') {
         contentHtml = marked.parse(message.content);
-    }
-
-    // Parse citations in content if there are references
-    if (messageRefs.length > 0) {
-        contentHtml = parseCitationsInContent(contentHtml, messageRefs);
     }
 
     const html = `
@@ -1413,95 +961,9 @@ function renderAssistantMessage(message) {
     `;
     elements.chatMessages.insertAdjacentHTML('beforeend', html);
 
-    // Attach hover card event listeners to citations
-    setTimeout(() => {
-        document.querySelectorAll('.citation').forEach(citation => {
-            citation.addEventListener('mouseenter', (e) => {
-                const refId = e.target.dataset.refId;
-                if (refId) showHoverCard(refId, e);
-            });
-            citation.addEventListener('mouseleave', (e) => {
-                setTimeout(() => {
-                    const refId = e.target.dataset.refId;
-                    if (refId) closeHoverCard(refId);
-                }, 300);
-            });
-            citation.addEventListener('click', (e) => {
-                e.preventDefault();
-                const refNum = e.target.dataset.refNum;
-                scrollToReference(refNum);
-            });
-        });
-    }, 0);
 }
 
-function renderToolCallMessage(message) {
-    const agent = AGENTS[message.agent] || { label: message.agent || 'Agent', icon: 'smart_toy', color: 'slate' };
-    const colorClass = getColorClass(agent.color);
-    const argsStr = message.arguments ? JSON.stringify(message.arguments, null, 2) : '{}';
-    const argsPreview = argsStr.length > 80 ? argsStr.substring(0, 80) + '...' : argsStr;
 
-    const html = `
-        <div class="flex gap-2 animate-fadeIn ml-6">
-            <div class="tool-connector" style="background: rgba(245,158,11,0.3)"></div>
-            <div class="flex-1 max-w-[80%] tool-card">
-                <div class="rounded-xl px-3.5 py-2.5 border" style="background: rgba(245,158,11,0.04); border-color: rgba(245,158,11,0.1)">
-                    <div class="flex items-center gap-2 mb-0.5">
-                        <span class="material-symbols-outlined text-[14px]" style="color: rgba(251,191,36,0.8)">build</span>
-                        <span class="text-[10px] font-bold uppercase tracking-wider" style="color: rgba(251,191,36,0.9)">${escapeHtml(agent.label)}</span>
-                        <span class="material-symbols-outlined text-text-muted text-[12px]">arrow_forward</span>
-                        <span class="text-[10px] font-mono font-semibold text-text-theme/80">${escapeHtml(message.toolName)}</span>
-                    </div>
-                    <details>
-                        <summary class="flex items-center gap-1 text-[10px] text-text-muted hover:text-text-theme transition-colors py-1">
-                            <span class="material-symbols-outlined chevron-icon text-[12px]">chevron_right</span>
-                            <span>Arguments</span>
-                            <span class="text-text-muted font-mono ml-1">${escapeHtml(argsPreview)}</span>
-                        </summary>
-                        <pre class="mt-1.5 bg-hover-bg-strong rounded-lg p-2.5 text-[10px] font-mono overflow-x-auto max-h-40 overflow-y-auto custom-scrollbar border border-border-subtle-inv" style="color: rgba(253,230,138,0.7)">${escapeHtml(argsStr)}</pre>
-                    </details>
-                </div>
-            </div>
-        </div>
-    `;
-    elements.chatMessages.insertAdjacentHTML('beforeend', html);
-}
-
-function renderToolResultMessage(message) {
-    const content = message.content || '';
-    const preview = content.length > 120 ? content.substring(0, 120).replace(/\n/g, ' ') + '...' : content.replace(/\n/g, ' ');
-    const isError = content.toLowerCase().includes('error') || content.toLowerCase().includes('traceback');
-
-    const connectorBg = isError ? 'background: rgba(244,63,94,0.3)' : 'background: rgba(16,185,129,0.3)';
-    const cardBg = isError ? 'background: rgba(244,63,94,0.04); border-color: rgba(244,63,94,0.1)' : 'background: rgba(16,185,129,0.04); border-color: rgba(16,185,129,0.1)';
-    const iconColor = isError ? 'color: rgba(251,113,133,0.8)' : 'color: rgba(52,211,153,0.8)';
-    const labelColor = isError ? 'color: rgba(251,113,133,0.7)' : 'color: rgba(52,211,153,0.7)';
-    const preColor = isError ? 'color: rgba(254,205,211,0.6)' : 'color: rgba(167,243,208,0.6)';
-    const iconName = isError ? 'error' : 'check_circle';
-
-    const html = `
-        <div class="flex gap-2 animate-fadeIn ml-6">
-            <div class="tool-connector" style="${connectorBg}"></div>
-            <div class="flex-1 max-w-[80%] tool-card">
-                <div class="rounded-xl px-3.5 py-2.5 border" style="${cardBg}">
-                    <div class="flex items-center gap-2 mb-0.5">
-                        <span class="material-symbols-outlined text-[14px]" style="${iconColor}">${iconName}</span>
-                        <span class="text-[10px] font-mono font-semibold text-text-theme/70">${escapeHtml(message.toolName)}</span>
-                        <span class="text-[10px] font-medium" style="${labelColor}">result</span>
-                    </div>
-                    <details>
-                        <summary class="flex items-center gap-1 text-[10px] text-text-muted hover:text-text-theme transition-colors py-1">
-                            <span class="material-symbols-outlined chevron-icon text-[12px]">chevron_right</span>
-                            <span class="truncate font-mono text-text-subtle">${escapeHtml(preview)}</span>
-                        </summary>
-                        <pre class="mt-1.5 bg-hover-bg-strong rounded-lg p-2.5 text-[10px] font-mono overflow-x-auto max-h-48 overflow-y-auto custom-scrollbar border border-border-subtle-inv" style="${preColor}">${escapeHtml(content)}</pre>
-                    </details>
-                </div>
-            </div>
-        </div>
-    `;
-    elements.chatMessages.insertAdjacentHTML('beforeend', html);
-}
 
 // ---------------------------------------------------------------------------
 // Tool Approval UI
@@ -1538,12 +1000,6 @@ function renderAllMessages() {
                 break;
             case 'assistant':
                 renderAssistantMessage(msg);
-                break;
-            case 'tool_call':
-                renderToolCallMessage(msg);
-                break;
-            case 'tool_result':
-                renderToolResultMessage(msg);
                 break;
         }
     });
@@ -1646,7 +1102,7 @@ function setActiveAgent(agentId, progress = 50) {
     renderAgentList();
 
     if (agentId) {
-        const agent = AGENTS[agentId] || { label: agentId };
+        const agent = AGENTS[agentId] || { ...UNKNOWN_AGENT, label: agentId || UNKNOWN_AGENT.label };
         updateStatus('processing');
         logTerminal(`Agent: ${agent.label} activated`);
     }
@@ -1813,7 +1269,7 @@ function previewArtifact(artifact) {
 
 function showArtifactPreviewModal(artifact) {
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4';
 
     // Determine icon and color based on type
     const typeConfig = {
@@ -2238,7 +1694,7 @@ function renderRecentSessions() {
 function showHistoryPanel() {
     // Create modal
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
 
     const sessionsHtml = state.sessions.length > 0
         ? state.sessions.map(s => `
@@ -2297,7 +1753,7 @@ function showHistoryPanel() {
 
 function showAgentLibrary() {
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
 
     const categories = {};
     Object.entries(AGENTS).forEach(([id, agent]) => {
@@ -2351,7 +1807,7 @@ function showAgentLibrary() {
 
 function showProjectIndex() {
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
 
     const artifactsHtml = state.artifacts.length > 0
         ? state.artifacts.map(a => {
@@ -2394,7 +1850,7 @@ function showProjectIndex() {
 
 async function showToolRegistry() {
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
 
     let toolsHtml = '<p class="text-center py-8 text-text-subtle">Loading tools...</p>';
 
@@ -2460,7 +1916,7 @@ async function showToolRegistry() {
 
 async function showSandboxTerminal() {
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
 
     let statusHtml = '<p class="text-text-subtle">Loading sandbox status...</p>';
     try {
@@ -2557,34 +2013,58 @@ function initNotifications() {
 }
 
 function showHelp() {
-    const helpContent = `
-BioAgents Help
-==============
-
-Quick Start:
-1. Type a research question in the input box
-2. Click "Run Agent" or press Enter
-3. Watch agents collaborate to solve your problem
-
-Features:
-• Protein Analysis - Analyze sequences and properties
-• Structure Prediction - Visualize 3D molecular structures
-• Literature Search - Search scientific databases
-• Code Generation - Generate analysis scripts
-• Report Writing - Create comprehensive summaries
-
-Tips:
-• Use example chips for common queries
-• Drag & drop PDB files into the viewer
-• Attach FASTA files for sequence analysis
-• Export sessions to save your work
-
-Keyboard Shortcuts:
-• Enter - Submit query
-• Shift+Enter - New line in input
-    `.trim();
-
-    alert(helpContent);
+    // A browser modal dialog blocked the page, could not be styled, and was the one
+    // panel Escape did not close. Everything else here is a modal; so is this.
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4';
+    const section = (title, rows) => `
+                <div>
+                    <p class="text-sm font-medium text-text-theme mb-2">${title}</p>
+                    <ul class="space-y-1.5 text-sm text-text-subtle">
+                        ${rows.map(([lead, rest]) => `<li><span class="text-text-theme">${lead}</span> ${rest}</li>`).join('')}
+                    </ul>
+                </div>`;
+    modal.innerHTML = `
+        <div class="bg-surface-dark border border-border-inverse rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-fadeIn max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between p-4 border-b border-border-subtle-inv flex-shrink-0">
+                <h3 class="text-lg font-bold text-text-theme flex items-center gap-2">
+                    <span class="material-symbols-outlined text-primary">help</span>
+                    How BioAgents works
+                </h3>
+                <button class="help-close p-1.5 text-text-subtle hover:text-text-theme hover:bg-hover-bg-strong rounded-lg transition-all">
+                    <span class="material-symbols-outlined">close</span>
+                </button>
+            </div>
+            <div class="p-5 space-y-5 overflow-y-auto custom-scrollbar">
+                <p class="text-sm text-text-subtle">
+                    Ask a computational biology question. A planner breaks it into a graph of
+                    nodes, specialist agents run the independent ones in parallel inside a
+                    sandboxed container, a verifier checks what landed on disk, and a
+                    synthesizer writes the answer. Everything an agent produces appears under
+                    Artifacts; the code it ran appears under Code.
+                </p>
+                ${section('Getting started', [
+                    ['Type a question', 'and press Run Agent.'],
+                    ['Example chips', 'under the input fill in a question for you.'],
+                    ['Attach a file', '(PDB, FASTA, CSV, JSON, …) to put it in the run\'s workspace.'],
+                    ['Drop a PDB file', 'on the structure viewer to look at it without a run.'],
+                ])}
+                ${section('While a run is going', [
+                    ['Type again', 'to steer the run; the agents see it on their next step.'],
+                    ['Code', 'shows each agent\'s cells and their output as they execute.'],
+                    ['Logs', 'shows the raw event stream, including retries and failures.'],
+                ])}
+                ${section('Keyboard', [
+                    ['Enter', '— send.'],
+                    ['Shift + Enter', '— newline.'],
+                    ['Escape', '— close any panel.'],
+                ])}
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    modal.querySelector('.help-close')?.addEventListener('click', () => modal.remove());
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
 }
 
 function addNotification(message, type = 'info') {
@@ -2772,25 +2252,33 @@ function initSettings() {
 }
 
 async function showSettingsPanel() {
-    let configuration = null;
+    // The server routes by tier, not by a single model, and /api/llm/config
+    // says so. The panel used to ask it for `provider` and `model`, fields no
+    // version of this server has sent, so it logged an error every time it
+    // opened and showed "Unavailable" for a configuration that was fine.
+    let tiers = null;
     try {
         const response = await fetch(`${CONFIG.apiBaseUrl}/api/llm/config`, {cache: 'no-store'});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json();
-        if (typeof payload.provider !== 'string'
-            || !(payload.model === null || typeof payload.model === 'string')) {
-            throw new Error('Invalid server model configuration');
+        if (!payload.tiers || typeof payload.tiers !== 'object') {
+            throw new Error('server sent no model tiers');
         }
-        configuration = payload;
+        tiers = payload.tiers;
     } catch (error) {
         console.error('Could not load server model configuration:', error);
     }
-    const currentProvider = configuration?.provider || 'Unavailable';
-    const currentModel = configuration ? (configuration.model || 'Agent defaults') : 'Unavailable';
+    const tierRows = tiers
+        ? Object.entries(tiers).map(([tier, model]) => `
+                    <div class="flex items-baseline justify-between gap-4">
+                        <span class="text-xs uppercase tracking-wide text-text-muted">${escapeHtml(tier)}</span>
+                        <span class="text-sm text-text-theme break-all text-right">${escapeHtml(String(model))}</span>
+                    </div>`).join('')
+        : '<p class="text-sm text-text-subtle">Unavailable</p>';
 
     // Create modal
     const modal = document.createElement('div');
-    modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm';
     modal.id = 'settingsModal';
 
     modal.innerHTML = `
@@ -2839,40 +2327,11 @@ async function showSettingsPanel() {
                         <span class="material-symbols-outlined text-primary text-[18px]">tune</span>
                         LLM Configuration
                     </p>
-                    <p class="text-xs text-text-subtle">Provider and model are managed by the server.</p>
-                    <div>
-                        <label class="block text-xs text-text-muted mb-1">Provider</label>
-                        <p id="llmProvider" class="text-sm text-text-theme">${escapeHtml(currentProvider)}</p>
-                    </div>
-                    <div>
-                        <label class="block text-xs text-text-muted mb-1">Model</label>
-                        <p id="llmModel" class="text-sm text-text-theme break-all">${escapeHtml(currentModel)}</p>
+                    <p class="text-xs text-text-subtle">A node is routed by what it does. Set these in .env; the browser never holds a key.</p>
+                    <div id="llmTiers" class="space-y-1.5">${tierRows}
                     </div>
                 </div>
 
-                <!-- API Keys -->
-                <div class="pt-4 border-t border-border-subtle-inv space-y-3">
-                    <p class="text-sm font-medium text-text-theme flex items-center gap-2">
-                        <span class="material-symbols-outlined text-primary text-[18px]">key</span>
-                        API Keys (optional)
-                    </p>
-                    <p class="text-xs text-text-subtle">Use your own API keys. Leave blank to use server-configured keys.</p>
-                    <div id="openaiKeyRow">
-                        <label class="block text-xs text-text-muted mb-1">OpenAI API Key</label>
-                        <input type="password" id="apiKeyOpenAI" class="api-key-input w-full px-3 py-2 rounded-lg bg-hover-bg-strong border border-border-inverse text-sm text-text-theme placeholder-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/30 outline-none" placeholder="sk-..." value="${state.settings.apiKeys?.openai || ''}" autocomplete="off"/>
-                    </div>
-                    <div id="geminiKeyRow">
-                        <label class="block text-xs text-text-muted mb-1">Google Gemini API Key</label>
-                        <input type="password" id="apiKeyGemini" class="api-key-input w-full px-3 py-2 rounded-lg bg-hover-bg-strong border border-border-inverse text-sm text-text-theme placeholder-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/30 outline-none" placeholder="AIza..." value="${state.settings.apiKeys?.gemini || ''}" autocomplete="off"/>
-                    </div>
-                    <div id="openrouterKeyRow">
-                        <label class="block text-xs text-text-muted mb-1">OpenRouter API Key</label>
-                        <input type="password" id="apiKeyOpenRouter" class="api-key-input w-full px-3 py-2 rounded-lg bg-hover-bg-strong border border-border-inverse text-sm text-text-theme placeholder-slate-500 focus:border-primary/50 focus:ring-1 focus:ring-primary/30 outline-none" placeholder="sk-or-..." value="${state.settings.apiKeys?.openrouter || ''}" autocomplete="off"/>
-                    </div>
-                    <button class="settings-save-all w-full py-2 px-4 text-sm font-medium bg-primary/20 hover:bg-primary/30 border border-primary/30 text-primary rounded-lg transition-all">
-                        Save Settings
-                    </button>
-                </div>
                 <div class="pt-4 border-t border-border-subtle-inv">
                     <button class="clear-all-data w-full py-2.5 px-4 text-sm font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 border border-red-500/30 rounded-lg transition-all">
                         Clear All Data
@@ -2921,21 +2380,6 @@ async function showSettingsPanel() {
 
             showToast(`${setting} ${state.settings[setting] ? 'enabled' : 'disabled'}`, 'success');
         });
-    });
-
-    // Save API keys; provider and model always come from the server.
-    modal.querySelector('.settings-save-all')?.addEventListener('click', () => {
-        const openaiInput = modal.querySelector('#apiKeyOpenAI');
-        const geminiInput = modal.querySelector('#apiKeyGemini');
-        const openrouterInput = modal.querySelector('#apiKeyOpenRouter');
-
-        if (!state.settings.apiKeys) state.settings.apiKeys = { openai: '', gemini: '', openrouter: '' };
-        state.settings.apiKeys.openai = openaiInput?.value?.trim() || '';
-        state.settings.apiKeys.gemini = geminiInput?.value?.trim() || '';
-        state.settings.apiKeys.openrouter = openrouterInput?.value?.trim() || '';
-
-        saveToStorage();
-        showToast('Settings saved', 'success');
     });
 
     // Clear all data
@@ -3371,9 +2815,13 @@ document.addEventListener('keydown', (e) => {
         runDemo();
     }
 
-    // Escape to close modals
+    // Escape closes any modal, not only the two that happened to be named.
+    // The history, agent-library, tool-registry and sandbox panels are all
+    // built as anonymous overlays, so Escape did nothing for them and the
+    // only way out was finding the close button.
     if (e.key === 'Escape') {
-        document.querySelectorAll('#settingsModal, #notificationsModal').forEach(m => m.remove());
+        document.querySelectorAll('.modal-overlay, #settingsModal, #notificationsModal')
+            .forEach(m => m.remove());
     }
 });
 

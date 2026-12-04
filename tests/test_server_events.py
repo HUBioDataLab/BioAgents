@@ -290,3 +290,26 @@ def test_the_client_shows_the_role_the_answer_is_attributed_to() -> None:
     frames = EventTranslator().feed("answer", {"text": "42"})
     message = next(frame for frame in frames if frame["type"] == "message")
     assert message["agent"] in shown
+
+
+def test_every_role_the_scheduler_can_run_has_a_panel_in_the_client() -> None:
+    """A role missing from app.js's roster is an agent that never lights up.
+
+    The previous roster listed thirty-one agents, fourteen of which the
+    rewrite had removed, and was missing eight that it had added.
+    """
+    import re
+    from pathlib import Path
+
+    from bioagents.core.plan import ALL_ROLES
+
+    source = (Path(__file__).resolve().parents[1] / "frontend/static/js/app.js").read_text()
+    block = source[
+        source.index("const AGENTS = {") : source.index("\n};", source.index("const AGENTS = {"))
+    ]
+    known = set(re.findall(r"^\s{4}(\w+):\s*\{", block, re.MULTILINE))
+
+    assert set(ALL_ROLES) <= known, f"no panel for {sorted(set(ALL_ROLES) - known)}"
+    assert known <= set(ALL_ROLES), (
+        f"panel for a role that does not exist: {sorted(known - set(ALL_ROLES))}"
+    )
