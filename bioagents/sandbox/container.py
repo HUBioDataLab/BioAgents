@@ -45,6 +45,47 @@ REPL_PORT = 8899
 #: How long to wait for the container's ``REPL_READY`` line before giving up.
 STARTUP_TIMEOUT_SEC = 120.0
 
+#: What ``BIOAGENTS_GPUS`` may say. ``auto`` asks for the GPU and carries on
+#: without one if the host refuses; ``on`` treats the refusal as an error,
+#: which is what you want on a machine that is supposed to have one.
+GPU_MODES = ("auto", "on", "off")
+
+#: Docker's message when the host has no NVIDIA container toolkit. Matched so
+#: that "this host cannot do GPUs" is told apart from a real failure to start.
+_NO_GPU_SIGNS = ("gpu", "nvidia", "cdi")
+
+
+def gpu_mode() -> str:
+    """How this process was told to treat GPUs."""
+    value = os.environ.get("BIOAGENTS_GPUS", "").strip().lower()
+    return value if value in GPU_MODES else "auto"
+
+
+def _create_and_start(client: Any, image: str, options: dict[str, Any]) -> Any:
+    """Create a container and start it, removing it if the start fails.
+
+    ``containers.run`` creates and then starts, and when the start is what
+    fails — as it is on a host asked for a GPU it cannot provide — the created
+    container is left behind. One per attempt, and nothing ever collects them.
+    Splitting the two steps is the only way to hold the handle needed to
+    clean up.
+    """
+    create_options = {k: v for k, v in options.items() if k != "detach"}
+    container = client.containers.create(image, **create_options)
+    try:
+        container.start()
+    except Exception:
+        with contextlib.suppress(Exception):
+            container.remove(force=True)
+        raise
+    return container
+
+
+def _looks_like_a_missing_gpu(error: Exception) -> bool:
+    """Whether *error* is Docker saying it cannot provide a GPU."""
+    message = str(error).lower()
+    return any(sign in message for sign in _NO_GPU_SIGNS)
+
 
 class SandboxError(RuntimeError):
     """The sandbox container could not be started or reached."""
@@ -71,12 +112,28 @@ class SandboxConfig:
     cpu_count: float = 4.0
     network: str = "bridge"
     environment: dict[str, str] = field(default_factory=dict)
-    gpus: bool = False
+    #: ``"auto"``, ``"on"``, ``"off"``, or a bool for either end. Default
+    #: ``None`` reads ``BIOAGENTS_GPUS``, which defaults to ``auto``.
+    #:
+    #: The previous default was a plain ``False``, so every run of a torch,
+    #: ESM or Boltz workload went to the CPU on a machine with a GPU sitting
+    #: idle — and that, not the agent graph, is most of why the compute-heavy
+    #: benchmark cases took as long as they did.
+    gpus: bool | str | None = None
     #: Run as this uid:gid. Defaults to the caller's, so files the agent
     #: writes into the mounted workspace belong to the person who started the
     #: run. Left at the image's default (root), every artifact comes back
     #: root-owned and the user cannot delete their own results without sudo.
     user: str | None = None
+
+    def gpu_choice(self) -> str:
+        """This sandbox's GPU mode, resolved."""
+        if self.gpus is None:
+            return gpu_mode()
+        if isinstance(self.gpus, bool):
+            return "on" if self.gpus else "off"
+        choice = self.gpus.strip().lower()
+        return choice if choice in GPU_MODES else "auto"
 
     def runtime_user(self) -> str:
         """The uid:gid the container runs as."""
@@ -106,7 +163,7 @@ class SandboxConfig:
             "environment": dict(self.environment),
             "user": self.runtime_user(),
         }
-        if self.gpus:
+        if self.gpu_choice() != "off":
             options["device_requests"] = [
                 {"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}
             ]
@@ -127,6 +184,9 @@ class Sandbox:
         self.host_port = free_port()
         self.container: Any = None
         self.repl: ReplClient | None = None
+        #: Whether this container got the GPU it asked for. False once the
+        #: host has refused, so a run can say which device it used.
+        self.gpu_in_use = self.config.gpu_choice() != "off"
 
     # -- lifecycle ------------------------------------------------------
 
@@ -143,10 +203,9 @@ class Sandbox:
         except DockerException as exc:
             raise SandboxError(f"Docker is not reachable: {exc}. Is the daemon running?") from exc
 
+        options = self.config.host_config(self.host_port)
         try:
-            self.container = client.containers.run(
-                self.config.image, **self.config.host_config(self.host_port)
-            )
+            self.container = self._run(client, options)
         except ImageNotFound as exc:
             raise SandboxError(
                 f"image {self.config.image!r} is not built. Build it with:\n"
@@ -157,13 +216,54 @@ class Sandbox:
 
         try:
             self._await_ready()
-            self.repl = ReplClient(port=self.host_port)
-            self.repl.connect()
+            self._connect_repl()
         except Exception:
             # A container left running with no client is a leak that outlives
             # the process; the previous executor leaked one per failed start.
             self.close()
             raise
+
+    def _run(self, client: Any, options: dict[str, Any]) -> Any:
+        """Start the container, giving up the GPU rather than the run.
+
+        A host without the NVIDIA container toolkit refuses any container
+        that asks for a device, so asking unconditionally would break every
+        machine that does not have one. Asking and coping with the refusal
+        beats probing the daemon first: a probe and a run can disagree, a
+        refusal cannot.
+        """
+        from docker.errors import DockerException
+
+        choice = self.config.gpu_choice()
+        try:
+            return _create_and_start(client, self.config.image, options)
+        except DockerException as exc:
+            if choice != "auto" or "device_requests" not in options:
+                if choice == "on" and _looks_like_a_missing_gpu(exc):
+                    raise SandboxError(
+                        f"a GPU was required (BIOAGENTS_GPUS=on) and Docker refused: {exc}. "
+                        "Install the NVIDIA container toolkit, or set BIOAGENTS_GPUS=off."
+                    ) from exc
+                raise
+            if not _looks_like_a_missing_gpu(exc):
+                raise
+            logger.warning(
+                "this host cannot give a container a GPU (%s); running without a GPU. "
+                "Install the NVIDIA container toolkit to use it, or set "
+                "BIOAGENTS_GPUS=off to stop asking.",
+                exc,
+            )
+            self.gpu_in_use = False
+            return _create_and_start(
+                client,
+                self.config.image,
+                {k: v for k, v in options.items() if k != "device_requests"},
+            )
+
+    def _connect_repl(self) -> None:
+        """Open the first REPL connection."""
+        self.repl = ReplClient(port=self.host_port)
+        self.repl.connect()
 
     def _await_ready(self) -> None:
         """Block until the container prints ``REPL_READY``, or fail loudly."""

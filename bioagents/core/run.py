@@ -85,7 +85,10 @@ class RunConfig:
     budget_sec: float = DEFAULT_RUN_BUDGET_SEC
     max_workers: int = DEFAULT_MAX_WORKERS
     max_steps: int = DEFAULT_MAX_STEPS
-    gpus: bool = False
+    #: "auto" (the default, via BIOAGENTS_GPUS), "on" or "off". A run that
+    #: trains a model or folds a protein on the CPU of a machine with an idle
+    #: GPU is the most expensive thing this system can do.
+    gpus: bool | str | None = None
     environment: dict[str, str] = field(default_factory=dict)
     plan: TaskGraph | None = None
     #: Glob patterns the run will be judged on. Stated to the planner rather

@@ -39,6 +39,9 @@ class _FakeContainer:
     def logs(self, tail: int = 100) -> bytes:
         return self._log.encode()
 
+    def start(self) -> None:
+        self.started = True
+
     def stop(self, timeout: int = 5) -> None:
         self.stopped = True
 
@@ -60,7 +63,7 @@ class _FakeDocker:
     def containers(self) -> _FakeDocker:
         return self
 
-    def run(self, image: str, **kwargs: Any) -> Any:
+    def create(self, image: str, **kwargs: Any) -> Any:
         if self.error is not None:
             raise self.error
         self.image = image
@@ -253,11 +256,19 @@ def test_resource_limits_are_passed_through(monkeypatch: pytest.MonkeyPatch) -> 
     assert fake.run_kwargs["nano_cpus"] == 1_500_000_000
 
 
-def test_gpus_are_requested_only_when_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_gpu_is_asked_for_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default asks, and the start copes if the host says no.
+
+    It used to default to not asking, so every torch, ESM and Boltz workload
+    ran on the CPU of a machine whose GPU was sitting idle. Asking costs
+    nothing on a host without one: Docker refuses, and the sandbox starts
+    again without the request.
+    """
     fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
     Sandbox(SandboxConfig(gpus=True)).start()
     assert fake.run_kwargs["device_requests"]
-    assert "device_requests" not in SandboxConfig().host_config(1234)
+    assert "device_requests" in SandboxConfig().host_config(1234)
+    assert "device_requests" not in SandboxConfig(gpus="off").host_config(1234)
 
 
 def test_the_container_is_not_auto_removed(monkeypatch: pytest.MonkeyPatch) -> None:

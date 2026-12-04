@@ -205,6 +205,7 @@ Everything has a default; see `.env.example` for the full list.
 | `BIOAGENTS_SANDBOX_IMAGE` | `bioagents-sandbox:v2` | where code runs |
 | `BIOAGENTS_HOST` / `BIOAGENTS_PORT` | `127.0.0.1` / `8000` | web server |
 | `BIOAGENTS_WORKSPACE_ROOT` | `generated_artifacts/sessions` | where files land |
+| `BIOAGENTS_GPUS` | `auto` | `auto`, `on` or `off` |
 | `BIOAGENTS_ADMIN_PASSWORD` | — | unset keeps `/admin` closed |
 | `NCBI_API_KEY` | — | raises NCBI's rate limit from 3/s to 10/s |
 
@@ -219,6 +220,24 @@ what it says.
 The server binds to loopback. Binding it to `0.0.0.0` publishes an
 unauthenticated service that can start containers and run code; put something
 that authenticates in front of it first.
+
+### GPUs
+
+The sandbox asks Docker for the GPU by default and carries on without one if
+the host refuses, so nothing breaks on a machine that has none. Actually
+getting one needs two more things, and the image ships neither by default:
+
+```bash
+# 1. the host must be able to hand a container a device
+#    (NVIDIA container toolkit, from your distribution)
+# 2. the image must hold a CUDA build of torch
+docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 \
+  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 .
+```
+
+Without both, ESM scoring, Boltz folding and every torch workload run on the
+CPU. That is the single largest difference in wall-clock on the compute-heavy
+benchmark cases, and it is not something the agent graph can make up for.
 
 ### The admin dashboard
 
