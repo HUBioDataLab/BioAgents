@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from bioagents.core.blackboard import Blackboard
@@ -144,16 +144,39 @@ def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastA
         root = session.workspace if session else WORKSPACE_ROOT
         return JSONResponse({"artifacts": list_artifacts(root)})
 
-    @app.get("/api/demo/structure/{identifier}")
-    async def demo_structure(identifier: str, session_id: str | None = None) -> JSONResponse:
+    def resolve_in_workspace(relative: str, session_id: str | None) -> Path | None:
+        """The file *relative* names inside the session's workspace, or None.
+
+        A path that climbs out of the workspace is refused by shape rather
+        than by pattern-matching the string, so neither "../" nor an absolute
+        path nor a symlink pointing outside can reach the host's filesystem.
+        """
         session = sessions.get(session_id or "")
         root = (session.workspace if session else WORKSPACE_ROOT).resolve()
-        target = (root / identifier).resolve()
+        target = (root / relative).resolve()
         if not target.is_relative_to(root) or not target.is_file():
-            # A path that climbs out of the workspace is refused by shape, not
-            # by pattern-matching the string.
+            return None
+        return target
+
+    @app.get("/api/demo/structure/{identifier}")
+    async def demo_structure(identifier: str, session_id: str | None = None) -> JSONResponse:
+        target = resolve_in_workspace(identifier, session_id)
+        if target is None:
             return JSONResponse({"error": "no such structure"}, status_code=404)
         return JSONResponse({"pdbContent": target.read_text(encoding="utf-8", errors="replace")})
+
+    @app.get("/api/download")
+    async def download(path: str, session_id: str | None = None) -> Response:
+        """Serve one of a run's artifacts back to the browser.
+
+        The artifact list hands the client a path relative to the workspace
+        and the client asks for it back, to preview an image or to save a
+        file. Without this the whole artifact panel was decorative.
+        """
+        target = resolve_in_workspace(path, session_id)
+        if target is None:
+            return JSONResponse({"error": "no such artifact"}, status_code=404)
+        return FileResponse(target, filename=target.name)
 
     @app.post("/api/upload")
     async def upload(file: UploadFile, session_id: str | None = None) -> JSONResponse:

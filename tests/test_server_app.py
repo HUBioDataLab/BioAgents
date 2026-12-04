@@ -214,6 +214,61 @@ def test_a_structure_that_does_not_exist_is_a_404(client: TestClient) -> None:
     assert client.get("/api/demo/structure/nope.pdb").status_code == 404
 
 
+# -- downloads ----------------------------------------------------------
+
+
+def test_an_artifact_can_be_downloaded(client: TestClient, workspace_root: Path) -> None:
+    # The artifact list hands the client a path and the client asks for it
+    # back; without this endpoint every download and image preview was a 404.
+    # Arrange
+    client.post("/api/query", json={"content": "go", "session_id": "s1"})
+    (workspace_root / "s1" / "metrics.json").write_text('{"auroc": 0.94}', encoding="utf-8")
+
+    # Act
+    response = client.get("/api/download", params={"path": "metrics.json", "session_id": "s1"})
+
+    # Assert
+    assert response.status_code == 200
+    assert response.text == '{"auroc": 0.94}'
+
+
+def test_a_download_path_that_climbs_out_of_the_workspace_is_refused(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Arrange
+    client.post("/api/query", json={"content": "go", "session_id": "s1"})
+    (workspace_root / "secret.txt").write_text("sensitive", encoding="utf-8")
+
+    # Act
+    response = client.get("/api/download", params={"path": "../secret.txt", "session_id": "s1"})
+
+    # Assert
+    assert response.status_code == 404
+    assert "sensitive" not in response.text
+
+
+def test_a_download_of_a_missing_file_is_a_404(client: TestClient) -> None:
+    assert client.get("/api/download", params={"path": "nope.csv"}).status_code == 404
+
+
+def test_a_download_in_a_subdirectory_is_served(client: TestClient, workspace_root: Path) -> None:
+    # list_artifacts walks the tree, so the paths it reports are relative and
+    # often nested; a matcher that only handled flat names would 404 on them.
+    # Arrange
+    client.post("/api/query", json={"content": "go", "session_id": "s1"})
+    nested = workspace_root / "s1" / "bbbp" / "results"
+    nested.mkdir(parents=True)
+    (nested / "metrics.json").write_text("{}", encoding="utf-8")
+
+    # Act
+    response = client.get(
+        "/api/download", params={"path": "bbbp/results/metrics.json", "session_id": "s1"}
+    )
+
+    # Assert
+    assert response.status_code == 200
+
+
 # -- uploads ------------------------------------------------------------
 
 
