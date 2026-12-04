@@ -500,4 +500,6 @@ def test_the_run_completes_exactly_once(client: TestClient) -> None:
     # Assert
     kinds = [f["type"] for f in frames]
     assert kinds.count("complete") == 1
-    assert len([f for f in frames if f["type"] == "message" and f.get("agent") == "summary"]) == 1
+    assert (
+        len([f for f in frames if f["type"] == "message" and f.get("agent") == "synthesizer"]) == 1
+    )
