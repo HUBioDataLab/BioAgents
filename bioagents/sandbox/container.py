@@ -229,6 +229,27 @@ class Sandbox:
             raise SandboxError("the sandbox is not running; call start() first")
         return self.repl.execute(code, **kwargs)
 
+    @contextlib.contextmanager
+    def session(self) -> Iterator[ReplClient]:
+        """A REPL connection of this node's own, closed on the way out.
+
+        One container, one workspace, but a namespace per caller. The
+        scheduler runs several nodes at once; handing them all the same
+        connection interleaved their frames on one socket and handed a node
+        its neighbour's output, marked ok.
+
+        Raises:
+            SandboxError: when the sandbox was never started.
+        """
+        if self.container is None:
+            raise SandboxError("the sandbox is not running; call start() first")
+        client = ReplClient(port=self.host_port)
+        client.connect()
+        try:
+            yield client
+        finally:
+            client.close()
+
     def alive(self) -> bool:
         """True when the REPL answers a ping."""
         if self.repl is None:

@@ -8,6 +8,7 @@ to a workspace.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +22,7 @@ from bioagents.sandbox.repl.client import ExecResult
 from bioagents.sandbox.repl.protocol import Status
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
 
@@ -33,6 +34,7 @@ class FakeSandbox:
         self.started = 0
         self.closed = 0
         self.cells: list[str] = []
+        self.sessions = 0
         self.fail_on_start = False
 
     def start(self) -> None:
@@ -49,6 +51,17 @@ class FakeSandbox:
         return ExecResult(
             status=Status.FINAL_ANSWER, stdout="wrote scores.csv", value="-9.4 kcal/mol"
         )
+
+    @contextlib.contextmanager
+    def session(self) -> Iterator[FakeSandbox]:
+        """One connection per node, over the one container.
+
+        Cells still land in ``self.cells``, so a test can assert that the
+        whole run shared a single sandbox while each node got its own
+        session.
+        """
+        self.sessions += 1
+        yield self
 
 
 class ScriptedChat:

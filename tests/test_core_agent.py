@@ -8,8 +8,9 @@ prompt stays byte-identical so a provider can cache it.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -24,6 +25,9 @@ from bioagents.core.agent import (
 )
 from bioagents.core.llm import Message, Reply, Usage
 from bioagents.core.plan import ALL_ROLES, ROLES, Node
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @dataclass
@@ -51,10 +55,23 @@ class _Sandbox:
     def __init__(self, results: list[_Exec]) -> None:
         self.results = results
         self.ran: list[str] = []
+        self.sessions = 0
+        self.open_sessions = 0
+        self.max_open = 0
 
     def execute(self, code: str, **kwargs: Any) -> _Exec:
         self.ran.append(code)
         return self.results[min(len(self.ran) - 1, len(self.results) - 1)]
+
+    @contextlib.contextmanager
+    def session(self) -> Iterator[_Sandbox]:
+        self.sessions += 1
+        self.open_sessions += 1
+        self.max_open = max(self.max_open, self.open_sessions)
+        try:
+            yield self
+        finally:
+            self.open_sessions -= 1
 
 
 class _Chat:
@@ -347,6 +364,53 @@ def test_every_role_shares_one_sandbox() -> None:
     execute(_node(id="b", role="docking"), "", budget=60.0)
 
     assert len(sandbox.ran) == 2
+
+
+def test_each_node_gets_a_session_of_its_own() -> None:
+    # One container, but a namespace per node. Six nodes used to share one
+    # REPL connection: their frames interleaved on that socket and a node was
+    # handed its neighbour's stdout and return value, marked ok.
+    # Arrange
+    sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
+    execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
+
+    # Act
+    execute(_node(id="a", role="literature"), "", budget=60.0)
+    execute(_node(id="b", role="docking"), "", budget=60.0)
+
+    # Assert
+    assert sandbox.sessions == 2
+
+
+def test_a_nodes_session_is_closed_when_it_finishes() -> None:
+    # A session per node is only affordable if each is handed back; leaking
+    # one connection per node would exhaust the container's listener.
+    # Arrange
+    sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
+    execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
+
+    # Act
+    execute(_node(id="a", role="coder"), "", budget=60.0)
+    execute(_node(id="b", role="coder"), "", budget=60.0)
+
+    # Assert — never two open at once here, and none left open at the end.
+    assert sandbox.max_open == 1
+    assert sandbox.open_sessions == 0
+
+
+def test_a_session_is_closed_even_when_the_node_raises() -> None:
+    # Arrange — a chat that blows up mid-node.
+    class _Boom:
+        def __call__(self, *a: Any, **k: Any) -> Any:
+            raise RuntimeError("provider is down")
+
+    sandbox = _Sandbox([_Exec(status="ok")])
+    execute = code_executor(_Boom(), sandbox)
+
+    # Act / Assert
+    with pytest.raises(RuntimeError):
+        execute(_node(id="a", role="coder"), "", budget=60.0)
+    assert sandbox.open_sessions == 0
 
 
 # -- the role roster ----------------------------------------------------

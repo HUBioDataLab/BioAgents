@@ -273,3 +273,162 @@ def test_exec_result_ok_covers_both_success_statuses() -> None:
     assert ExecResult(status=Status.OK).ok
     assert ExecResult(status=Status.FINAL_ANSWER).ok
     assert not ExecResult(status=Status.ERROR).ok
+
+
+# -- one session per node -----------------------------------------------
+#
+# The scheduler runs up to six nodes at once, and every one of them used to
+# share a single connection into this server. Frames from two cells in flight
+# interleaved on that one socket, and `execute` returned whichever RESULT
+# arrived first: node A was handed node B's stdout and B's return value, both
+# marked ok. Nothing detected it, so an agent reasoned about output its code
+# had not produced, and retried — which is how a run with fewer tokens than
+# its competitor still took three times as long.
+
+
+@pytest.fixture
+def server() -> Iterator[ReplServer]:
+    """A live server, for tests that need more than one client on it."""
+    server = ReplServer("127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.daemon = True
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def connected(server: ReplServer) -> ReplClient:
+    client = ReplClient("127.0.0.1", server.server_address[1], silence_timeout=10.0)
+    client.connect()
+    return client
+
+
+def test_two_concurrent_sessions_each_get_their_own_result(server: ReplServer) -> None:
+    # Arrange — A is slow so the two cells genuinely overlap.
+    slow, quick = connected(server), connected(server)
+    results: dict[str, object] = {}
+
+    def run(name: str, client: ReplClient, code: str) -> None:
+        results[name] = client.execute(code, budget=30)
+
+    threads = [
+        threading.Thread(
+            target=run,
+            args=(
+                "A",
+                slow,
+                "import time\nfor _ in range(4):\n    time.sleep(0.2)\nprint('AAA')\n'resultA'",
+            ),
+        ),
+        threading.Thread(target=run, args=("B", quick, "print('BBB')\n'resultB'")),
+    ]
+
+    # Act
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=45)
+
+    # Assert — each caller gets back what it asked for, not its neighbour's.
+    try:
+        assert results["A"].stdout == "AAA\n"  # type: ignore[union-attr]
+        assert results["A"].value == "resultA"  # type: ignore[union-attr]
+        assert results["B"].stdout == "BBB\n"  # type: ignore[union-attr]
+        assert results["B"].value == "resultB"  # type: ignore[union-attr]
+    finally:
+        slow.close()
+        quick.close()
+
+
+def test_one_nodes_variables_are_invisible_to_another(server: ReplServer) -> None:
+    # A shared namespace let a later node read — and silently overwrite — the
+    # state of one running beside it. Nodes hand work over through files in
+    # the workspace, which is checked on disk, not through each other's locals.
+    # Arrange
+    first, second = connected(server), connected(server)
+    try:
+        # Act
+        first.execute("model = 'private to the first node'", budget=10)
+        result = second.execute("print('model' in dir())", budget=10)
+
+        # Assert
+        assert result.stdout.strip() == "False"
+    finally:
+        first.close()
+        second.close()
+
+
+def test_a_reset_in_one_session_leaves_the_other_alone(server: ReplServer) -> None:
+    # Arrange
+    first, second = connected(server), connected(server)
+    try:
+        first.execute("kept = 1", budget=10)
+        second.execute("also_kept = 2", budget=10)
+
+        # Act
+        second.reset()
+
+        # Assert
+        assert first.execute("print(kept)", budget=10).stdout.strip() == "1"
+    finally:
+        first.close()
+        second.close()
+
+
+def test_sessions_still_share_the_filesystem(server: ReplServer) -> None:
+    # Isolating namespaces must not isolate the workspace: files are how one
+    # node's result reaches the next, and what the verifier checks.
+    # Arrange
+    import tempfile
+
+    writer, reader = connected(server), connected(server)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Act
+            writer.execute(f"open({tmp + '/shared.txt'!r}, 'w').write('handed over')", budget=10)
+            result = reader.execute(f"print(open({tmp + '/shared.txt'!r}).read())", budget=10)
+
+            # Assert
+            assert result.stdout.strip() == "handed over"
+    finally:
+        writer.close()
+        reader.close()
+
+
+def test_concurrent_cells_do_not_steal_each_others_output(server: ReplServer) -> None:
+    # Capturing a cell's stdout means replacing sys.stdout, which belongs to
+    # the whole process: two cells running at once each installed a capture
+    # and the later one won, so one node's prints were delivered to another
+    # and the first came back with nothing. The capture is routed per thread
+    # now, so it follows the cell that is printing.
+    # Arrange — four cells, each printing only its own name, overlapping.
+    clients = [connected(server) for _ in range(4)]
+    names = ["alpha", "beta", "gamma", "delta"]
+    out: dict[str, str] = {}
+
+    def run(name: str, client: ReplClient) -> None:
+        code = f"import time\nfor _ in range(3):\n    time.sleep(0.1)\nprint({name!r})"
+        out[name] = client.execute(code, budget=30).stdout
+
+    threads = [
+        threading.Thread(target=run, args=(name, client))
+        for name, client in zip(names, clients, strict=True)
+    ]
+
+    # Act
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=45)
+
+    # Assert — every cell got its own line, and only its own.
+    try:
+        for name in names:
+            assert out[name].strip() == name
+    finally:
+        for client in clients:
+            client.close()

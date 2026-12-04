@@ -212,6 +212,20 @@ class ReplClient:
                 )
 
             kind = frame.get("type")
+            frame_id = frame.get("id")
+            if frame_id is not None and frame_id != request_id:
+                # Every frame carries the id of the request it answers. One
+                # for another request means two cells are sharing this socket,
+                # which is how results were silently swapped between nodes.
+                # Say so rather than return a neighbour's output as our own.
+                if kind == Frame.RESULT:
+                    raise ReplError(
+                        "The sandbox answered with a result for another request "
+                        f"({frame_id!r}, expected {request_id!r}). A REPL connection "
+                        "serves one caller; open a session per node."
+                    )
+                continue
+
             if kind == Frame.HEARTBEAT:
                 acc.heartbeats += 1
             elif kind in (Frame.STDOUT, Frame.STDERR):

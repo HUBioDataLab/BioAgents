@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 try:  # Installed as a package.
     from bioagents.sandbox.repl.protocol import (
@@ -57,6 +57,9 @@ except ImportError:  # Copied next to protocol.py inside an image.
         decode,
         encode,
     )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class FinalAnswerException(Exception):
@@ -86,11 +89,94 @@ class _StreamForwarder(io.TextIOBase):
         return True
 
 
+class _ThreadRoutedStream(io.TextIOBase):
+    """One stand-in for ``sys.stdout`` that routes each write to its own cell.
+
+    ``contextlib.redirect_stdout`` replaces ``sys.stdout`` for the whole
+    process, so two cells running at once each installed a forwarder and the
+    last one won: a node's prints were delivered to whichever node had
+    redirected most recently. Installing a single router once, and keeping the
+    per-cell forwarder in thread-local state, makes the capture belong to the
+    thread that is doing the printing.
+
+    A write from a thread with no cell in flight — a stray background thread
+    started by user code, say — falls through to the real stream rather than
+    being attributed to an unrelated node.
+    """
+
+    def __init__(self, fallback: Any) -> None:
+        self._fallback = fallback
+        self._local = threading.local()
+
+    @contextlib.contextmanager
+    def routed_to(self, forwarder: _StreamForwarder) -> Iterator[None]:
+        previous = getattr(self._local, "forwarder", None)
+        self._local.forwarder = forwarder
+        try:
+            yield
+        finally:
+            self._local.forwarder = previous
+
+    def write(self, text: str) -> int:
+        target: _StreamForwarder | None = getattr(self._local, "forwarder", None)
+        if target is None:
+            self._fallback.write(text)
+            return len(text)
+        return target.write(text)
+
+    def flush(self) -> None:
+        return None
+
+    def writable(self) -> bool:
+        return True
+
+
+#: Installed over the real streams while a server is running.
+STDOUT_ROUTER = _ThreadRoutedStream(sys.stdout)
+STDERR_ROUTER = _ThreadRoutedStream(sys.stderr)
+
+
+_INSTALL_LOCK = threading.Lock()
+
+
+def install_routers() -> None:
+    """Put the routers in front of ``sys.stdout``/``sys.stderr``.
+
+    Capturing a cell's output means owning the process streams, because that
+    is what ``print`` writes to. Owning them *once*, rather than per cell, is
+    what lets two cells capture at the same time.
+
+    Idempotent, and called again before each cell: anything else in the
+    process may have replaced the streams since (pytest's capture does, per
+    test phase), and a cell whose prints went to the old stream would come
+    back with empty stdout.
+    """
+    with _INSTALL_LOCK:
+        if sys.stdout is not STDOUT_ROUTER:
+            STDOUT_ROUTER._fallback = sys.stdout
+            sys.stdout = STDOUT_ROUTER  # type: ignore[assignment]
+        if sys.stderr is not STDERR_ROUTER:
+            STDERR_ROUTER._fallback = sys.stderr
+            sys.stderr = STDERR_ROUTER  # type: ignore[assignment]
+
+
+def uninstall_routers() -> None:
+    """Hand the process streams back. Safe when they were never installed."""
+    with _INSTALL_LOCK:
+        if sys.stdout is STDOUT_ROUTER:
+            sys.stdout = STDOUT_ROUTER._fallback
+        if sys.stderr is STDERR_ROUTER:
+            sys.stderr = STDERR_ROUTER._fallback
+
+
 class ReplSession:
     """A persistent Python namespace plus the execution contract around it."""
 
     def __init__(self) -> None:
         self.namespace: dict[str, Any] = {}
+        # Serialises this session's own cells. It is deliberately per-session:
+        # one lock for the whole server would have made the scheduler's
+        # parallelism a queue.
         self._lock = threading.Lock()
         self.reset()
 
@@ -112,11 +198,12 @@ class ReplSession:
         Never raises: every outcome, including a crash in user code, comes back
         as a terminal frame so the host always learns what happened.
         """
+        install_routers()
         with self._lock:
             stdout = _StreamForwarder(emit, Frame.STDOUT)
             stderr = _StreamForwarder(emit, Frame.STDERR)
             try:
-                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with STDOUT_ROUTER.routed_to(stdout), STDERR_ROUTER.routed_to(stderr):
                     value = self._run(code)
             except FinalAnswerException as final:
                 return {"type": Frame.RESULT, "status": Status.FINAL_ANSWER, "value": final.value}
@@ -153,9 +240,21 @@ class ReplSession:
 
 
 class _Handler(socketserver.StreamRequestHandler):
-    """Serves one client connection for the lifetime of that connection."""
+    """Serves one client connection, with a namespace of its own.
 
-    session: ReplSession  # injected by the server
+    The namespace belongs to the connection rather than to the server because
+    the scheduler runs several nodes at once. Sharing one namespace between
+    them let a node read — and overwrite — the locals of a node running beside
+    it, with no way to tell that it had happened. Nodes hand work over through
+    files in the workspace, which the verifier checks on disk; they do not
+    hand it over through each other's variables.
+    """
+
+    session: ReplSession
+
+    def setup(self) -> None:
+        super().setup()
+        self.session = ReplSession()
 
     def handle(self) -> None:
         for raw in self.rfile:
@@ -234,16 +333,24 @@ class _Handler(socketserver.StreamRequestHandler):
 
 
 class ReplServer(socketserver.ThreadingTCPServer):
-    """Threaded so heartbeats keep flowing; executions themselves are serialised."""
+    """Threaded: one connection, one thread, one namespace.
+
+    Cells from different connections do run at the same time. For pure Python
+    the GIL serialises them anyway, but the work that matters here — torch,
+    sklearn, rdkit — releases it, which is where the parallelism is real.
+    """
 
     allow_reuse_address = True
     daemon_threads = True
 
     def __init__(self, host: str, port: int) -> None:
-        self.session = ReplSession()
         self.shutdown_requested = False
-        handler = type("_BoundHandler", (_Handler,), {"session": self.session})
-        super().__init__((host, port), handler)
+        install_routers()
+        super().__init__((host, port), _Handler)
+
+    def server_close(self) -> None:
+        super().server_close()
+        uninstall_routers()
 
 
 def main(argv: list[str] | None = None) -> int:

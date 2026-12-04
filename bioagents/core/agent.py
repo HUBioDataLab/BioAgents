@@ -28,7 +28,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from bioagents.core.llm import Message, Usage, model_for
 from bioagents.core.scheduler import NodeResult
@@ -165,13 +165,27 @@ def clip(text: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
     return f"{body[:head]}\n... [{len(body) - limit:,} characters omitted] ...\n{body[-tail:]}"
 
 
+class CellRunner(Protocol):
+    """Anything that can run one cell and say what happened.
+
+    Narrower than a whole sandbox on purpose: an agent is given a REPL
+    session, not the container, so it cannot stop or restart the thing its
+    siblings are running in.
+    """
+
+    def execute(self, code: str, *, budget: float = ...) -> Any:
+        """Run one cell, giving up after *budget* seconds."""
+        ...  # pragma: no cover - a shape, not an implementation
+
+
 class CodeAgent:
     """Runs one node to completion by writing and executing Python.
 
     Args:
         chat: The model.
-        sandbox: The container to run cells in. Shared across nodes, so files
-            one agent writes are there for the next.
+        sandbox: This node's REPL session. The container and the workspace are
+            shared with the other nodes, so files one agent writes are there
+            for the next; the Python namespace is this node's alone.
         usage: Running token counter for the whole run.
         max_steps: Cells one node may run.
         on_event: ``(kind, payload)`` for the UI — ``code``, ``output``,
@@ -181,7 +195,7 @@ class CodeAgent:
     def __init__(
         self,
         chat: Chat,
-        sandbox: Sandbox,
+        sandbox: CellRunner,
         *,
         usage: Usage | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
@@ -321,11 +335,19 @@ def code_executor(
     Every role shares one sandbox and one capability surface, so no node can be
     in a state where execution is unavailable to it — which is how the previous
     system's "research" nodes pre-failed before doing anything.
+
+    Each node gets a REPL session of its own inside that one container. The
+    container, the workspace and the installed packages are shared; the Python
+    namespace is not. Sharing it meant frames from concurrently running cells
+    interleaved on a single socket, so a node was handed its neighbour's
+    output and return value with status ok, reasoned about work it had not
+    done, and retried.
     """
-    agent = CodeAgent(chat, sandbox, usage=usage, max_steps=max_steps, on_event=on_event)
 
     def execute(node: Node, context: str, *, budget: float) -> NodeResult:
-        return agent.run(node, context, budget=budget).as_node_result()
+        with sandbox.session() as repl:
+            agent = CodeAgent(chat, repl, usage=usage, max_steps=max_steps, on_event=on_event)
+            return agent.run(node, context, budget=budget).as_node_result()
 
     return execute
 
