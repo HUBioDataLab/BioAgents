@@ -21,6 +21,8 @@ name = "bioagents"
 version = "0.1.0"
 description = "Multi Agent System for Bioinformatics"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 # Two programs live here, and this list is the union of what they import.
 #
@@ -63,6 +65,7 @@ dependencies = [
     # kernels a Blackwell card needs.
     "torch>=2.14.1",
     "transformers>=4.40.0",
+    "python-dotenv>=1.2.1",
 ]
 
 [project.scripts]

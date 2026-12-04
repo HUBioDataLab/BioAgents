@@ -5,6 +5,7 @@
 **A multi-agent AI system for computational biology research.**
 
 [![Status](https://img.shields.io/badge/status-active%20development-blueviolet.svg)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-required-2496ED.svg?logo=docker&logoColor=white)](#install)
 [![uv](https://img.shields.io/badge/packaged%20with-uv-DE5FE9.svg)](https://github.com/astral-sh/uv)
@@ -32,6 +33,7 @@ checking what landed on disk before it answers.
 - [Benchmark](#benchmark)
 - [Development](#development)
 - [Team](#team)
+- [License](#license)
 
 ---
 
@@ -208,6 +210,11 @@ Everything has a default; see `.env.example` for the full list.
 Model names are LiteLLM's `provider/model`, so set whichever provider key
 matches what you choose.
 
+`bioagents-web` and `bioagents-bench` read `.env` on startup, searching upward
+from the working directory. A variable exported in your shell wins over the
+file, so a one-off `BIOAGENTS_MODEL_STRONG=... bioagents-bench` still does
+what it says.
+
 The server binds to loopback. Binding it to `0.0.0.0` publishes an
 unauthenticated service that can start containers and run code; put something
 that authenticates in front of it first.
@@ -263,3 +270,7 @@ perf | ci`.
 | Mert Ergun | [@mert-ergun](https://github.com/mert-ergun) |
 | Arya Zeynep Mete | [@aryazeynep](https://github.com/aryazeynep) |
 | Arın Dalahmetoğlu | [@arindalahmetoglu](https://github.com/arindalahmetoglu) |
+
+## License
+
+[MIT](LICENSE).

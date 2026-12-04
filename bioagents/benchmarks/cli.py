@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 from bioagents.benchmarks.use_case_loader import load_use_cases_from_file
 from bioagents.benchmarks.use_case_models import ExperimentConfig, UseCase
+from bioagents.core.env import load_env_and_log
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +264,9 @@ def parse_args(argv: Sequence[str] | None = None) -> BenchmarkSettings:
 
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # A benchmark that silently ran without the provider key in .env would
+    # look like a model failure, so this happens before anything reads it.
+    load_env_and_log()
     settings = parse_args(argv)
 
     use_cases = select_use_cases(

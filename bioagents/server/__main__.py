@@ -8,6 +8,7 @@ import os
 
 import uvicorn
 
+from bioagents.core.env import load_env_and_log
 from bioagents.sandbox.container import DEFAULT_IMAGE
 from bioagents.server.app import create_app
 
@@ -18,6 +19,11 @@ DEFAULT_HOST = "127.0.0.1"
 
 
 def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # Before the parser is built: its defaults read the environment, so a
+    # value in .env has to be there by now to be seen at all.
+    load_env_and_log()
+
     parser = argparse.ArgumentParser(prog="bioagents-web", description="Serve the BioAgents UI.")
     parser.add_argument("--host", default=os.getenv("BIOAGENTS_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.getenv("BIOAGENTS_PORT", DEFAULT_PORT)))
@@ -29,7 +35,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     uvicorn.run(
         create_app(image=args.image),
         host=args.host,
