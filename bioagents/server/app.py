@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -32,10 +32,12 @@ from bioagents.core.llm import TIER_MODELS
 from bioagents.core.plan import ALL_ROLES
 from bioagents.core.run import RunConfig, run_task
 from bioagents.sandbox.container import DEFAULT_IMAGE
+from bioagents.server.admin.panel import build_router
 from bioagents.server.events import EventTranslator
 
 if TYPE_CHECKING:
     from bioagents.core.llm import Chat
+    from bioagents.server.admin.panel import AdminPanel, RunRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -94,16 +96,27 @@ class Session:
     started_at: float = field(default_factory=time.time)
 
 
-def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastAPI:
+def create_app(
+    *,
+    chat: Chat | None = None,
+    image: str = DEFAULT_IMAGE,
+    admin: AdminPanel | None = None,
+) -> FastAPI:
     """Build the application.
 
     Args:
         chat: Model access, injectable so the app can be tested without a
             provider.
         image: Sandbox image for runs started through the UI.
+        admin: The dashboard. Omit it and nothing is recorded and the
+            ``/api/admin`` routes do not exist — which is what tests want,
+            and what keeps a test run out of the deployment's database.
+            :meth:`AdminPanel.from_env` is what the real server passes.
     """
     app = FastAPI(title="BioAgents")
     sessions: dict[str, Session] = {}
+    if admin is not None:
+        app.include_router(build_router(admin))
 
     if (FRONTEND_DIR / "static").is_dir():
         app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static"), name="static")
@@ -113,6 +126,15 @@ def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastA
     @app.get("/")
     async def index() -> FileResponse:
         return FileResponse(FRONTEND_DIR / "index.html")
+
+    if admin is not None:
+
+        @app.get("/admin")
+        async def admin_page() -> FileResponse:
+            # The page itself is public; everything on it is not. The password
+            # form is the first thing it draws, and no data reaches the DOM
+            # until /api/admin/login has handed back a token.
+            return FileResponse(FRONTEND_DIR / "admin.html")
 
     # -- small reads ----------------------------------------------------
 
@@ -208,16 +230,25 @@ def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastA
         return JSONResponse({"removed": removed})
 
     @app.post("/api/query")
-    async def query(payload: dict[str, Any]) -> JSONResponse:
+    async def query(request: Request, payload: dict[str, Any]) -> JSONResponse:
         """REST fallback: the same run, without the live frames."""
         session = _session(sessions, payload.get("session_id"))
-        result = await asyncio.to_thread(
-            run_task,
-            str(payload.get("content") or ""),
-            RunConfig(workspace=session.workspace, image=image),
-            chat=chat,
-            blackboard=session.blackboard,
-        )
+        task = str(payload.get("content") or "")
+        recorder = _recorder(admin, request_origin(request), session, task)
+        try:
+            result = await asyncio.to_thread(
+                run_task,
+                task,
+                RunConfig(workspace=session.workspace, image=image),
+                chat=chat,
+                blackboard=session.blackboard,
+            )
+        except Exception as exc:
+            if recorder is not None:
+                recorder.crashed(f"{type(exc).__name__}: {exc}")
+            raise
+        if recorder is not None:
+            recorder.finished(result)
         return JSONResponse(
             {
                 "answer": result.answer,
@@ -233,14 +264,21 @@ def create_app(*, chat: Chat | None = None, image: str = DEFAULT_IMAGE) -> FastA
     async def socket(websocket: WebSocket) -> None:
         await websocket.accept()
         session: Session | None = None
+        origin = socket_origin(websocket)
         try:
             while True:
                 message = await websocket.receive_json()
                 kind = message.get("type")
                 if kind == "query":
                     session = _session(sessions, message.get("session_id"))
+                    task = str(message.get("content") or "")
                     await _run_over_socket(
-                        websocket, session, str(message.get("content") or ""), chat, image
+                        websocket,
+                        session,
+                        task,
+                        chat,
+                        image,
+                        recorder=_recorder(admin, origin, session, task),
                     )
                 elif kind == "steer":
                     note = str(message.get("content") or "")
@@ -268,8 +306,36 @@ def _session(sessions: dict[str, Session], session_id: str | None) -> Session:
     return session
 
 
+def request_origin(request: Request) -> tuple[str, str]:
+    """Where a REST request came from: address and user agent."""
+    address = request.client.host if request.client else ""
+    return address, request.headers.get("user-agent", "")
+
+
+def socket_origin(websocket: WebSocket) -> tuple[str, str]:
+    """Where a socket connection came from: address and user agent."""
+    address = websocket.client.host if websocket.client else ""
+    return address, websocket.headers.get("user-agent", "")
+
+
+def _recorder(
+    admin: AdminPanel | None, origin: tuple[str, str], session: Session, task: str
+) -> RunRecorder | None:
+    """Open a dashboard record for this run, when there is a dashboard."""
+    if admin is None:
+        return None
+    client_id = admin.note_visitor(*origin)
+    return admin.recorder(session_id=session.id, client_id=client_id, task=task)
+
+
 async def _run_over_socket(
-    websocket: WebSocket, session: Session, task: str, chat: Chat | None, image: str
+    websocket: WebSocket,
+    session: Session,
+    task: str,
+    chat: Chat | None,
+    image: str,
+    *,
+    recorder: RunRecorder | None = None,
 ) -> None:
     """Run *task*, forwarding translated frames as they happen.
 
@@ -282,6 +348,8 @@ async def _run_over_socket(
     translator = EventTranslator()
 
     def emit(kind: str, payload: dict[str, Any]) -> None:
+        if recorder is not None:
+            recorder.event(kind, payload)
         loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
 
     def work() -> None:
@@ -289,15 +357,19 @@ async def _run_over_socket(
             # run_task emits its own `answer` event through on_event, which is
             # what closes the run for the client. Emitting one here too sent
             # the browser a second answer and a second `complete`.
-            run_task(
+            result = run_task(
                 task,
                 RunConfig(workspace=session.workspace, image=image),
                 chat=chat,
                 on_event=emit,
                 blackboard=session.blackboard,
             )
+            if recorder is not None:
+                recorder.finished(result)
         except Exception as exc:  # the socket must hear about it either way
             logger.exception("run failed")
+            if recorder is not None:
+                recorder.crashed(f"{type(exc).__name__}: {exc}")
             emit("run_crashed", {"error": f"{type(exc).__name__}: {exc}"})
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
@@ -325,4 +397,12 @@ def _artifact_frames(workspace: Path) -> list[dict[str, Any]]:
     ]
 
 
-__all__ = ["MAX_UPLOAD_BYTES", "Session", "artifact_entry", "create_app", "list_artifacts"]
+__all__ = [
+    "MAX_UPLOAD_BYTES",
+    "Session",
+    "artifact_entry",
+    "create_app",
+    "list_artifacts",
+    "request_origin",
+    "socket_origin",
+]

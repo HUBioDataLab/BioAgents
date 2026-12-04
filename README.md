@@ -205,6 +205,7 @@ Everything has a default; see `.env.example` for the full list.
 | `BIOAGENTS_SANDBOX_IMAGE` | `bioagents-sandbox:v2` | where code runs |
 | `BIOAGENTS_HOST` / `BIOAGENTS_PORT` | `127.0.0.1` / `8000` | web server |
 | `BIOAGENTS_WORKSPACE_ROOT` | `generated_artifacts/sessions` | where files land |
+| `BIOAGENTS_ADMIN_PASSWORD` | — | unset keeps `/admin` closed |
 | `NCBI_API_KEY` | — | raises NCBI's rate limit from 3/s to 10/s |
 
 Model names are LiteLLM's `provider/model`, so set whichever provider key
@@ -219,13 +220,30 @@ The server binds to loopback. Binding it to `0.0.0.0` publishes an
 unauthenticated service that can start containers and run code; put something
 that authenticates in front of it first.
 
+### The admin dashboard
+
+`/admin` is the operations view: every run with its plan, every node with its
+role, status, retries and elapsed time, the event log behind a failure, and a
+`Failures` tab that answers "which specialist is breaking, and with what
+message" without opening runs one at a time.
+
+It is closed unless `BIOAGENTS_ADMIN_PASSWORD` is set — there is no default
+password. Wrong guesses lock the door for five minutes, comparison is
+constant-time, and a session lasts twelve hours or until you sign out.
+
+Runs are recorded whether or not the dashboard is readable, because the
+history is worth having either way; `bioagents-web --no-admin` records
+nothing. A visitor is stored as a salted hash of address and user agent, so
+the database can tell two visitors apart without holding anything that
+identifies either.
+
 ## Repository layout
 
 ```
 bioagents/
   core/         planner, scheduler, agent, blackboard, verify, llm, run
   sandbox/      container lifecycle and the in-container REPL
-  server/       FastAPI app, WebSocket, and the event translator the UI speaks
+  server/       FastAPI app, WebSocket, the event translator, admin dashboard
   benchmarks/   the 7-task harness and its judge
 biokit/         the scientific library agents import inside the sandbox
 frontend/       the web UI
