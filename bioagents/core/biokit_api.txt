@@ -1,0 +1,137 @@
+# biokit, this project's library. These signatures are real: call them as
+# written rather than guessing, and do not reimplement what is listed here.
+
+biokit.chem.InvalidSmilesError(...)
+    A SMILES string RDKit could not parse.
+biokit.chem.Properties(smiles: 'str', molecular_weight: 'float', logp: 'float', tpsa: 'float', h_bond_donors: 'int', h_bond_acceptors: 'int', rotatable_bonds: 'int', rings: 'int', heavy_atoms: 'int', qed: 'float', sa_score: 'float | None') -> None
+    Drug-likeness descriptors for one molecule.
+biokit.chem.Split(train: 'tuple[int, ...]', validation: 'tuple[int, ...]', test: 'tuple[int, ...]') -> None
+    Train/validation/test index sets from one scaffold split.
+biokit.chem.brics_generate(seeds: 'Sequence[str]', *, count: 'int' = 20, seed: 'int' = 0, max_heavy_atoms: 'int' = 50) -> 'list[str]'
+    Build new molecules by recombining BRICS fragments of *seeds*.
+biokit.chem.canonical(smiles: 'str') -> 'str'
+    Return the RDKit canonical form, for de-duplicating a compound list.
+biokit.chem.diverse_subset(smiles: 'Sequence[str]', *, count: 'int', seed: 'int' = 0) -> 'list[int]'
+    Pick *count* maximally dissimilar molecules (MaxMin over ECFP4).
+biokit.chem.enrichment_factor(labels: 'Sequence[int]', scores: 'Sequence[float]', *, fraction: 'float') -> 'float'
+    Enrichment factor at the top *fraction* of a ranked list.
+biokit.chem.fingerprint(smiles: 'str', *, radius: 'int' = 2, n_bits: 'int' = 2048) -> 'np.ndarray'
+    Return an ECFP fingerprint as a 0/1 uint8 vector.
+biokit.chem.fingerprint_matrix(smiles: 'Sequence[str]', *, radius: 'int' = 2, n_bits: 'int' = 2048) -> 'tuple[np.ndarray, list[int]]'
+    Featurise a whole dataset at once.
+biokit.chem.mol(smiles: 'str') -> 'Chem.Mol'
+    Parse one SMILES string.
+biokit.chem.parse_many(smiles: 'Sequence[str]') -> 'tuple[list[Chem.Mol], list[int]]'
+    Parse a list, reporting which entries failed instead of dropping them.
+biokit.chem.properties(smiles: 'str') -> 'Properties'
+    Compute drug-likeness descriptors for one molecule.
+biokit.chem.scaffold(smiles: 'str', *, include_chirality: 'bool' = False) -> 'str'
+    Return the Bemis-Murcko scaffold SMILES.
+biokit.chem.scaffold_groups(smiles: 'Sequence[str]') -> 'dict[str, list[int]]'
+    Group dataset indices by Bemis-Murcko scaffold.
+biokit.chem.scaffold_split(smiles: 'Sequence[str]', *, train_fraction: 'float' = 0.8, validation_fraction: 'float' = 0.1) -> 'Split'
+    Split a dataset by Bemis-Murcko scaffold, largest group first.
+biokit.chem.tanimoto(left: 'str', right: 'str', *, radius: 'int' = 2) -> 'float'
+    Tanimoto similarity between two molecules' ECFP fingerprints.
+biokit.chem.tsne(features: 'np.ndarray', *, perplexity: 'float | None' = None, seed: 'int' = 0) -> 'np.ndarray'
+    Embed a feature matrix into two dimensions.
+
+biokit.struct.Backbone(chain: 'str', sequence: 'str', residue_numbers: 'tuple[int, ...]', coordinates: 'np.ndarray') -> None
+    C-alpha coordinates of one chain, with its sequence and residue numbers.
+biokit.struct.Rmsd(value: 'float', atom_count: 'int', method: 'str', superposed: 'bool') -> None
+    One RMSD measurement, with the context needed to interpret it.
+biokit.struct.StructureError(...)
+    A structure could not be read, or two structures cannot be compared.
+biokit.struct.aligned_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
+    Symmetry-corrected RMSD **after** optimal superposition.
+biokit.struct.assign_bond_orders(molecule: 'Chem.Mol', template_smiles: 'str') -> 'Chem.Mol'
+    Give a coordinate-only structure the bond orders of a known SMILES.
+biokit.struct.backbone(pdb_text: 'str', *, chain: 'str | None' = None) -> 'Backbone'
+    Extract one chain's C-alpha trace from a PDB block.
+biokit.struct.bounding_box(molecule: 'Chem.Mol', *, padding: 'float' = 4.0) -> 'tuple[np.ndarray, np.ndarray]'
+    Docking box ``(centre, size)`` derived from a reference ligand.
+biokit.struct.centroid(molecule: 'Chem.Mol') -> 'np.ndarray'
+    Geometric centre of a ligand's heavy atoms.
+biokit.struct.contacts(pdb_text: 'str', ligand_atoms: 'Sequence[tuple[float, float, float]]', *, cutoff: 'float' = 4.0) -> 'list[dict[str, Any]]'
+    Protein residues within *cutoff* Angstroms of any ligand atom.
+biokit.struct.kabsch_rmsd(reference: 'np.ndarray', probe: 'np.ndarray') -> 'float'
+    RMSD after the optimal rigid superposition of *probe* onto *reference*.
+biokit.struct.naive_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
+    Index-wise RMSD, with no symmetry correction.
+biokit.struct.pose_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
+    Symmetry-corrected RMSD **without** superposition.
+biokit.struct.protein_rmsd(reference_pdb: 'str', probe_pdb: 'str', *, chain: 'str | None' = None, probe_chain: 'str | None' = None) -> 'Rmsd'
+    C-alpha RMSD between two structures of the same protein.
+biokit.struct.read_ligand(source: 'str | Path', *, fmt: 'str | None' = None, sanitize: 'bool' = True) -> 'Chem.Mol'
+    Read a single ligand from a file path or an in-memory block.
+biokit.struct.strip_hydrogens(molecule: 'Chem.Mol') -> 'Chem.Mol'
+    Return a copy with explicit hydrogens removed.
+
+biokit.dock.Box(center: 'tuple[float, float, float]', size: 'tuple[float, float, float]') -> None
+    A docking search box, in Angstroms.
+biokit.dock.DockingError(...)
+    A docking run could not be set up or completed.
+biokit.dock.DockingResult(name: 'str', smiles: 'str | None', poses: 'tuple[Pose, ...]' = (), error: 'str | None' = None) -> None
+    The outcome of docking one ligand. ``error`` is set when it failed.
+biokit.dock.Pose(affinity: 'float', rmsd_lower_bound: 'float', rmsd_upper_bound: 'float', pdbqt: 'str') -> None
+    One docked pose.
+biokit.dock.box_from_ligand(reference: 'Chem.Mol | str | Path', *, padding: 'float' = 4.0) -> 'Box'
+    Derive a search box from a co-crystallised reference ligand.
+biokit.dock.box_from_residues(pdb_text: 'str', residue_numbers: 'Sequence[int]', *, chain: 'str | None' = None, padding: 'float' = 5.0) -> 'Box'
+    Derive a search box from named pocket residues.
+biokit.dock.dock(receptor_pdbqt: 'str | Path', ligands: 'Sequence[str] | Sequence[tuple[str, str]]', box: 'Box', *, exhaustiveness: 'int' = 8, poses: 'int' = 9, seed: 'int' = 61453, cpu: 'int' = 0) -> 'list[DockingResult]'
+    Dock a batch of ligands and return them ranked by best affinity.
+biokit.dock.prepare_ligand(smiles: 'str', *, seed: 'int' = 61453, max_attempts: 'int' = 3) -> 'str'
+    Build a 3-D conformer from SMILES and write it as PDBQT.
+biokit.dock.prepare_receptor(pdb_text: 'str', *, allow_bad_residues: 'bool' = True) -> 'str'
+    Strip a PDB block to a dockable receptor and convert it to PDBQT.
+biokit.dock.rank(results: 'Sequence[DockingResult]') -> 'list[DockingResult]'
+    Sort docking results: most favourable affinity first, failures last.
+biokit.dock.summarise(results: 'Sequence[DockingResult]') -> 'str'
+    A short human- and model-readable ranking table.
+
+biokit.esm.EsmScorer(model: 'str' = 'esm1b', *, device: 'str | None' = None, batch_size: 'int' = 8) -> 'None'
+    Batched masked-marginal scoring with an ESM masked language model.
+biokit.esm.Variant(wild_type: 'str', position: 'int', mutant: 'str', score: 'float') -> None
+    One scored point substitution.
+biokit.esm.parse_variant(text: 'str') -> 'tuple[str, int, str]'
+    Parse ``K45A`` into ``("K", 45, "A")``.
+
+biokit.data.pdb.Ligand(residue_name: 'str', chain: 'str', residue_number: 'int', atom_count: 'int', atoms: 'tuple[tuple[str, float, float, float], ...]', elements: 'tuple[str, ...]' = ()) -> None
+    A non-solvent HETATM group found in a structure.
+biokit.data.pdb.Pdb(cache_dir: 'Path | str | None' = None) -> 'None'
+    Client for RCSB structure files and metadata.
+biokit.data.pdb.element_of(atom_name: 'str') -> 'str'
+    Infer an element symbol from a PDB atom name.
+
+biokit.data.chembl.Chembl(cache_dir: 'Path | str | None' = None) -> 'None'
+    Client for the ChEMBL REST API.
+biokit.data.chembl.canonical_smiles(molecule: 'dict[str, Any]') -> 'str | None'
+    Pull the canonical SMILES out of a molecule record, if it has one.
+biokit.data.chembl.is_chembl_id(value: 'str') -> 'bool'
+    True if *value* looks like ``CHEMBL1234``.
+biokit.data.chembl.normalise_activity_types(activity_types: 'str | Sequence[str]') -> 'list[str]'
+    Map user spellings onto ChEMBL's, preserving order and dropping blanks.
+
+biokit.data.uniprot.UniProt(cache_dir: 'Path | str | None' = None) -> 'None'
+    Client for the UniProt REST API.
+
+biokit.data.blast.Blast(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None) -> 'None'
+    Client for the NCBI BLAST URL API.
+biokit.data.blast.BlastJob(rid: 'str', submitted_at: 'float', rtoe: 'int', program: 'str' = 'blastp', database: 'str' = 'nr', hitlist_size: 'int' = 100, polls: 'int' = 0, last_status: 'str' = 'WAITING') -> None
+    A submitted BLAST search that NCBI is holding for us.
+biokit.data.blast.Hit(accession: 'str', description: 'str', organism: 'str | None', identity_percent: 'float', align_length: 'int', e_value: 'float', bit_score: 'float', query_coverage: 'float | None' = None, subject_sequence: 'str | None' = None, hit_id: 'str' = '') -> None
+    One BLAST hit, reduced to its best high-scoring pair.
+biokit.data.blast.best_per_organism(hits: 'Iterable[Hit]') -> 'dict[str, Hit]'
+    Keep the strongest hit per organism, by bit score.
+biokit.data.blast.clean_sequence(sequence: 'str', *, program: 'str' = 'blastp') -> 'str'
+    Normalise a query sequence and check it against the program's alphabet.
+biokit.data.blast.parse_hits(xml_text: 'str') -> 'list[Hit]'
+    Parse an NCBI BLAST XML report into :class:`Hit` records.
+
+biokit.data.pubmed.Article(pmid: 'str', title: 'str' = '', abstract: 'str' = '', journal: 'str' = '', year: 'int | None' = None, authors: 'tuple[str, ...]' = (), doi: 'str' = '') -> None
+    One PubMed record, flattened to the fields a citation needs.
+biokit.data.pubmed.PubMed(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None) -> 'None'
+    Client for NCBI E-utilities over PubMed.
+biokit.data.pubmed.parse_articles(xml_text: 'str') -> 'list[Article]'
+    Parse an efetch PubMed XML document into :class:`Article` records.

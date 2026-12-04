@@ -254,6 +254,9 @@ class RunResult:
     dependency_audit: dict[str, Any] = field(default_factory=dict)
     # expected_output_files patterns with no matching file written during this run.
     missing_deliverables: list[str] = field(default_factory=list)
+    # Where the wall-clock went: model, sandbox, neither. Kept in the record
+    # because a slow run is only diagnosable from the split.
+    time_breakdown: dict[str, float] = field(default_factory=dict)
 
     def subagent_internal_step_counts(self) -> dict[str, int]:
         """Internal steps per sub-agent (e.g. the coder's smolagents steps) in this run.
@@ -289,6 +292,7 @@ class RunResult:
             "error_message": self.error_message,
             "failure_mode": self.failure_mode.value,
             "missing_deliverables": self.missing_deliverables,
+            "time_breakdown": self.time_breakdown,
             "token_usage": self.token_usage.to_dict() if self.token_usage else None,
             "judge_score": self.judge_score,
             "judge_reasoning": self.judge_reasoning,

@@ -119,7 +119,12 @@ def run_use_case_v2(
     started_wall = time.time()
     started = time.monotonic()
 
-    run_config = RunConfig(workspace=workspace)
+    # The use case's expected files are what the run is scored on, so the
+    # run is told. Grading on an unstated requirement measures whether the
+    # model guessed the grader, not whether it did the work.
+    run_config = RunConfig(
+        workspace=workspace, deliverables=tuple(use_case.expected_output_files or ())
+    )
     if config is not None and config.timeout:
         run_config.budget_sec = float(config.timeout)
     if image:
@@ -130,6 +135,7 @@ def run_use_case_v2(
     answer = ""
     ok = False
     usage = TokenUsage()
+    breakdown: dict[str, float] = {}
     try:
         result = run_task(use_case.prompt, run_config, chat=chat, on_event=recorder)
     except Exception as exc:  # one bad case must not end a seven-case sweep
@@ -146,6 +152,7 @@ def run_use_case_v2(
             output_tokens=result.usage.completion_tokens,
             total_tokens=result.usage.total_tokens,
         )
+        breakdown = result.usage.breakdown(elapsed)
 
     if not crashed and not ok and recorder.failures:
         # Without this the benchmark record said a run failed and gave no
@@ -173,6 +180,7 @@ def run_use_case_v2(
         token_usage=usage,
         agent_steps=list(recorder.steps),
         missing_deliverables=missing,
+        time_breakdown=breakdown,
     )
 
 

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from bioagents.core.llm import Message, Usage, model_for
+from bioagents.core.reference import api_reference
 from bioagents.core.scheduler import NodeResult
 
 if TYPE_CHECKING:
@@ -72,11 +73,22 @@ Rules:
 - Call `final_answer(...)` as soon as the task is done. Do not keep exploring.
 - Write results to files under /workspace before calling final_answer.
 - Do not invent numbers. If a computation did not run, say so.
-- Prefer one substantial cell over many small ones; each turn costs a model
-  call, and the namespace persists so there is no reason to re-import.
-- If a cell raises, read the traceback and fix the actual cause. Do not retry
-  the same code.
+- Build on what is already there. The namespace and /workspace both persist,
+  so a later cell continues from the last one: do not re-import, re-download
+  or recompute anything that worked. Rewriting a working pipeline to change
+  one step is the single most expensive mistake in this loop.
+- Write the shortest code that answers the task. No capability probing, no
+  version banners, no mirror lists or fallback chains for a source that has
+  not failed yet, no reproduction script, no report file unless one was
+  asked for. Add a fallback when something actually fails, not before.
+- If a cell raises, fix only what the traceback names. Resend the failing
+  part, not the whole cell.
 """
+
+#: Appended to the system prompt after the rules. Separate so the whole
+#: prompt stays a stable prefix: nothing per-run goes in front of it, and
+#: providers can cache it across every agent in every run.
+SYSTEM_PROMPT += "\n" + api_reference()
 
 ROLE_NOTES: dict[str, str] = {
     "docking": (

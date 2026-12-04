@@ -27,7 +27,7 @@ from bioagents.core.verify import deliverables_verifier
 from bioagents.sandbox.container import DEFAULT_IMAGE, Sandbox, SandboxConfig
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from bioagents.core.llm import Chat
     from bioagents.core.plan import TaskGraph
@@ -88,6 +88,29 @@ class RunConfig:
     gpus: bool = False
     environment: dict[str, str] = field(default_factory=dict)
     plan: TaskGraph | None = None
+    #: Glob patterns the run will be judged on. Stated to the planner rather
+    #: than kept by the caller: the benchmark used to grade on a file list the
+    #: agent was never shown, so a run could do all the work asked of it and
+    #: still be marked incomplete for a figure nobody mentioned.
+    deliverables: tuple[str, ...] = ()
+
+
+def requirements_block(deliverables: Sequence[str]) -> str:
+    """The sentence that tells an agent what counts as finished."""
+    wanted = list(dict.fromkeys(pattern.strip() for pattern in deliverables if pattern.strip()))
+    if not wanted:
+        return ""
+    return (
+        "\n\nThis run is judged on the files it leaves in /workspace. It must "
+        "produce at least one file matching each of these patterns: "
+        + ", ".join(wanted)
+        + ". Declare them as deliverables on whichever node produces them."
+    )
+
+
+def task_with_requirements(task: str, deliverables: Sequence[str]) -> str:
+    """*task* with its required files appended, or unchanged when there are none."""
+    return task + requirements_block(deliverables)
 
 
 def run_task(
@@ -121,7 +144,8 @@ def run_task(
     workspace.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
 
-    graph = settings.plan or plan_run(model, task, usage=usage)
+    stated = task_with_requirements(task, settings.deliverables)
+    graph = settings.plan or plan_run(model, stated, usage=usage)
     logger.info("plan: %s", graph.summary())
     if on_event is not None:
         on_event("plan_ready", {"plan": graph.to_dict(), "summary": graph.summary()})
@@ -188,4 +212,10 @@ def run_task(
     )
 
 
-__all__ = ["RunConfig", "RunResult", "run_task"]
+__all__ = [
+    "RunConfig",
+    "RunResult",
+    "requirements_block",
+    "run_task",
+    "task_with_requirements",
+]
