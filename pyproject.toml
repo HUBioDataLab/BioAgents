@@ -165,18 +165,17 @@ ignore_missing_imports = true
 # The pre-commit hook runs mypy in an isolated env where RDKit is absent, so RDKit
 # symbols resolve to Any there and the gate is unaffected.
 
+# A pytest.ini used to sit beside this file and win, which made every setting
+# below dead text. The markers now live in tests/conftest.py, next to the
+# flags that gate them, so there is one place to read and one to change.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
 addopts = [
-    "-v",
     "--strict-markers",
     "--tb=short",
-]
-markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "integration: marks tests as integration tests",
+    "-ra",
+    "--cov=bioagents",
+    "--cov=biokit",
+    "--cov-report=term-missing",
 ]

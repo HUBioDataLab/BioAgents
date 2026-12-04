@@ -4,35 +4,19 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        exclude: ^ace/
       - id: end-of-file-fixer
-        exclude: ^ace/
       - id: check-yaml
-        exclude: ^(benchmarks/STELLA/tasks\.yaml$|ace/|playbooks/|docker-compose\.sandbox\.yml$)
-      - id: check-yaml
-        name: Check Compose override YAML syntax
-        args: [--unsafe]
-        files: ^docker-compose\.sandbox\.yml$
       - id: check-toml
-        exclude: ^ace/
       - id: check-json
-        exclude: ^ace/
       - id: check-added-large-files
         args: ['--maxkb=1000']
-        exclude: ^ace/
       - id: check-merge-conflict
-        exclude: ^ace/
       - id: check-case-conflict
-        exclude: ^ace/
       - id: detect-private-key
-        exclude: ^ace/
       - id: mixed-line-ending
         args: ['--fix=lf']
-        exclude: ^ace/
       - id: check-docstring-first
-        exclude: ^ace/
       - id: debug-statements
-        exclude: ^ace/
 
   # Ruff - Fast Python linter and formatter (replaces black, isort, flake8, etc.)
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -41,10 +25,8 @@ repos:
       # Run the linter
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
-        exclude: ^ace/
       # Run the formatter
       - id: ruff-format
-        exclude: ^ace/
 
   # Security checks with bandit
   - repo: https://github.com/PyCQA/bandit
@@ -53,7 +35,6 @@ repos:
       - id: bandit
         args: ['-c', 'pyproject.toml']
         additional_dependencies: ['bandit[toml]']
-        exclude: ^ace/
 
   # Type checking with mypy
   - repo: https://github.com/pre-commit/mirrors-mypy
@@ -66,9 +47,12 @@ repos:
           types-setuptools,
           types-docker,
         ]
-        args: [--ignore-missing-imports, --show-error-codes]
-        files: ^bioagents/
-        exclude: ^ace/
+        # This hook runs mypy in its own environment, where rdkit, numpy and
+        # defusedxml are absent and resolve to Any. An ignore that is required
+        # with them installed therefore reads as unused here, so the local run
+        # and the gate would contradict each other over every one of them.
+        args: [--ignore-missing-imports, --no-warn-unused-ignores, --show-error-codes]
+        files: ^(bioagents|biokit)/
 
   # Check dependencies are synced
   - repo: local
@@ -93,5 +77,5 @@ ci:
   autoupdate_branch: ''
   autoupdate_commit_msg: '[pre-commit.ci] pre-commit autoupdate'
   autoupdate_schedule: weekly
-  skip: [pytest-check, uv-sync-check]
+  skip: [uv-sync-check]
   submodules: false

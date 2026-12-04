@@ -98,7 +98,7 @@ def parse_many(smiles: Sequence[str]) -> tuple[list[Chem.Mol], list[int]]:
 
 def canonical(smiles: str) -> str:
     """Return the RDKit canonical form, for de-duplicating a compound list."""
-    return Chem.MolToSmiles(mol(smiles))
+    return str(Chem.MolToSmiles(mol(smiles)))
 
 
 # -- descriptors --------------------------------------------------------
