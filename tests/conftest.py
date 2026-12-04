@@ -52,3 +52,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for item in items:
             if marker in item.keywords:
                 item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _forget_the_hosts_gpu_answer() -> None:
+    """Reset the process-wide memo that this host refused a GPU.
+
+    The memo exists so a run does not pay for the same refusal once per
+    sandbox. Left standing between tests it is leaked state: the test that
+    happens to run after a refusal sees a host with no GPU, whatever it set up.
+    """
+    from bioagents.sandbox.container import forget_gpu_refusal
+
+    forget_gpu_refusal()

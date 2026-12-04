@@ -74,6 +74,24 @@ GPU_MODES = ("auto", "on", "off")
 _NO_GPU_SIGNS = ("gpu", "nvidia", "cdi")
 
 
+#: Set once this process has seen Docker refuse a GPU. The refusal costs a
+#: container create, a failed start and a remove, and it is a property of the
+#: host, not of the container — so every sandbox after the first in a run was
+#: paying for the same answer and logging the same warning again.
+_gpu_refused = False
+
+
+def forget_gpu_refusal() -> None:
+    """Ask again on the next sandbox. For tests, and for a host that changed."""
+    global _gpu_refused
+    _gpu_refused = False
+
+
+def _remember_gpu_refusal() -> None:
+    global _gpu_refused
+    _gpu_refused = True
+
+
 def gpu_mode() -> str:
     """How this process was told to treat GPUs."""
     value = os.environ.get("BIOAGENTS_GPUS", "").strip().lower()
@@ -272,6 +290,13 @@ class Sandbox:
         from docker.errors import DockerException
 
         choice = self.config.gpu_choice()
+        if choice == "auto" and _gpu_refused and "device_requests" in options:
+            self.gpu_in_use = False
+            return _create_and_start(
+                client,
+                self.config.image,
+                {k: v for k, v in options.items() if k != "device_requests"},
+            )
         try:
             return _create_and_start(client, self.config.image, options)
         except DockerException as exc:
@@ -290,6 +315,7 @@ class Sandbox:
                 "BIOAGENTS_GPUS=off to stop asking.",
                 exc,
             )
+            _remember_gpu_refusal()
             self.gpu_in_use = False
             return _create_and_start(
                 client,

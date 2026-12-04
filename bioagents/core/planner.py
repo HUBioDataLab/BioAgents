@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from bioagents.core.agent import DEFAULT_MAX_STEPS
 from bioagents.core.llm import Message, Usage, model_for
 from bioagents.core.plan import ALL_ROLES, ROLES, PlanError, TaskGraph, single_node_plan
 
@@ -70,11 +71,19 @@ Every agent writes and runs Python in a shared sandbox with the project's
 limited to a fixed tool list, so do not plan around tool availability.
 
 How to plan well:
-- Fewer nodes is better. If the task is one piece of work, emit ONE node. Do
-  not invent a research or planning step; every node costs a model call.
-- Split only where branches are genuinely independent, because independent
-  nodes run at the same time. Two lookups that feed one analysis is a good
-  plan; a chain of five is usually one node pretending to be five.
+- An agent gets {DEFAULT_MAX_STEPS} code cells to finish its node, and no
+  more. Size a node to fit: roughly one deliverable and one line of work. A
+  node that asks for four files and ten separate analyses does not fit, runs
+  out of cells, and reports nothing — not even the parts it finished.
+- Fewer nodes is better, but only down to that limit. If the task is one
+  piece of work, emit ONE node. Do not invent a research or planning step;
+  every node costs a model call.
+- Split where branches are genuinely independent, because independent nodes
+  run at the same time. Two lookups that feed one analysis is a good plan; a
+  chain of five is usually one node pretending to be five.
+- Ask for what was asked for. Do not expand "analyse this protein" into ten
+  named analyses the user never mentioned; that cost is real and it is spent
+  before anything is reported.
 - `deliverables` are glob patterns for files the node must leave in
   /workspace. The run is judged on those files. Declare them for any node
   that produces a result.

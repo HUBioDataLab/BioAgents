@@ -206,6 +206,19 @@ def test_the_prompt_argues_against_pointless_decomposition() -> None:
     assert "Fewer nodes is better" in PLANNER_SYSTEM
 
 
+def test_the_prompt_states_the_agents_real_step_budget() -> None:
+    """The planner must size a node to what an agent can actually finish.
+
+    Told only "fewer nodes is better", it packed a p53 request into one node
+    with four deliverables and ten analyses. The node ran out of cells and the
+    run reported nothing. A number the planner cannot see is a constraint it
+    cannot plan against, so it is interpolated rather than written out.
+    """
+    from bioagents.core.agent import DEFAULT_MAX_STEPS
+
+    assert f"{DEFAULT_MAX_STEPS} code cells" in PLANNER_SYSTEM
+
+
 def test_the_prompt_does_not_ask_for_a_reporting_node() -> None:
     # The run synthesizes its own answer; a reporting node is a wasted call.
     assert "Do not add a reporting node" in PLANNER_SYSTEM

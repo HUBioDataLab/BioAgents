@@ -135,6 +135,26 @@ def test_a_host_that_has_a_gpu_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None
     assert "device_requests" in containers.calls[0]
 
 
+def test_a_host_is_only_asked_for_a_gpu_it_does_not_have_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal costs a create, a failed start and a remove — per sandbox.
+
+    Whether the host can hand over a device is a property of the host, so a
+    plan with six nodes was paying for the same answer six times and logging
+    the same warning six times.
+    """
+    containers = _Containers(refuse_gpu=True)
+    _sandbox(monkeypatch, containers, "auto").start()
+    _sandbox(monkeypatch, containers, "auto").start()
+
+    # One refused attempt in total, not one per sandbox.
+    assert [c.asked_for_gpu for c in containers.removed] == [True]
+    # Three creates: the refused one, its fallback, and the second sandbox —
+    # which did not ask at all.
+    assert ["device_requests" in call for call in containers.calls] == [True, False, False]
+
+
 def test_the_container_left_by_a_refused_gpu_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Docker creates before it starts, so a failed start leaks a container."""
     containers = _Containers(refuse_gpu=True)
