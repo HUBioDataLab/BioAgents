@@ -238,7 +238,7 @@ def test_a_reply_without_code_is_corrected_rather_than_failed() -> None:
 
 
 def test_a_node_that_never_finishes_is_stopped_at_the_step_cap() -> None:
-    # A model stuck in a loop must cost bounded money.
+    # A model stuck in a loop must cost bounded money: three steps, three cells.
     chat = _Chat(["```python\nx = 1\n```"])
     sandbox = _Sandbox([_Exec(stdout="")])
 
@@ -246,7 +246,53 @@ def test_a_node_that_never_finishes_is_stopped_at_the_step_cap() -> None:
 
     assert not result.ok
     assert result.steps == 3
-    assert "all 3 steps" in result.summary
+    assert len(sandbox.ran) == 3
+
+
+def test_the_model_is_told_how_many_turns_are_left() -> None:
+    """Without this the cap is invisible and the agent walks into it.
+
+    A p53 run from the UI and the benchmark's ESM case both ended with every
+    file written and nothing reported, because the agent had no idea it was
+    on its last turn.
+    """
+    chat = _Chat(["```python\nx = 1\n```"])
+    CodeAgent(chat, _Sandbox([_Exec(stdout="done")]), max_steps=4).run(_node())
+
+    observations = [m.content for messages in chat.seen for m in messages if m.role == "user"]
+    assert any("[turn 1 of 4]" in text for text in observations)
+    # And the warning arrives in time to act on: two turns, not one.
+    assert any("2 turns left" in text for text in observations)
+    assert any("1 turn left" in text for text in observations)
+
+
+def test_running_out_of_turns_still_reports_what_was_done() -> None:
+    """The work is on disk either way; the question is whether anyone hears.
+
+    Reported as a failure — the node did not meet its contract — but with the
+    model's own account of what it achieved instead of a bare "used all N
+    steps", which is what the synthesizer then has to work from.
+    """
+    chat = _Chat(["```python\nx = 1\n```", "```python\nx = 1\n```", "Wrote /workspace/p53.fasta."])
+    result = CodeAgent(chat, _Sandbox([_Exec(stdout="")]), max_steps=2).run(_node())
+
+    assert not result.ok
+    assert "p53.fasta" in result.summary
+
+
+def test_the_salvage_turn_runs_no_code() -> None:
+    # It exists to report, not to sneak in a thirteenth cell.
+    chat = _Chat(["```python\nx = 1\n```", "```python\nprint('more work')\n```"])
+    sandbox = _Sandbox([_Exec(stdout="")])
+    CodeAgent(chat, sandbox, max_steps=1).run(_node())
+    assert len(sandbox.ran) == 1
+
+
+def test_a_node_out_of_time_does_not_get_a_salvage_turn() -> None:
+    # Out of time means out of time: no budget is left to spend on prose.
+    chat = _Chat(["```python\nx = 1\n```"])
+    CodeAgent(chat, _Sandbox([_Exec()]), max_steps=1).run(_node(), budget=0.0)
+    assert chat.seen == []
 
 
 def test_a_node_out_of_time_stops_without_another_model_call() -> None:

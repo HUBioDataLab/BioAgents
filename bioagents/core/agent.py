@@ -50,6 +50,18 @@ MAX_OBSERVATION_CHARS = 4000
 #: low enough that a model stuck in a loop costs bounded money.
 DEFAULT_MAX_STEPS = 12
 
+#: The least time a cell is worth starting with. A model call has just eaten
+#: most of what the node had, and the remainder can be a sliver: the
+#: benchmark's BLAST node wrote a cell, handed it 3.44 seconds, and had it
+#: killed mid-flight with the work half done. Stopping instead keeps the
+#: partial result and the honest reason.
+MIN_CELL_SEC = 15.0
+
+#: Steps left at which the agent is told to start closing. Two is enough to
+#: write a summary file and call final_answer; one is not, because the warning
+#: itself costs a turn.
+CLOSING_STEPS = 2
+
 _CODE_BLOCK = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 
 SYSTEM_PROMPT = """You are a computational biology agent working in a Python sandbox.
@@ -68,6 +80,11 @@ Available to you:
 - `/workspace`, a directory shared with every other agent on this task. Write
   every result there. Work that exists only in your output does not count.
 - `final_answer(value)`, which ends your turn and returns the result.
+
+You have a limited number of turns, and every observation tells you how many
+are left. A node that spends them all without calling `final_answer(...)`
+reports nothing at all, however much work is on disk — so the last thing you
+do is always `final_answer(...)`, even if the task is only partly done.
 
 Rules:
 - Call `final_answer(...)` as soon as the task is done. Do not keep exploring.
@@ -285,7 +302,7 @@ class CodeAgent:
             transcript.append(code)
 
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < MIN_CELL_SEC:
                 return self._stopped(node, "ran out of time", step, started, transcript)
 
             cell_started = time.monotonic()
@@ -303,10 +320,74 @@ class CodeAgent:
                     transcript=tuple(transcript),
                 )
 
-            messages.append(Message("user", observation))
+            messages.append(Message("user", observation + self._steps_left(step)))
 
+        # Spend one last turn asking for nothing but a final answer. Without
+        # it a node that has done the work and written the files reports
+        # nothing, which is how the benchmark's ESM case and a p53 run from
+        # the UI both became total losses with their deliverables on disk.
+        salvaged = self._last_call(node, messages, model, deadline, started)
+        if salvaged is not None:
+            return salvaged
         return self._stopped(
             node, f"used all {self.max_steps} steps", self.max_steps, started, transcript
+        )
+
+    def _steps_left(self, step: int) -> str:
+        """The turn counter the model needs to decide when to stop."""
+        left = self.max_steps - step
+        if left <= 0:
+            return ""
+        if left <= CLOSING_STEPS:
+            return (
+                f"\n\n[{left} turn{'s' if left > 1 else ''} left. Stop working now: "
+                "write what you have to /workspace and call final_answer(...) with a "
+                "summary of it. A node that runs out of turns reports nothing.]"
+            )
+        return f"\n\n[turn {step} of {self.max_steps}]"
+
+    def _last_call(
+        self,
+        node: Node,
+        messages: list[Message],
+        model: str,
+        deadline: float,
+        started: float,
+    ) -> AgentResult | None:
+        """One extra turn, for a final answer over work already done.
+
+        It is not a step: the cap exists to bound how much *work* a node does,
+        and this turn runs no code. It asks for a summary of what is on disk,
+        which is the difference between a partial result and none.
+        """
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        messages.append(
+            Message(
+                "user",
+                "You are out of turns. Reply with prose, not code: summarise what you "
+                "achieved, name the files you left in /workspace, and say plainly what "
+                "is missing. This is the only thing that will be reported.",
+            )
+        )
+        try:
+            reply = self.chat(messages, model=model, timeout=min(remaining, 120.0))
+        except Exception:
+            logger.exception("final-answer turn failed for node %s", node.id)
+            return None
+        self.usage.add(reply)
+        summary = (reply.text or "").strip()
+        if not summary:
+            return None
+        self._emit("thought", node_id=node.id, text=clip(summary, 500))
+        logger.info("node %s ran out of steps; salvaged a summary", node.id)
+        return AgentResult(
+            ok=False,
+            summary=clip(summary, 1500),
+            steps=self.max_steps,
+            elapsed_sec=time.monotonic() - started,
+            transcript=(),
         )
 
     @staticmethod
@@ -369,6 +450,7 @@ def code_executor(
 __all__ = [
     "DEFAULT_MAX_STEPS",
     "MAX_OBSERVATION_CHARS",
+    "MIN_CELL_SEC",
     "ROLE_NOTES",
     "SYSTEM_PROMPT",
     "AgentResult",
