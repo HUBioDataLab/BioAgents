@@ -57,6 +57,14 @@ DEFAULT_MAX_STEPS = 12
 #: partial result and the honest reason.
 MIN_CELL_SEC = 15.0
 
+#: Time held back from a node's budget so that whatever happens, there is
+#: still room to say what happened. A cell allowed to run to the deadline
+#: leaves none: the benchmark's BLAST node blocked on an NCBI queue for
+#: 3216s and the co-folding node on Boltz for 3357s, both were killed on
+#: the deadline, and both reported nothing at all with partial output on
+#: disk.
+REPORTING_RESERVE_SEC = 90.0
+
 #: Steps left at which the agent is told to start closing. Two is enough to
 #: write a summary file and call final_answer; one is not, because the warning
 #: itself costs a turn.
@@ -307,14 +315,32 @@ class CodeAgent:
 
             cell_started = time.monotonic()
             try:
-                result = self.sandbox.execute(code, budget=remaining)
-            finally:
-                # Recorded even when the cell is killed for outliving its
-                # budget, which raises. Skipping it filed a 56-minute
-                # co-folding cell as "3s sandbox" and put the rest under
-                # unaccounted time -- the one number that would have said
-                # where the hour went.
+                result = self.sandbox.execute(code, budget=self._cell_budget(remaining))
+            except Exception as exc:  # a sandbox may raise anything
+                # Not the end of the node. The exception used to travel to
+                # the scheduler, which failed the node outright, so a cell
+                # killed on the deadline threw away everything the agent
+                # had already achieved. Told what went wrong, it can spend
+                # the reserve reporting instead.
+                logger.warning("cell failed for node %s: %s", node.id, exc)
                 self.usage.add_sandbox(time.monotonic() - cell_started)
+                self._emit("output", node_id=node.id, step=step, text=clip(str(exc), 2000))
+                messages.append(
+                    Message(
+                        "user",
+                        f"The cell failed: {clip(str(exc), 1000)}\n\nAnything it wrote to "
+                        "/workspace before it stopped is still there. Do not retry the same "
+                        "thing: either take a cheaper route or report what you have with "
+                        "final_answer(...)." + self._steps_left(step),
+                    )
+                )
+                continue
+            # Recorded even when the cell is killed for outliving its
+            # budget, which raises. Skipping it filed a 56-minute
+            # co-folding cell as "3s sandbox" and put the rest under
+            # unaccounted time -- the one number that would have said
+            # where the hour went.
+            self.usage.add_sandbox(time.monotonic() - cell_started)
             observation = self._observe(result)
             self._emit("output", node_id=node.id, step=step, text=clip(observation, 2000))
 
@@ -339,6 +365,10 @@ class CodeAgent:
         return self._stopped(
             node, f"used all {self.max_steps} steps", self.max_steps, started, transcript
         )
+
+    def _cell_budget(self, remaining: float) -> float:
+        """How long one cell may run, keeping a reserve to report with."""
+        return max(MIN_CELL_SEC, remaining - REPORTING_RESERVE_SEC)
 
     def _steps_left(self, step: int) -> str:
         """The turn counter the model needs to decide when to stop."""

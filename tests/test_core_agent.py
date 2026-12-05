@@ -17,6 +17,7 @@ import pytest
 
 from bioagents.core.agent import (
     MAX_OBSERVATION_CHARS,
+    REPORTING_RESERVE_SEC,
     ROLE_NOTES,
     SYSTEM_PROMPT,
     CodeAgent,
@@ -345,6 +346,65 @@ def test_tokens_are_counted_across_steps() -> None:
     # Assert
     assert usage.calls == 2
     assert usage.total_tokens == 240
+
+
+def test_a_cell_that_fails_does_not_kill_the_node() -> None:
+    """A killed cell is news for the agent, not the end of the node.
+
+    The sandbox raises when a cell outlives its budget. That exception used
+    to travel all the way to the scheduler, which failed the node -- so the
+    BLAST case and the co-folding case each spent an hour, kept partial
+    output on disk, and reported nothing whatsoever. The agent can only
+    report what it is told about.
+    """
+
+    class _FailsOnce:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def execute(self, code: str, **kwargs: Any) -> _Exec:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Cell exceeded its 3216.24s budget")
+            return _Exec(status="final_answer", value="partial results")
+
+        @contextlib.contextmanager
+        def session(self) -> Iterator[Any]:
+            yield self
+
+    chat = _Chat(["```python\nblast()\n```", "```python\nfinal_answer('partial results')\n```"])
+
+    result = CodeAgent(chat, _FailsOnce()).run(_node())
+
+    assert result.ok
+    assert "partial" in result.summary
+    # The agent was told why, or it cannot report usefully.
+    assert "budget" in chat.seen[-1][-1].content
+
+
+def test_a_cell_is_never_handed_the_whole_node_budget() -> None:
+    """Something must be left over to report with.
+
+    A cell allowed to run until the deadline leaves no time for a summary,
+    so the node dies silently however much it achieved.
+    """
+
+    class _Recording:
+        def __init__(self) -> None:
+            self.budgets: list[float] = []
+
+        def execute(self, code: str, **kwargs: Any) -> _Exec:
+            self.budgets.append(kwargs["budget"])
+            return _Exec(status="final_answer", value=1)
+
+        @contextlib.contextmanager
+        def session(self) -> Iterator[Any]:
+            yield self
+
+    sandbox = _Recording()
+    CodeAgent(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox).run(_node(), budget=600.0)
+
+    assert sandbox.budgets[0] <= 600.0 - REPORTING_RESERVE_SEC
 
 
 def test_a_cell_killed_by_its_budget_still_counts_as_sandbox_time() -> None:
