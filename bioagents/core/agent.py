@@ -86,7 +86,7 @@ Available to you:
   you need: `biokit.chem`, `biokit.struct`, `biokit.dock`, `biokit.esm`,
   `biokit.fold`, `biokit.homology`,
   `biokit.data.pdb`, `biokit.data.chembl`, `biokit.data.uniprot`,
-  `biokit.data.blast`, `biokit.data.pubmed`.
+  `biokit.data.blast`, `biokit.data.pubmed`, `biokit.data.variants`.
 - rdkit, numpy, pandas, scikit-learn, torch, transformers, biopython, vina,
   meeko, gemmi, matplotlib.
 - `/workspace`, a directory shared with every other agent on this task. Write
@@ -182,9 +182,15 @@ ROLE_NOTES: dict[str, str] = {
         "silently invalidates a whole scan."
     ),
     "mutation_db": (
-        "Resolve the protein to a UniProt accession first, and carry the "
-        "isoform with it. Residue numbering that is not tied to a named "
-        "sequence makes every downstream position meaningless."
+        "Ask the databases, do not write your own HTTP. "
+        "biokit.data.variants.ClinVar().gene(symbol) is every clinical record "
+        "for a gene in one call, and variants.reported(records, changes) says "
+        "which of your substitutions are already known — including the ones "
+        "that are not, which is usually the answer. UniProt's mutagenesis and "
+        "natural-variant features are the curated half of the same question. "
+        "Resolve the protein to a UniProt accession first and carry the "
+        "isoform with it: residue numbering not tied to a named sequence "
+        "makes every downstream position meaningless."
     ),
     "verifier": (
         "Check the files, not the claims: open what was written and recompute "

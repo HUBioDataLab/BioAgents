@@ -161,3 +161,12 @@ biokit.data.pubmed.PubMed(cache_dir: 'Path | str | None' = None, *, api_key: 'st
     Client for NCBI E-utilities over PubMed.
 biokit.data.pubmed.parse_articles(xml_text: 'str') -> 'list[Article]'
     Parse an efetch PubMed XML document into :class:`Article` records.
+
+biokit.data.variants.ClinVar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None) -> 'None'
+    Client for ClinVar over NCBI E-utilities.
+biokit.data.variants.Variant(variation_id: 'str', accession: 'str' = '', title: 'str' = '', genes: 'tuple[str, ...]' = (), protein_changes: 'tuple[str, ...]' = (), significance: 'str' = '', review_status: 'str' = '', conditions: 'tuple[str, ...]' = (), variant_type: 'str' = '') -> None
+    One ClinVar record, reduced to what deciding about a mutation needs.
+biokit.data.variants.normalise_change(text: 'str') -> 'str'
+    Return *text* as a one-letter protein change, or ``""``.
+biokit.data.variants.reported(variants: 'Iterable[Variant]', changes: 'Sequence[str]') -> 'dict[str, tuple[Variant, ...]]'
+    Which of *changes* appear in *variants*, and in which records.
