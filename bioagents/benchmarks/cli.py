@@ -100,42 +100,66 @@ def _flush_if_open(stream: TextIO) -> None:
         return
 
 
+@dataclass
+class _Mirror:
+    """The file the console is being copied into, or None between cases.
+
+    One of these is shared by every tee for the life of the process, which
+    is what makes a stale tee harmless: it follows the current case instead
+    of holding a handle that has closed.
+    """
+
+    handle: TextIO | None = None
+
+
+_MIRROR = _Mirror()
+
+
+class _Tee:
+    """A console stream that also writes to whatever file *mirror* holds.
+
+    Logging handlers bind the object in sys.stderr when they are built, and
+    litellm builds its handler on first import -- which happens inside the
+    first case. A tee that owned its file would therefore leave every later
+    case's records writing into case one's closed file, where they raised
+    ValueError inside logging.emit and were lost. Owning only a reference
+    to the shared mirror means a handler bound in case one keeps working,
+    and its records land in the log of whichever case is running.
+    """
+
+    def __init__(self, console: TextIO, mirror: _Mirror) -> None:
+        self._console = console
+        self._mirror = mirror
+
+    def write(self, data: str) -> int:
+        _write_if_open(self._console, data)
+        handle = self._mirror.handle
+        if handle is not None:
+            _write_if_open(handle, data)
+        return len(data)
+
+    def flush(self) -> None:
+        _flush_if_open(self._console)
+        handle = self._mirror.handle
+        if handle is not None:
+            _flush_if_open(handle)
+
+
 @contextlib.contextmanager
 def tee_stdout(path: Path) -> Iterator[None]:
     """Mirror stdout and stderr into *path* while leaving the console intact."""
-
-    class _Tee:
-        """Write to every stream that is still open.
-
-        The file below closes when the case ends, but logging handlers
-        configured during the case keep a reference to this object and the
-        sandbox's reader threads emit records a few milliseconds later. The
-        mirror going away is not a reason to lose the console line, nor to
-        print a logging traceback per late record -- which is what a
-        three-case run did, once per thread, after every case.
-        """
-
-        def __init__(self, *streams: TextIO) -> None:
-            self._streams = streams
-
-        def write(self, data: str) -> int:
-            for stream in self._streams:
-                _write_if_open(stream, data)
-            return len(data)
-
-        def flush(self) -> None:
-            for stream in self._streams:
-                _flush_if_open(stream)
-
     path.parent.mkdir(parents=True, exist_ok=True)
     original_out, original_err = sys.stdout, sys.stderr
     with path.open("w", encoding="utf-8") as handle:
-        sys.stdout = _Tee(original_out, handle)
-        sys.stderr = _Tee(original_err, handle)
+        previous = _MIRROR.handle
+        _MIRROR.handle = handle
+        sys.stdout = _Tee(original_out, _MIRROR)
+        sys.stderr = _Tee(original_err, _MIRROR)
         try:
             yield
         finally:
             sys.stdout, sys.stderr = original_out, original_err
+            _MIRROR.handle = previous
 
 
 def select_use_cases(all_cases: Sequence[UseCase], case_ids: Sequence[str]) -> list[UseCase]:

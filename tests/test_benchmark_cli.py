@@ -217,6 +217,24 @@ class TestTeeStdout:
             print("hello")
         assert "hello" in log.read_text(encoding="utf-8")
 
+    def test_a_handler_bound_in_one_case_writes_into_the_next(self, tmp_path: Path) -> None:
+        """The bug a three-case run exposed, and the reason it lost its logs.
+
+        litellm builds its logging handler on first import, which happens
+        inside the first case, so the handler binds that case's stdout and
+        keeps it for the life of the process. Every later record then went
+        to a closed file: ValueError inside logging.emit, record lost.
+        """
+        first, second = tmp_path / "one.log", tmp_path / "two.log"
+        with cli.tee_stdout(first):
+            bound = sys.stdout  # what the handler captures, once, here
+
+        with cli.tee_stdout(second):
+            bound.write("a record from the second case\n")
+
+        assert "a record from the second case" in second.read_text(encoding="utf-8")
+        assert "a record from the second case" not in first.read_text(encoding="utf-8")
+
     def test_a_late_write_does_not_raise(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
