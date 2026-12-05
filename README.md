@@ -403,7 +403,7 @@ perf | ci`.
 | Name | GitHub |
 | --- | --- |
 | Mert Ergun | [@mert-ergun](https://github.com/mert-ergun) |
-| Doğukan Dinç Oğuz | [@dogukandincoguz](https://github.com/dogukandincoguz) |
+| Doğukan Dinçoğuz | [@dogukandincoguz](https://github.com/dogukandincoguz) |
 
 ## License
 
