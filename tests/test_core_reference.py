@@ -143,3 +143,52 @@ class TestAClassListsItsMethods:
 
         assert "BlastJob.expired" in text
         assert "BlastJob.stalled" in text
+
+
+class TestThePlannerIsToldWhatExists:
+    """A plan that names a deliverable the library cannot make costs a node.
+
+    The planner is told "do not plan around tool availability", which keeps
+    it from under-planning but also leaves it library-blind. Asked to dock
+    ChEMBL actives, it made a 3-D SDF a deliverable; `biokit.dock` builds a
+    conformer from SMILES in one call, so the agent spent eight of its
+    eleven cells fetching and repairing ChEMBL SDF records it did not need.
+
+    One line per module, not a signature list: what exists is the planner's
+    business, how to call it is the executor's.
+    """
+
+    def test_every_module_appears_once(self) -> None:
+        from bioagents.core.reference import capability_digest
+
+        digest = capability_digest()
+
+        for module in REFERENCED_MODULES:
+            assert digest.count(module) == 1, module
+
+    def test_each_line_says_what_the_module_is_for(self) -> None:
+        from bioagents.core.reference import capability_digest
+
+        for line in capability_digest().splitlines():
+            if not line.startswith("  biokit."):
+                continue
+            _, _, summary = line.partition(" -- ")
+            assert len(summary.strip()) > 20, line
+
+    def test_it_stays_an_index_rather_than_a_second_reference(self) -> None:
+        from bioagents.core.reference import api_reference, capability_digest
+
+        assert len(capability_digest()) < len(api_reference()) / 8
+
+    def test_the_planner_prompt_carries_it(self) -> None:
+        from bioagents.core.planner import PLANNER_SYSTEM
+        from bioagents.core.reference import capability_digest
+
+        assert capability_digest() in PLANNER_SYSTEM
+
+    def test_docking_says_it_starts_from_smiles(self) -> None:
+        """The exact fact whose absence cost the benchmark eight cells."""
+        from bioagents.core.reference import capability_digest
+
+        line = next(ln for ln in capability_digest().splitlines() if "biokit.dock" in ln)
+        assert "SMILES" in line

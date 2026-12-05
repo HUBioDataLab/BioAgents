@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from bioagents.core.agent import DEFAULT_MAX_STEPS
 from bioagents.core.llm import Message, Usage, model_for
 from bioagents.core.plan import ALL_ROLES, ROLES, PlanError, TaskGraph, single_node_plan
+from bioagents.core.reference import capability_digest
 
 if TYPE_CHECKING:
     from bioagents.core.blackboard import Blackboard
@@ -42,6 +43,12 @@ _ROLE_GROUPS: dict[str, str] = {
     "retrieve": "fetching data from outside",
     "assure": "checking what others produced",
 }
+
+#: What the library does, a line per module. The planner is told not to
+#: plan around tool availability, which also left it blind to what biokit
+#: already makes in one call -- so it named deliverables an agent then
+#: spent most of its cells building by hand.
+_CAPABILITIES = capability_digest()
 
 _ROLE_TABLE = "\n".join(
     f"  {_ROLE_GROUPS[tier] + ':':<32}{', '.join(ROLES[tier])}" for tier in _ROLE_GROUPS
@@ -68,7 +75,9 @@ is a grouping, never a value:
 
 Every agent writes and runs Python in a shared sandbox with the project's
 `biokit` library, rdkit, torch and a shared /workspace directory. They are not
-limited to a fixed tool list, so do not plan around tool availability.
+limited to a fixed tool list, so never leave work out for want of a tool.
+
+{_CAPABILITIES}
 
 How to plan well:
 - An agent gets {DEFAULT_MAX_STEPS} code cells to finish its node, and no

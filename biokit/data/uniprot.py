@@ -1,4 +1,4 @@
-"""UniProt access.
+"""UniProt access: sequences, features and the residues that bind a ligand.
 
 The salvaged tools this replaces passed *file paths* to one another — one tool
 wrote a features JSON, the next read it back to find binding sites. That shape

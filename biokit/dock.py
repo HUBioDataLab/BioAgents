@@ -1,4 +1,4 @@
-"""Molecular docking with AutoDock Vina.
+"""Molecular docking with AutoDock Vina, from a PDB block and SMILES.
 
 Benchmark task 2 — rank a set of molecules by predicted affinity against a
 target — never produced a ranked list. The previous docking path spread one

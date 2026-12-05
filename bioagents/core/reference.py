@@ -119,6 +119,33 @@ def _entries(module_name: str) -> list[str]:
     return lines
 
 
+DIGEST_HEADER = """What the sandbox's `biokit` library already does, one line per module. Name
+deliverables these can produce directly; an agent that has to build one of
+these by hand spends most of its cells on it."""
+
+
+def capability_digest() -> str:
+    """What exists, for the planner. Not how to call it: that is the executor's.
+
+    The planner is told not to plan around tool availability, which keeps it
+    from under-planning and also leaves it blind to the library. Asked to
+    dock ChEMBL actives it made a 3-D SDF a deliverable, because nothing
+    told it ``biokit.dock`` builds a conformer from SMILES; the agent then
+    spent eight of eleven cells fetching and repairing ChEMBL SDF records
+    that ``prepare_ligand`` made unnecessary.
+
+    Generated from the module docstrings, so a module that gains a
+    capability and says so in its summary line gains it here too.
+    """
+    lines = [DIGEST_HEADER]
+    for module_name in REFERENCED_MODULES:
+        module = importlib.import_module(module_name)
+        summary = _summary(module)
+        if summary:
+            lines.append(f"  {module_name} -- {summary}")
+    return "\n".join(lines)
+
+
 def build_api_reference() -> str:
     """Generate the reference from the installed biokit."""
     sections = [HEADER]
@@ -152,9 +179,11 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "DIGEST_HEADER",
     "HEADER",
     "REFERENCED_MODULES",
     "REFERENCE_PATH",
     "api_reference",
     "build_api_reference",
+    "capability_digest",
 ]

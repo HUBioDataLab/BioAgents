@@ -1,4 +1,4 @@
-"""ChEMBL access.
+"""ChEMBL access: target lookup, activity search, molecules and their SMILES.
 
 Two things are carried over from the previous client because they were real
 bugs found the hard way, and both silently returned *wrong* data rather than
