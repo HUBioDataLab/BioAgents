@@ -50,10 +50,19 @@ def test_a_summary_line_follows_each_signature() -> None:
 
 
 def test_the_reference_is_small_enough_to_prefix_every_prompt() -> None:
-    # It sits in the cacheable prefix of every agent in every run, so its size
-    # is paid once per cache miss rather than once per turn — but a reference
-    # that outgrew the task it describes would still be a bad trade.
-    assert len(api_reference()) < 20_000
+    """It sits in the cacheable prefix of every agent in every run.
+
+    So its size is paid once per cache miss rather than once per turn, and
+    the trade is against what not knowing a signature costs: a turn is a
+    model call, roughly two thousand output tokens at several times the
+    price of a cached input one, plus half a minute of wall clock. At the
+    benchmark's model this reference pays for itself if it saves one turn
+    in six calls, and listing a client's methods saves one per node.
+
+    A ceiling all the same: a reference that outgrew the library it
+    describes would be describing something else.
+    """
+    assert len(api_reference()) < 32_000
 
 
 def test_building_it_twice_gives_the_same_text() -> None:
@@ -84,3 +93,53 @@ def test_the_reference_comes_after_the_rules_so_the_prefix_stays_stable() -> Non
     from bioagents.core.agent import SYSTEM_PROMPT
 
     assert SYSTEM_PROMPT.index("Rules:") < SYSTEM_PROMPT.index("biokit.chem.scaffold_split(")
+
+
+class TestAClassListsItsMethods:
+    """A constructor alone is not an API.
+
+    The reference told agents that ``UniProt(cache_dir=None)`` exists and
+    nothing about ``get_sequence`` or ``binding_positions``, so a node that
+    needed them had no way to learn them but to spend a turn on
+    ``dir(obj)`` and ``inspect.signature``. The benchmark's retrieval and
+    literature nodes each spent exactly that turn, in a prompt that tells
+    them not to probe, because probing was the only route to the answer.
+    """
+
+    def test_a_clients_methods_are_in_the_text(self) -> None:
+        text = build_api_reference()
+
+        assert "UniProt.get_sequence" in text
+        assert "PubMed.summaries" in text
+        assert "ClinVar.gene" in text
+
+    def test_a_method_carries_its_real_signature(self) -> None:
+        text = build_api_reference()
+
+        line = next(line for line in text.splitlines() if "ClinVar.gene(" in line)
+        assert "symbol" in line and "max_records" in line
+
+    def test_a_method_carries_its_summary_line(self) -> None:
+        text = build_api_reference()
+        lines = text.splitlines()
+        index = next(i for i, line in enumerate(lines) if "Blast.submit(" in line)
+
+        assert lines[index + 1].strip()
+
+    def test_private_methods_are_left_out(self) -> None:
+        assert "._identified" not in build_api_reference()
+
+    def test_inherited_object_methods_are_left_out(self) -> None:
+        """__init__ is the class's own signature and is already shown."""
+        text = build_api_reference()
+
+        assert ".__init__(" not in text
+        assert ".__eq__(" not in text
+
+    def test_a_dataclasss_properties_are_named(self) -> None:
+        """`job.expired` reads like an attribute and is computed; an agent
+        that cannot see it writes the computation again."""
+        text = build_api_reference()
+
+        assert "BlastJob.expired" in text
+        assert "BlastJob.stalled" in text

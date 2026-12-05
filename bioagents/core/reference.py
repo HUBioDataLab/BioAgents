@@ -44,6 +44,62 @@ HEADER = """# biokit, this project's library. These signatures are real: call th
 # written rather than guessing, and do not reimplement what is listed here."""
 
 
+def _signature(obj: object) -> str:
+    try:
+        return str(inspect.signature(obj))  # type: ignore[arg-type]
+    except (TypeError, ValueError):  # C-level or otherwise unintrospectable
+        return "(...)"
+
+
+def _summary(obj: object) -> str:
+    return (inspect.getdoc(obj) or "").strip().split("\n")[0]
+
+
+def _described(label: str, obj: object, lines: list[str], *, indent: str = "") -> None:
+    lines.append(f"{indent}{label}{_signature(obj)}")
+    summary = _summary(obj)
+    if summary:
+        lines.append(f"{indent}    {summary}")
+
+
+def _members(klass: type, class_label: str) -> list[str]:
+    """Every public method and property of *klass*, with its signature.
+
+    A constructor alone is not an API. Listing ``UniProt(cache_dir=None)``
+    and nothing else left an agent no way to learn ``get_sequence`` but to
+    spend a turn on ``dir()`` and ``inspect.signature`` -- which the prompt
+    forbids, and which the benchmark's nodes did anyway, because it was the
+    only route to the answer.
+
+    Properties are named with their return type rather than a call
+    signature: ``job.expired`` reads like an attribute, is computed, and an
+    agent that cannot see it writes the computation again.
+    """
+    lines: list[str] = []
+    for name, member in sorted(vars(klass).items()):
+        if name.startswith("_"):
+            continue
+        if isinstance(member, property):
+            getter = member.fget
+            returns = ""
+            if getter is not None:
+                annotation = inspect.signature(getter).return_annotation
+                if annotation is not inspect.Signature.empty:
+                    returns = f" -> {annotation}"
+            lines.append(f"    {class_label}.{name}{returns}  (property)")
+            summary = _summary(member)
+            if summary:
+                lines.append(f"        {summary}")
+            continue
+        callable_member = (
+            member.__func__ if isinstance(member, classmethod | staticmethod) else member
+        )
+        if not callable(callable_member):
+            continue
+        _described(f"{class_label}.{name}", callable_member, lines, indent="    ")
+    return lines
+
+
 def _entries(module_name: str) -> list[str]:
     """One signature, and its summary line, for each public callable."""
     module = importlib.import_module(module_name)
@@ -57,14 +113,9 @@ def _entries(module_name: str) -> list[str]:
             continue
         if not (inspect.isfunction(obj) or inspect.isclass(obj)):
             continue
-        try:
-            signature = str(inspect.signature(obj))
-        except (TypeError, ValueError):  # C-level or otherwise unintrospectable
-            signature = "(...)"
-        lines.append(f"{module_name}.{name}{signature}")
-        summary = (inspect.getdoc(obj) or "").strip().split("\n")[0]
-        if summary:
-            lines.append(f"    {summary}")
+        _described(f"{module_name}.{name}", obj, lines)
+        if inspect.isclass(obj):
+            lines.extend(_members(obj, name))
     return lines
 
 
