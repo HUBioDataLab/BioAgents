@@ -11,15 +11,19 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 from bioagents.sandbox import container as mod
-from bioagents.sandbox.container import Sandbox, SandboxConfig, SandboxError, free_port
+from bioagents.sandbox.container import (
+    TOOLBOX_MOUNT,
+    Sandbox,
+    SandboxConfig,
+    SandboxError,
+    free_port,
+)
 
 
 class _FakeContainer:
@@ -249,7 +253,7 @@ def test_no_workspace_means_no_workspace_mount(
     fake = _install(monkeypatch, _FakeContainer(["REPL_READY"]))
     Sandbox(SandboxConfig(model_cache=tmp_path)).start()
     binds = {v["bind"] for v in fake.run_kwargs["volumes"].values()}
-    assert binds == {mod.MODEL_CACHE_MOUNT}
+    assert binds == {mod.MODEL_CACHE_MOUNT, mod.TOOLBOX_MOUNT}
 
 
 def test_model_weights_are_cached_on_the_host(
@@ -423,3 +427,39 @@ def test_an_explicit_user_is_honoured() -> None:
 
     # Act / Assert
     assert config.host_config(host_port=9000)["user"] == "1000:1000"
+
+
+class TestToolboxMount:
+    """The library the agents extend must outlive the container.
+
+    A tool published during a run is written inside the sandbox. Without a
+    mount it dies with the container, so the next run re-derives it -- which
+    is the cost the toolbox exists to remove.
+    """
+
+    def test_the_toolbox_is_mounted_writable(self, tmp_path: Path) -> None:
+        config = SandboxConfig(toolbox=tmp_path / "toolbox")
+
+        volumes = config.host_config(host_port=1)["volumes"]
+
+        assert volumes[str((tmp_path / "toolbox").resolve())] == {
+            "bind": TOOLBOX_MOUNT,
+            "mode": "rw",
+        }
+
+    def test_the_toolbox_is_importable_inside(self, tmp_path: Path) -> None:
+        """Its parent goes on PYTHONPATH, so `import toolbox.x` resolves."""
+        config = SandboxConfig(toolbox=tmp_path / "toolbox")
+
+        environment = config.host_config(host_port=1)["environment"]
+
+        assert TOOLBOX_MOUNT in environment["BIOAGENTS_TOOLBOX"]
+        assert str(Path(TOOLBOX_MOUNT).parent) in environment["PYTHONPATH"]
+
+    def test_the_directory_is_made_on_the_host(self, tmp_path: Path) -> None:
+        """Docker would create a bind source as root; the container is not."""
+        config = SandboxConfig(toolbox=tmp_path / "toolbox")
+
+        config.host_config(host_port=1)
+
+        assert (tmp_path / "toolbox").is_dir()

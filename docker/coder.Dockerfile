@@ -68,7 +68,7 @@ RUN mkdir -p /opt/boltz-cache
 # silence means dead and only the budget cuts a live cell short.
 COPY bioagents/sandbox/repl/protocol.py bioagents/sandbox/repl/server.py /opt/repl/
 RUN python -c "import sys; sys.path.insert(0, '/opt/repl'); import server" \
-    && python -c "import sys; sys.path.insert(0, '/opt/biokit'); import biokit.chem, biokit.struct, biokit.dock, biokit.fold"
+    && python -c "import sys; sys.path.insert(0, '/opt/biokit'); import biokit.chem, biokit.struct, biokit.dock, biokit.fold, biokit.toolbox"
 
 EXPOSE 8899
 CMD ["python", "/opt/repl/server.py"]

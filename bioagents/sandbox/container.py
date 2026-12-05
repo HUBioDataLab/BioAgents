@@ -58,6 +58,16 @@ MODEL_CACHE_ENVIRONMENT = {
     "TORCH_HOME": f"{MODEL_CACHE_MOUNT}/torch",
 }
 
+#: Where the agents' own library is mounted. Its parent goes on PYTHONPATH,
+#: so a tool published during a run imports as ``toolbox.<name>`` -- and,
+#: because the directory lives on the host, so does the next run's.
+TOOLBOX_MOUNT = "/opt/toolbox/toolbox"
+
+#: The host directory holding it, shared by every run.
+DEFAULT_TOOLBOX = Path(
+    os.environ.get("BIOAGENTS_TOOLBOX") or Path.home() / ".cache" / "bioagents" / "toolbox"
+)
+
 #: The port the in-container REPL listens on.
 REPL_PORT = 8899
 
@@ -153,6 +163,11 @@ class SandboxConfig:
     #: mounted at :data:`MODEL_CACHE_MOUNT`. ``None`` uses
     #: :data:`DEFAULT_MODEL_CACHE`; pass a path to isolate a run's downloads.
     model_cache: Path | str | None = None
+
+    #: Host directory of the library the agents write for themselves,
+    #: mounted at :data:`TOOLBOX_MOUNT`. ``None`` uses
+    #: :data:`DEFAULT_TOOLBOX`.
+    toolbox: Path | str | None = None
     #: ``"auto"``, ``"on"``, ``"off"``, or a bool for either end. Default
     #: ``None`` reads ``BIOAGENTS_GPUS``, which defaults to ``auto``.
     #:
@@ -175,6 +190,25 @@ class SandboxConfig:
             return "on" if self.gpus else "off"
         choice = self.gpus.strip().lower()
         return choice if choice in GPU_MODES else "auto"
+
+    def _toolbox_environment(self) -> dict[str, str]:
+        """Point the sandbox at the mounted toolbox and make it importable."""
+        parent = str(Path(TOOLBOX_MOUNT).parent)
+        existing = self.environment.get("PYTHONPATH", "/app:/opt/biokit")
+        return {
+            "BIOAGENTS_TOOLBOX": TOOLBOX_MOUNT,
+            "PYTHONPATH": f"{parent}:{existing}" if parent not in existing else existing,
+        }
+
+    def toolbox_dir(self) -> Path:
+        """The host directory for published tools, created if need be.
+
+        Made here rather than left to Docker, which would create a missing
+        bind source owned by root while the container runs as the caller.
+        """
+        directory = Path(self.toolbox or DEFAULT_TOOLBOX).resolve()
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
 
     def model_cache_dir(self) -> Path:
         """The host directory weights are cached in, created if missing.
@@ -203,6 +237,8 @@ class SandboxConfig:
             volumes[str(workspace)] = {"bind": WORKSPACE_MOUNT, "mode": "rw"}
         cache = self.model_cache_dir()
         volumes[str(cache)] = {"bind": MODEL_CACHE_MOUNT, "mode": "rw"}
+        tools = self.toolbox_dir()
+        volumes[str(tools)] = {"bind": TOOLBOX_MOUNT, "mode": "rw"}
 
         options: dict[str, Any] = {
             "detach": True,
@@ -215,7 +251,11 @@ class SandboxConfig:
             "mem_limit": self.memory_limit,
             "nano_cpus": int(self.cpu_count * 1e9),
             "network_mode": self.network,
-            "environment": {**MODEL_CACHE_ENVIRONMENT, **self.environment},
+            "environment": {
+                **MODEL_CACHE_ENVIRONMENT,
+                **self._toolbox_environment(),
+                **self.environment,
+            },
             "user": self.runtime_user(),
         }
         if self.gpu_choice() != "off":

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from bioagents.core.llm import Message, Usage, model_for
 from bioagents.core.reference import api_reference
 from bioagents.core.scheduler import NodeResult
+from biokit import toolbox
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -106,6 +107,13 @@ Rules:
   version banners, no mirror lists or fallback chains for a source that has
   not failed yet, no reproduction script, no report file unless one was
   asked for. Add a fallback when something actually fails, not before.
+- If you work something out that the next run would have to work out again
+  — a conversion, a cleanup, a wrapper that turns a raw result into the
+  table everyone wants — publish it:
+  `from biokit.toolbox import publish; publish(name, source, test)`.
+  It is kept only if the test passes in a fresh interpreter, so the tool
+  must stand on its own: no name from this notebook, every import inside
+  it. Publish after the work is done and proven, never instead of doing it.
 - If a cell raises, fix only what the traceback names. Resend the failing
   part, not the whole cell.
 """
@@ -114,6 +122,26 @@ Rules:
 #: prompt stays a stable prefix: nothing per-run goes in front of it, and
 #: providers can cache it across every agent in every run.
 SYSTEM_PROMPT += "\n" + api_reference()
+
+
+def system_prompt() -> str:
+    """The system prompt, with whatever the agents have published so far.
+
+    The learned part goes last and nowhere else. It changes as the library
+    grows, and everything in front of it is a prefix the provider has
+    already cached — over 60% of the benchmark's input tokens were cache
+    hits, which is a discount worth protecting.
+    """
+    learned = toolbox.reference()
+    if not learned:
+        return SYSTEM_PROMPT
+    return (
+        SYSTEM_PROMPT
+        + "\n\n# Tools agents published earlier, already tested. Prefer them to\n"
+        + "# writing the same thing again.\n"
+        + learned
+    )
+
 
 ROLE_NOTES: dict[str, str] = {
     "docking": (
@@ -260,7 +288,7 @@ class CodeAgent:
         previous prompts did, defeats caching on every single call.
         """
         note = ROLE_NOTES.get(node.role, "")
-        system = SYSTEM_PROMPT + (f"\nFor this role specifically: {note}\n" if note else "")
+        system = system_prompt() + (f"\nFor this role specifically: {note}\n" if note else "")
 
         parts = [f"Task: {node.goal}"]
         if node.deliverables:
@@ -495,4 +523,5 @@ __all__ = [
     "clip",
     "code_executor",
     "extract_code",
+    "system_prompt",
 ]
