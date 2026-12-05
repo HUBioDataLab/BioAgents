@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -208,21 +208,57 @@ def _confidence(directory: Path, name: str) -> dict[str, float]:
     return {k: float(v) for k, v in payload.items() if isinstance(v, int | float)}
 
 
+#: Where the triangle-kernel wheels put their shared library. The loader is
+#: not told about it, so Boltz's own subprocess has to be.
+_OPS_LIB = Path("lib/python3.12/site-packages/cuequivariance_ops/lib")
+
+
 @lru_cache(maxsize=1)
 def _kernels_available() -> bool:
     """Whether Boltz's accelerated triangle kernels can actually be used.
 
-    On a GPU Boltz calls ``cuequivariance_ops_torch`` and does not degrade
-    when it is absent: it raises, mid-prediction, after the MSA is already
-    paid for. The package is not on PyPI, so a perfectly good GPU image can
-    be without it -- as ours was, which cost benchmark task 1 two runs and
-    two hours for a prediction that never started.
+    Asked of the Boltz virtualenv, not this one. Boltz runs in its own
+    environment; importing the package here would answer a question nobody
+    asked, always with "no", and switch the fast path off on exactly the
+    machines that have it.
+
+    Without the kernels Boltz does not degrade -- it raises mid-prediction,
+    after the MSA is already paid for -- and the slow path does not finish
+    a 329-residue co-fold in 50 minutes, measured.
     """
     try:
-        import cuequivariance_ops_torch  # noqa: F401
-    except Exception:
+        finished = subprocess.run(  # nosec B603 - fixed argv
+            [
+                str(VENV_ROOT / "boltz" / "bin" / "python"),
+                "-c",
+                "import cuequivariance_ops_torch",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            check=False,
+            env=_boltz_environment(dict(os.environ)),
+        )
+    except (OSError, subprocess.SubprocessError):
         return False
-    return True
+    return finished.returncode == 0
+
+
+def _boltz_environment(base: Mapping[str, str], *, venv_root: Path | None = None) -> dict[str, str]:
+    """*base* with the kernel wheels' shared library made findable.
+
+    Their wheel ships ``libcue_ops.so`` under the package rather than
+    anywhere the dynamic loader looks, and declares a dependency on
+    cuda-toolkit that conflicts with the CUDA runtime torch already
+    bundles. Installed without that dependency, all it needs is the path.
+    """
+    environment = dict(base)
+    library = (venv_root or VENV_ROOT) / "boltz" / _OPS_LIB
+    if not library.is_dir():
+        return environment
+    existing = environment.get("LD_LIBRARY_PATH", "")
+    environment["LD_LIBRARY_PATH"] = f"{library}:{existing}" if existing else str(library)
+    return environment
 
 
 def _predict_command(
@@ -355,6 +391,7 @@ def cofold(
                 timeout=timeout_sec,
                 check=False,
                 cwd=staging,
+                env=_boltz_environment(dict(os.environ)),
             )
         except subprocess.TimeoutExpired as error:
             raise FoldError(f"boltz predict did not finish in {timeout_sec:.0f}s") from error

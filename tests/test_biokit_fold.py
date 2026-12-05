@@ -9,8 +9,8 @@ and what it does with what Boltz leaves behind.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -129,6 +129,9 @@ def on_a_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         fold, "available", lambda: fold.Capability(boltz=True, gpu=True, version="2.2.1")
     )
     monkeypatch.setenv("BOLTZ_CACHE", str(tmp_path / "weights"))
+    # Pinned, so these tests exercise the wrapper rather than this machine's
+    # Boltz venv -- the kernel probe shells out, and `_Boltz` below is not it.
+    monkeypatch.setattr(fold, "_kernels_available", lambda: True)
 
 
 def test_a_successful_run_returns_the_structure_and_its_confidence(
@@ -247,12 +250,73 @@ class TestKernels:
             Path("spec.yaml"), Path("/out"), Path("/cache")
         )
 
-    def test_the_check_does_not_raise_when_torch_is_absent(
+    def test_the_check_asks_the_venv_that_actually_runs_boltz(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """It is asked on hosts without CUDA at all, and must answer no."""
+        """Boltz runs in its own environment, not the agent's.
+
+        Importing the package here answers a question nobody asked: the
+        agent's venv never has it and Boltz's may. Checked in the wrong
+        interpreter the answer is always no, so the fast path would be
+        switched off on exactly the machines that have it.
+        """
+        seen: list[list[str]] = []
+
+        def _fake_run(command, **kwargs):  # type: ignore[no-untyped-def]
+            seen.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
         fold._kernels_available.cache_clear()
-        monkeypatch.setitem(sys.modules, "cuequivariance_ops_torch", None)
+        monkeypatch.setattr(fold.subprocess, "run", _fake_run)
+
+        assert fold._kernels_available() is True
+        assert str(fold.VENV_ROOT / "boltz" / "bin" / "python") == seen[0][0]
+        fold._kernels_available.cache_clear()
+
+    def test_the_check_answers_no_when_the_import_fails(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fold._kernels_available.cache_clear()
+        monkeypatch.setattr(
+            fold.subprocess,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="no module"),
+        )
 
         assert fold._kernels_available() is False
         fold._kernels_available.cache_clear()
+
+    def test_the_check_survives_a_missing_interpreter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Asked on a host with no Boltz at all, it must answer, not raise."""
+        fold._kernels_available.cache_clear()
+        monkeypatch.setattr(
+            fold.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError())
+        )
+
+        assert fold._kernels_available() is False
+        fold._kernels_available.cache_clear()
+
+
+class TestKernelLibraryPath:
+    def test_the_ops_library_is_put_on_the_path_when_present(self, tmp_path: Path) -> None:
+        """Its wheel ships libcue_ops.so somewhere the loader does not look."""
+        lib = tmp_path / "boltz" / "lib" / "python3.12" / "site-packages"
+        (lib / "cuequivariance_ops" / "lib").mkdir(parents=True)
+
+        env = fold._boltz_environment({"PATH": "/usr/bin"}, venv_root=tmp_path)
+
+        assert str(lib / "cuequivariance_ops" / "lib") in env["LD_LIBRARY_PATH"]
+        assert env["PATH"] == "/usr/bin"
+
+    def test_an_existing_library_path_is_kept(self, tmp_path: Path) -> None:
+        lib = tmp_path / "boltz" / "lib" / "python3.12" / "site-packages"
+        (lib / "cuequivariance_ops" / "lib").mkdir(parents=True)
+
+        env = fold._boltz_environment({"LD_LIBRARY_PATH": "/already/here"}, venv_root=tmp_path)
+
+        assert "/already/here" in env["LD_LIBRARY_PATH"]
+
+    def test_nothing_is_added_when_the_library_is_not_installed(self, tmp_path: Path) -> None:
+        assert "LD_LIBRARY_PATH" not in fold._boltz_environment({}, venv_root=tmp_path)
