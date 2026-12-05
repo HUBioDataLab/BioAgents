@@ -71,6 +71,7 @@ dependencies = [
 [project.scripts]
 bioagents-web = "bioagents.server.__main__:main"
 bioagents-bench = "bioagents.benchmarks.cli:main"
+bioagents-table = "bioagents.benchmarks.summarise:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
