@@ -346,39 +346,47 @@ tests/
 ## Benchmark
 
 Seven tasks, scored on deliverables that exist on disk rather than on prose
-that sounds finished. Wall clock, against the same model for every v2 run
-(`z-ai/glm-5.3-flash` through OpenRouter):
+that sounds finished. Both systems run the same model through OpenRouter
+(`z-ai/glm-5.3-flash`), so wall clock and dollars compare directly:
 
-| Task | v1 | OpenCode | v2 |
-| --- | --- | --- | --- |
-| 1. 4GV1 ligand RMSD | partial, 1787 s | complete, 502 s | partial, **261 s** |
-| 2. AKT1 docking | partial, 3033 s | complete, 1598 s | **complete, 624 s** |
-| 3. MPXV target selection | timeout, 3622 s | complete, 22775 s | partial, 3333 s |
-| 4. CDK2 ESM-1b scan | complete, 3308 s | complete, 263 s | failed, 2649 s |
-| 5. Capivasertib analogues | timeout, 3609 s | complete, 3155 s | **complete, 126 s** |
-| 6. BBBP classification | complete, 474 s | complete, 195 s | **complete, 173 s** |
-| 7. ESOL regression | complete, 1144 s | complete, 152 s | **complete, 85 s** |
+| Task | v1 | OpenCode | v2 | OpenCode $ | v2 $ |
+| --- | --- | --- | --- | --- | --- |
+| 1. 4GV1 ligand RMSD | partial, 1787 s | complete, 502 s | incomplete, 3316 s | $0.0847 | **$0.0109** |
+| 2. AKT1 docking | partial, 3033 s | complete, 1598 s | **complete, 624 s** | $0.1447 | **≤$0.0348** |
+| 3. MPXV target selection | timeout, 3622 s | complete, 22775 s | incomplete, 3634 s | $0.2987 | **$0.0272** |
+| 4. CDK2 ESM-1b scan | complete, 3308 s | complete, 263 s | **complete, 646 s** | **$0.0397** | $0.0491 |
+| 5. Capivasertib analogues | timeout, 3609 s | complete, 3155 s | **complete, 126 s** | $0.2448 | **≤$0.0195** |
+| 6. BBBP classification | complete, 474 s | complete, 195 s | **complete, 173 s** | $0.0290 | **≤$0.0101** |
+| 7. ESOL regression | complete, 1144 s | complete, 152 s | **complete, 85 s** | $0.0242 | **≤$0.0046** |
+| **All seven** | | | | **$0.8658** | **$0.1562** |
 
-Four complete, two partial, one failed — and on the four it completes it is
-faster than OpenCode on every one, by 1.1× to 25×. Where it still loses:
+Five complete, two incomplete, and the whole suite costs **5.5× less** than
+OpenCode — on the same model, with OpenCode's own prompt-cache discount
+applied to the 16.3M cached tokens its records show. A `≤` marks an upper
+bound: those four runs predate cost tracking, so every input token is priced
+as fresh. Tasks 1, 3 and 4 were measured on the GPU; the rest need none.
+Regenerate any of it with `bioagents-table runs/<dir>`.
 
-- **Task 4** is the step cap: the node did the work and ran out of turns
-  before reporting it. That is fixed (the agent is now told how many turns
-  it has and gets a reporting turn it cannot lose), but the table is from
-  the run before the fix and has not been re-measured.
-- **Tasks 1 and 4** want a GPU. The host has one; Docker cannot hand it over
-  without the NVIDIA container toolkit, so ESM-1b and Boltz run on the CPU.
-  See [GPUs](#gpus).
-- **Task 3** is an NCBI BLAST queue backlog, which cost OpenCode 6.3 hours
-  and costs this a one-hour budget.
+Where it wins, it wins on both axes at once: task 5 is 25× faster and 12×
+cheaper, task 3 costs a ninth of OpenCode's. Where it loses:
+
+- **Tasks 1 and 3** are an external service inside a one-hour cap. Task 1
+  waits on Boltz-2 co-folding (now real — see [GPUs](#gpus) — but it does not
+  finish in the budget); task 3 waits on an NCBI BLAST queue that cost
+  OpenCode 6.3 hours. OpenCode had no cap and reached a hosted co-folding
+  API. Both now report what they did achieve and name the files, rather
+  than dying silent with partial output on disk.
+- **Task 4** is 2.5× slower and slightly dearer. It is also the one the
+  rewrite rescued: it failed outright until agents were told how many turns
+  they had.
 
 Science, where both finished: v2's scaffold-split ESOL RMSE is 1.957 against
 OpenCode's 1.846, its random-split RMSE 1.243 against 1.358; BBBP scaffold
 AUROC 0.845 against 0.853. Comparable, not dominant.
 
-Tokens are the clearest margin. Task 6: **23,618** against OpenCode's
-626,085, every call counted on both sides. Task 2: 156,950 against
-2,742,371. Records of every run are kept under `runs/`.
+Tokens are the clearest margin: 1.0M across the suite against OpenCode's
+18.3M, every call counted on both sides. Records of every run are kept under
+`runs/`.
 
 ## Development
 
