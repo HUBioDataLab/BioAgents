@@ -78,6 +78,13 @@ POLL_BACKOFF = 1.5
 #: resumable job, not to win a staring contest.
 DEFAULT_WAIT_BUDGET = 600.0
 
+#: Queue time past which waiting is the wrong move, not a slow one. NCBI's
+#: queue has no upper bound: the benchmark's conservation node sat on it for
+#: 3409s of a one-hour budget and reported nothing, and the same search on
+#: another harness took 6.3 hours. Past this, an agent told only to keep
+#: waiting is being given advice that cannot succeed inside a run.
+STALLED_AFTER_SEC = 900.0
+
 #: NCBI keeps a finished RID retrievable for roughly 24 hours.
 RID_LIFETIME = 86_400.0
 
@@ -165,6 +172,15 @@ class BlastJob:
         """True once NCBI is likely to have discarded the RID."""
         return self.age > RID_LIFETIME
 
+    @property
+    def stalled(self) -> bool:
+        """True once this job has queued longer than a run can afford.
+
+        Distinct from :attr:`expired`: the job is alive and may yet finish,
+        but not in time to be part of this answer.
+        """
+        return not self.expired and self.age >= STALLED_AFTER_SEC
+
     def resume_hint(self) -> str:
         """A line to put in front of a model when a budget runs out.
 
@@ -175,12 +191,23 @@ class BlastJob:
                 f"BLAST job {self.rid} was submitted {self.age / 3600:.1f}h ago and NCBI "
                 "keeps a RID for only about 24h. This one is gone; resubmit the sequence."
             )
-        return (
+        resume = (
             f"BLAST job {self.rid} is {self.last_status} after {self.age:.0f}s "
             f"and {self.polls} poll(s). The RID stays valid at NCBI for about 24h: keep "
             "this job and call wait(job, budget=...) or check(job) in a later cell. "
             "Do NOT resubmit the sequence — that starts a second queue wait and "
             "discards the first."
+        )
+        if not self.stalled:
+            return resume
+        return (
+            resume + " This queue has now taken longer than a run lasts. If the "
+            "question is how similar some known sequences are — conservation "
+            "across named organisms, homologues within a set you can already "
+            "fetch — stop waiting and align them directly with "
+            "biokit.homology.search or biokit.homology.conservation, which "
+            "answer in seconds and never queue. Only a search of all of NCBI "
+            "needs this job."
         )
 
 
@@ -491,6 +518,11 @@ class Blast:
         while True:
             if deadline - self._clock() <= delay:
                 logger.debug("BLAST job %s still %s at budget", current.rid, current.last_status)
+                # Printed, not logged. An agent reads this cell's stdout and
+                # nothing else; advice left behind a method it has to think
+                # to call is advice it does not get, and the mistake that
+                # follows -- resubmitting -- costs a second queue wait.
+                print(current.resume_hint())
                 return current
 
             self._sleep(delay)

@@ -11,11 +11,13 @@ them. Everything here that asserts "the job comes back" is guarding that.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from biokit._http import USER_AGENT, HttpError
+from biokit.data import blast
 from biokit.data.blast import (
     MIN_POLL_INTERVAL,
     Blast,
@@ -250,6 +252,22 @@ def test_the_returned_job_tells_the_agent_to_resume_rather_than_resubmit() -> No
     assert "Do NOT resubmit" in hint
 
 
+def test_the_hint_is_printed_and_not_merely_available(capsys: pytest.CaptureFixture[str]) -> None:
+    """The model reads stdout, and nothing else.
+
+    Returning the job and keeping the advice behind a method the agent has
+    to think to call is advice it does not get: the benchmark's run held a
+    live RID, was told nothing, and resubmitted.
+    """
+    client, _, _ = _blast(submission=_submission(), statuses=["WAITING"])
+    job = client.submit("MKVLLASTPQR")
+
+    result = client.wait(job, budget=150)
+
+    assert isinstance(result, BlastJob)
+    assert "Do NOT resubmit" in capsys.readouterr().out
+
+
 def test_a_job_older_than_a_rid_lifetime_says_so_instead_of_promising_a_resume() -> None:
     # Arrange: NCBI drops a RID after about 24h, so "resume later" stops being
     # true and an agent needs to be told.
@@ -258,6 +276,41 @@ def test_a_job_older_than_a_rid_lifetime_says_so_instead_of_promising_a_resume()
     # Act / Assert
     assert stale.expired is True
     assert "resubmit the sequence" in stale.resume_hint()
+
+
+class TestAStalledQueue:
+    """A queue wait that has gone on long enough is a wrong turn, not a delay.
+
+    NCBI's queue has no upper bound. The benchmark's conservation node sat on
+    it for 3409s inside a one-hour budget and reported nothing; the same
+    search on another harness took 6.3 hours. Telling an agent only to "keep
+    waiting" is advice that cannot succeed, so past a point the job says what
+    else would answer the question.
+    """
+
+    def test_a_short_wait_still_says_resume(self) -> None:
+        fresh = BlastJob(rid="RID00001", submitted_at=time.time() - 60.0, rtoe=10)
+
+        assert fresh.stalled is False
+        assert "biokit.homology" not in fresh.resume_hint()
+
+    def test_a_long_wait_offers_the_alignment_route(self) -> None:
+        stuck = BlastJob(
+            rid="RID00002", submitted_at=time.time() - blast.STALLED_AFTER_SEC - 1.0, rtoe=10
+        )
+
+        hint = stuck.resume_hint()
+        assert stuck.stalled is True
+        assert "biokit.homology" in hint
+        # Still true, and still the mistake that costs the most.
+        assert "Do NOT resubmit" in hint
+
+    def test_an_expired_job_is_not_called_stalled(self) -> None:
+        """Gone is a different problem from slow, and has a different fix."""
+        gone = BlastJob(rid="RID00003", submitted_at=0.0, rtoe=10)
+
+        assert gone.stalled is False
+        assert "resubmit the sequence" in gone.resume_hint()
 
 
 # -- polling behaviour ---------------------------------------------------
