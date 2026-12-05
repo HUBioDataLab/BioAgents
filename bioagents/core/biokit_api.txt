@@ -155,6 +155,10 @@ biokit.homology.identity(query: 'str', subject: 'str') -> 'float'
 biokit.homology.search(query: 'str', subjects: 'Mapping[str, str]', *, min_identity: 'float' = 0.0, min_coverage: 'float' = 0.0) -> 'list[Alignment]'
     Align *query* against every subject, best first.
 
+biokit.data.pdb.Entity(entity_id: 'str', name: 'str', chains: 'tuple[str, ...]' = (), uniprot_ids: 'tuple[str, ...]' = (), organism: 'str' = '') -> None
+    A polymer in a structure, as the depositor annotated it.
+    Entity.render(self) -> 'str'
+        One line, ready to put in an answer.
 biokit.data.pdb.Ligand(residue_name: 'str', chain: 'str', residue_number: 'int', atom_count: 'int', atoms: 'tuple[tuple[str, float, float, float], ...]', elements: 'tuple[str, ...]' = ()) -> None
     A non-solvent HETATM group found in a structure.
     Ligand.heavy_atom_count -> int  (property)
@@ -175,6 +179,8 @@ biokit.data.pdb.Pdb(cache_dir: 'Path | str | None' = None) -> 'None'
         Return the canonical SMILES RCSB holds for a chemical component.
     Pdb.ligands(pdb_text: 'str', *, min_atoms: 'int' = 6) -> 'list[Ligand]'
         Return non-solvent HETATM groups, largest first.
+    Pdb.polymer_entities(self, pdb_id: 'str') -> 'list[Entity]'
+        Name each protein or nucleic acid in an entry, with its UniProt id.
     Pdb.save(self, pdb_id: 'str', directory: 'Path | str', *, fmt: 'str' = 'pdb') -> 'Path'
         Write a structure to ``<directory>/<PDB_ID>.<fmt>``, upper-cased; return it.
 biokit.data.pdb.element_of(atom_name: 'str') -> 'str'

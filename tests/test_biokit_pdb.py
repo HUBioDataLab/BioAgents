@@ -301,3 +301,78 @@ def test_save_says_in_its_first_line_what_it_names_the_file() -> None:
     # Assert
     assert "upper" in summary.lower()
     assert ".pdb" in summary or "<fmt>" in summary
+
+
+# -- what a structure actually is ---------------------------------------
+
+
+_ENTITY_PAYLOAD = {
+    "rcsb_polymer_entity": {"pdbx_description": "RAC-alpha serine/threonine-protein kinase"},
+    "rcsb_polymer_entity_container_identifiers": {
+        "uniprot_ids": ["P31749"],
+        "auth_asym_ids": ["A"],
+    },
+    "rcsb_entity_source_organism": [{"scientific_name": "Homo sapiens"}],
+}
+
+
+@pytest.fixture
+def annotated() -> Pdb:
+    client = Pdb()
+    client.http = _Recorder(  # type: ignore[assignment]
+        payloads={
+            "core/entry/": {
+                "rcsb_entry_container_identifiers": {"polymer_entity_ids": ["1"]},
+                "struct": {"title": "PKB alpha in complex with AZD5363"},
+            },
+            "core/polymer_entity/": _ENTITY_PAYLOAD,
+        }
+    )
+    return client
+
+
+class TestPolymerEntities:
+    """What protein a structure holds, from the depositor rather than a guess.
+
+    Task 1's agent read 4GV1's chain A sequence, decided from the glycine-rich
+    loop that it was "a CDK-family kinase, consistent with 4gv1 = CDK6", and
+    carried that into the Boltz run name and the final report. It is AKT1:
+    100% identity to P31749 over the fragment it eyeballed, 28% to CDK6. The
+    entry is titled "PKB alpha in complex with AZD5363" and names P31749 in
+    one call. Nothing was missing but the asking.
+    """
+
+    def test_it_names_the_protein(self, annotated: Pdb) -> None:
+        entities = annotated.polymer_entities("4gv1")
+
+        assert len(entities) == 1
+        assert entities[0].name == "RAC-alpha serine/threonine-protein kinase"
+
+    def test_it_carries_the_uniprot_accession(self, annotated: Pdb) -> None:
+        assert annotated.polymer_entities("4gv1")[0].uniprot_ids == ("P31749",)
+
+    def test_it_says_which_chains_the_entity_is(self, annotated: Pdb) -> None:
+        assert annotated.polymer_entities("4gv1")[0].chains == ("A",)
+
+    def test_it_carries_the_organism(self, annotated: Pdb) -> None:
+        assert annotated.polymer_entities("4gv1")[0].organism == "Homo sapiens"
+
+    def test_a_bad_identifier_is_refused_before_any_request(self, annotated: Pdb) -> None:
+        with pytest.raises(ValueError, match="not a PDB id"):
+            annotated.polymer_entities("hemoglobin")
+        assert annotated.http.calls == []  # type: ignore[attr-defined]
+
+    def test_an_entry_with_no_polymer_is_not_an_error(self) -> None:
+        """A structure can be nucleic acid or ligand only; that is an answer."""
+        client = Pdb()
+        client.http = _Recorder(payloads={"core/entry/": {}})  # type: ignore[assignment]
+
+        assert client.polymer_entities("1abc") == []
+
+    def test_it_renders_as_one_readable_line(self, annotated: Pdb) -> None:
+        """An agent puts this in its answer; it should not have to format it."""
+        rendered = annotated.polymer_entities("4gv1")[0].render()
+
+        assert "RAC-alpha serine/threonine-protein kinase" in rendered
+        assert "P31749" in rendered
+        assert "A" in rendered

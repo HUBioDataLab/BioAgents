@@ -102,6 +102,13 @@ Rules:
 - Call `final_answer(...)` as soon as the task is done. Do not keep exploring.
 - Write results to files under /workspace before calling final_answer.
 - Do not invent numbers. If a computation did not run, say so.
+- Do not name a protein, gene, organism or disease you have not looked
+  up. Recognising a motif in a sequence is a guess, and a confident
+  wrong one spreads: it names your files, the next node repeats it, and
+  it reaches the final answer unchallenged. The lookup is one call --
+  `biokit.data.pdb.Pdb().polymer_entities(pdb_id)` for a structure,
+  `biokit.homology.align` against a known sequence otherwise. Report
+  what you measured, and leave it unnamed rather than guessed.
 - Build on what is already there. The namespace and /workspace both persist,
   so a later cell continues from the last one: do not re-import, re-download
   or recompute anything that worked. Rewriting a working pipeline to change

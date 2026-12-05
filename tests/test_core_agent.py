@@ -649,3 +649,29 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         result = agent.run(_node(deliverables=("report.csv",)), budget=60.0)
 
         assert result.steps > 0
+
+
+class TestIdentityIsLookedUpNotRecognised:
+    """A confident wrong identification is worse than a slow run.
+
+    Task 1's agent read 4GV1 chain A, recognised a glycine-rich loop and
+    reported "a CDK-family kinase, consistent with 4gv1 = CDK6". It is AKT1
+    -- 100% identity to P31749 over the fragment it looked at, 28% to CDK6.
+    Nothing downstream questioned it: the claim named the Boltz run
+    (`cdk6_0xz`), was repeated by the next node, and reached the write-up.
+    Task 2's agent, on the same entry, called UniProt and got it right.
+    """
+
+    def test_the_rules_forbid_naming_what_was_not_looked_up(self) -> None:
+        from bioagents.core.agent import SYSTEM_PROMPT
+
+        # Wrapped across lines in the prompt, so compare on words.
+        rules = " ".join(SYSTEM_PROMPT[SYSTEM_PROMPT.index("Rules:") :].split()).lower()
+
+        assert "you have not looked up" in rules
+        assert "guess" in rules
+
+    def test_the_rule_names_the_call_that_answers_it(self) -> None:
+        from bioagents.core.agent import SYSTEM_PROMPT
+
+        assert "polymer_entities" in SYSTEM_PROMPT

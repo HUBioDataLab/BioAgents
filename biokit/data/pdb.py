@@ -102,6 +102,42 @@ def element_of(atom_name: str) -> str:
     return (head[0] if head else "C").upper()
 
 
+def _identifier(pdb_id: str) -> str:
+    """The four-character code, lower-cased, or a message naming the mistake."""
+    code = str(pdb_id).strip().lower()
+    if len(code) != 4 or not code.isalnum():
+        raise ValueError(f"{pdb_id!r} is not a PDB id (expected four characters, e.g. 4GV1)")
+    return code
+
+
+@dataclass(frozen=True)
+class Entity:
+    """A polymer in a structure, as the depositor annotated it.
+
+    The authoritative answer to "what protein is this?". Task 1's agent read
+    4GV1's chain A, recognised a glycine-rich loop, and reported "a CDK-family
+    kinase, consistent with 4gv1 = CDK6" -- which then named the Boltz run and
+    reached the final write-up. It is AKT1, and RCSB says so in one call.
+    """
+
+    entity_id: str
+    name: str
+    chains: tuple[str, ...] = ()
+    uniprot_ids: tuple[str, ...] = ()
+    organism: str = ""
+
+    def render(self) -> str:
+        """One line, ready to put in an answer."""
+        parts = [self.name or f"entity {self.entity_id}"]
+        if self.chains:
+            parts.append(f"chain{'s' if len(self.chains) > 1 else ''} {', '.join(self.chains)}")
+        if self.uniprot_ids:
+            parts.append(f"UniProt {', '.join(self.uniprot_ids)}")
+        if self.organism:
+            parts.append(self.organism)
+        return " | ".join(parts)
+
+
 @dataclass(frozen=True)
 class Ligand:
     """A non-solvent HETATM group found in a structure."""
@@ -180,9 +216,7 @@ class Pdb:
             pdb_id: Four-character identifier, case-insensitive.
             fmt: ``pdb`` or ``cif``. Large structures exist only as ``cif``.
         """
-        code = str(pdb_id).strip().lower()
-        if len(code) != 4 or not code.isalnum():
-            raise ValueError(f"{pdb_id!r} is not a PDB id (expected four characters, e.g. 4GV1)")
+        code = _identifier(pdb_id)
         if fmt not in ("pdb", "cif"):
             raise ValueError(f"fmt must be 'pdb' or 'cif', not {fmt!r}")
         try:
@@ -298,6 +332,42 @@ class Pdb:
         if not isinstance(data, dict):
             raise TypeError(f"Unexpected RCSB response for {pdb_id}")
         return data
+
+    def polymer_entities(self, pdb_id: str) -> list[Entity]:
+        """Name each protein or nucleic acid in an entry, with its UniProt id.
+
+        Ask this before saying what a structure is. Recognising a fold from
+        its sequence is a guess, and a confident wrong one propagates: it
+        names files, it reaches the write-up, and nothing downstream
+        questions it.
+
+        Returns:
+            One :class:`Entity` per polymer, or ``[]`` for an entry that has
+            none -- which is an answer, not a failure.
+        """
+        code = _identifier(pdb_id)
+        entry = self.entry_metadata(code)
+        identifiers = entry.get("rcsb_entry_container_identifiers") or {}
+        return [
+            self._entity(code, str(entity_id))
+            for entity_id in (identifiers.get("polymer_entity_ids") or [])
+        ]
+
+    def _entity(self, code: str, entity_id: str) -> Entity:
+        data = self.http.get_json(
+            f"https://{DATA_HOST}/rest/v1/core/polymer_entity/{code.upper()}/{entity_id}",
+            cache_ttl=2_592_000,
+        )
+        record = (data or {}).get("rcsb_polymer_entity") or {}
+        identifiers = (data or {}).get("rcsb_polymer_entity_container_identifiers") or {}
+        sources = (data or {}).get("rcsb_entity_source_organism") or []
+        return Entity(
+            entity_id=entity_id,
+            name=str(record.get("pdbx_description") or "").strip(),
+            chains=tuple(str(c) for c in (identifiers.get("auth_asym_ids") or [])),
+            uniprot_ids=tuple(str(u) for u in (identifiers.get("uniprot_ids") or [])),
+            organism=str((sources[0] or {}).get("scientific_name") or "") if sources else "",
+        )
 
     def ligand_smiles(self, chem_comp_id: str) -> str | None:
         """Return the canonical SMILES RCSB holds for a chemical component.
