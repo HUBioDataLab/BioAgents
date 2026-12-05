@@ -151,6 +151,12 @@ def run_use_case_v2(
             input_tokens=result.usage.prompt_tokens,
             output_tokens=result.usage.completion_tokens,
             total_tokens=result.usage.total_tokens,
+            cached_tokens=result.usage.cached_tokens,
+            calls=result.usage.calls,
+            # A run with an unpriced call has a floor, not a cost. Recording
+            # the floor as the cost would put a number in a comparison table
+            # that nobody could stand behind.
+            cost_usd=(None if result.usage.unpriced_calls else result.usage.cost_usd),
         )
         breakdown = result.usage.breakdown(elapsed)
 

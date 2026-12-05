@@ -195,12 +195,23 @@ class TokenUsage:
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    #: Input tokens the provider served from cache, a subset of the input.
+    cached_tokens: int | None = None
+    #: Model calls made. Tokens say how much was read and written; this says
+    #: how many round trips that took, which is what the wall clock follows.
+    calls: int | None = None
+    #: USD at the provider's published prices. None when a model in the run
+    #: has no published price — reported as missing rather than as zero.
+    cost_usd: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "total_tokens": self.total_tokens,
+            "cached_tokens": self.cached_tokens,
+            "calls": self.calls,
+            "cost_usd": self.cost_usd,
         }
 
 

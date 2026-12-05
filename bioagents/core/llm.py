@@ -24,6 +24,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from bioagents.core.pricing import cost_usd
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -100,9 +102,22 @@ class Usage:
     #: Seconds spent running code in the sandbox, summed across threads.
     sandbox_sec: float = 0.0
     by_model: dict[str, int] = field(default_factory=dict)
+    #: USD, summed per call at that call's model and cache split. Tokens do
+    #: not convert to money at one rate: an output token costs several times
+    #: an input one and a cached input token a fraction of a fresh one, so a
+    #: run's price cannot be recovered from its totals afterwards.
+    cost_usd: float = 0.0
+    #: Calls whose model has no published price. A run with any of these
+    #: reports a floor, not a cost, and says so rather than rounding to zero.
+    unpriced_calls: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def add(self, reply: Reply) -> None:
+        # Priced outside the lock: it may consult a catalogue, and no other
+        # thread's accounting should wait on that.
+        spent = cost_usd(
+            reply.model, reply.prompt_tokens, reply.completion_tokens, reply.cached_tokens
+        )
         with self._lock:
             self.prompt_tokens += reply.prompt_tokens
             self.completion_tokens += reply.completion_tokens
@@ -110,6 +125,10 @@ class Usage:
             self.calls += 1
             self.model_sec += reply.elapsed_sec
             self.by_model[reply.model] = self.by_model.get(reply.model, 0) + reply.total_tokens
+            if spent is None:
+                self.unpriced_calls += 1
+            else:
+                self.cost_usd += spent
 
     def add_sandbox(self, seconds: float) -> None:
         """Record time spent executing a cell."""
@@ -145,10 +164,13 @@ class Usage:
             if self.prompt_tokens
             else ""
         )
+        price = f"${self.cost_usd:.4f}" + (
+            f"+ ({self.unpriced_calls} calls unpriced)" if self.unpriced_calls else ""
+        )
         return (
             f"{self.calls} calls, {self.total_tokens:,} tokens "
             f"({self.prompt_tokens:,} in / {self.completion_tokens:,} out{cached}), "
-            f"{self.model_sec:.1f}s model / {self.sandbox_sec:.1f}s sandbox"
+            f"{price}, {self.model_sec:.1f}s model / {self.sandbox_sec:.1f}s sandbox"
         )
 
 
