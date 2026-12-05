@@ -8,10 +8,12 @@ fixture and covers case selection and settings parsing.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+from bioagents.benchmarks import cli
 from bioagents.benchmarks.cli import (
     AUTONOMY_BLOCK,
     build_prompt,
@@ -197,3 +199,34 @@ def test_parse_args_accepts_a_sandbox_image() -> None:
 
     # Assert
     assert settings.image == "bioagents-sandbox:v2"
+
+
+class TestTeeStdout:
+    """The console mirror must not outlive its usefulness noisily.
+
+    Logging handlers configured inside a case keep a reference to the tee,
+    and the sandbox's reader threads emit records a few milliseconds after
+    the case ends. The log file is closed by then. A mirror that has gone
+    away is not a reason to lose the console line, let alone to print a
+    traceback per late record -- which is what a three-case run did.
+    """
+
+    def test_output_is_mirrored_into_the_file(self, tmp_path: Path) -> None:
+        log = tmp_path / "console.log"
+        with cli.tee_stdout(log):
+            print("hello")
+        assert "hello" in log.read_text(encoding="utf-8")
+
+    def test_a_late_write_does_not_raise(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        log = tmp_path / "console.log"
+        with cli.tee_stdout(log):
+            late = sys.stdout  # what a logging handler would have captured
+        late.write("after the case\n")  # the file behind it is closed now
+        assert "after the case" in capsys.readouterr().out
+
+    def test_a_late_flush_does_not_raise(self, tmp_path: Path) -> None:
+        with cli.tee_stdout(tmp_path / "console.log"):
+            late = sys.stdout
+        late.flush()

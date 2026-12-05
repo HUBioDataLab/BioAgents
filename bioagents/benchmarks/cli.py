@@ -76,23 +76,56 @@ def build_prompt(use_case: UseCase) -> str:
     return use_case.prompt + (AUTONOMY_BLOCK if use_case.autonomous else "")
 
 
+def _write_if_open(stream: TextIO, data: str) -> None:
+    """Write *data* to *stream*, unless it has already been closed."""
+    if stream.closed:
+        return
+    try:
+        stream.write(data)
+        stream.flush()
+    except ValueError:
+        # Closed between the check and the write. Nothing to do and nowhere
+        # safe to report it: this runs inside logging, so raising here would
+        # be the traceback it is meant to prevent.
+        return
+
+
+def _flush_if_open(stream: TextIO) -> None:
+    """Flush *stream*, unless it has already been closed."""
+    if stream.closed:
+        return
+    try:
+        stream.flush()
+    except ValueError:
+        return
+
+
 @contextlib.contextmanager
 def tee_stdout(path: Path) -> Iterator[None]:
     """Mirror stdout and stderr into *path* while leaving the console intact."""
 
     class _Tee:
+        """Write to every stream that is still open.
+
+        The file below closes when the case ends, but logging handlers
+        configured during the case keep a reference to this object and the
+        sandbox's reader threads emit records a few milliseconds later. The
+        mirror going away is not a reason to lose the console line, nor to
+        print a logging traceback per late record -- which is what a
+        three-case run did, once per thread, after every case.
+        """
+
         def __init__(self, *streams: TextIO) -> None:
             self._streams = streams
 
         def write(self, data: str) -> int:
             for stream in self._streams:
-                stream.write(data)
-                stream.flush()
+                _write_if_open(stream, data)
             return len(data)
 
         def flush(self) -> None:
             for stream in self._streams:
-                stream.flush()
+                _flush_if_open(stream)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     original_out, original_err = sys.stdout, sys.stderr
