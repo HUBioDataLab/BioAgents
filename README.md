@@ -269,13 +269,42 @@ The sandbox asks Docker for the GPU by default and carries on without one if
 the host refuses, so nothing breaks on a machine that has none. Actually
 getting one needs two more things, and the image ships neither by default:
 
+**1. The host must be able to hand a container a device.** Install your
+distribution's NVIDIA container toolkit, point Docker at it, and restart:
+
 ```bash
-# 1. the host must be able to hand a container a device
-#    (NVIDIA container toolkit, from your distribution)
-# 2. the image must hold a CUDA build of torch
-docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 \
-  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 .
+sudo pacman -S --needed nvidia-container-toolkit   # or apt/dnf equivalent
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --gpus all bioagents-sandbox:v2 nvidia-smi
 ```
+
+If that last line says `Driver/library version mismatch`, a driver upgrade
+is installed but not running: reboot. The check fails on the host too, which
+is how to tell it apart from a Docker problem.
+
+**2. The image must hold a CUDA build of torch** — one compiled for *your*
+card, which is the part that is easy to get wrong:
+
+```bash
+nvidia-smi --query-gpu=compute_cap --format=csv,noheader    # e.g. 12.0
+docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 \
+  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130 .
+```
+
+A wheel built before your architecture existed installs cleanly, reports
+`torch.cuda.is_available() == True`, and then fails on the first kernel
+launch. Compute capability 12.0 (Blackwell, `sm_120`) needs the `cu130`
+index; `cu124` does not carry it, and for torch 2.14.1 there is no `cu128`
+or `cu129` x86_64 wheel at all. Confirm before building a whole image:
+
+```bash
+docker run --rm --gpus all -it python:3.12-slim sh -c \
+  'pip install -q --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 &&
+   python -c "import torch; print(torch.cuda.get_arch_list())"'
+```
+
+Your card's `sm_` number must appear in that list.
 
 Without both, ESM scoring, Boltz folding and every torch workload run on the
 CPU. That is the single largest difference in wall-clock on the compute-heavy
