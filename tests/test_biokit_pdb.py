@@ -248,3 +248,38 @@ def test_a_server_error_on_a_component_still_propagates() -> None:
     client.http = recorder  # type: ignore[assignment]
     with pytest.raises(HttpError):
         client.ligand_smiles("LIG")
+
+
+class TestStructureTextIsChecked:
+    """Text with no coordinate records is not a structure with no chains.
+
+    `chain_sequences` takes the contents of a PDB file, and it is easy to
+    hand it the four-character id instead. It answered `{}` -- which reads
+    as "this structure has no protein", not as "that was not a structure".
+    An agent gets no traceback to fix, only a wrong fact, and spends its
+    turns reasoning about it.
+    """
+
+    def test_an_id_passed_instead_of_the_file_is_an_error(self) -> None:
+        with pytest.raises(ValueError) as raised:
+            Pdb.chain_sequences("4gv1")
+
+        assert "fetch" in str(raised.value)
+
+    def test_empty_text_is_an_error(self) -> None:
+        with pytest.raises(ValueError):
+            Pdb.chain_sequences("")
+
+    def test_a_structure_of_only_ligands_is_not_an_error(self) -> None:
+        """No protein chains is a real answer when there are real records."""
+        only_het = "HETATM    1  C1  LIG A 501      11.1  22.2  33.3  1.00 20.0           C\n"
+
+        assert Pdb.chain_sequences(only_het) == {}
+
+    def test_a_real_structure_still_parses(self) -> None:
+        atoms = (
+            "ATOM      1  CA  MET A   1      11.1  22.2  33.3  1.00 20.0           C\n"
+            "ATOM      2  CA  LYS A   2      12.1  22.2  33.3  1.00 20.0           C\n"
+        )
+
+        assert Pdb.chain_sequences(atoms) == {"A": "MK"}

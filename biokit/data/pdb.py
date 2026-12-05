@@ -144,6 +144,25 @@ class Ligand:
         return "\n".join(lines) + "\nEND\n"
 
 
+def _require_structure(pdb_text: str, caller: str) -> None:
+    """Refuse text that is plainly not a PDB file.
+
+    These functions take a structure's *contents*, and the four-character
+    id is the obvious thing to pass instead. Parsing it found no ATOM
+    records and returned an empty result, which reads as "this structure
+    has no protein" rather than "that was not a structure" -- a wrong fact
+    with no traceback behind it, which is the expensive kind for an agent.
+    """
+    if any(line.startswith(("ATOM  ", "HETATM")) for line in pdb_text.splitlines()):
+        return
+    sample = pdb_text.strip()[:40] or "(empty)"
+    raise ValueError(
+        f"{caller} takes the contents of a PDB file, and {sample!r} has no ATOM or "
+        "HETATM records. If that is an entry id, fetch it first: "
+        "Pdb.chain_sequences(Pdb().fetch(id))."
+    )
+
+
 class Pdb:
     """Client for RCSB structure files and metadata."""
 
@@ -199,6 +218,7 @@ class Pdb:
         Read from ATOM records rather than SEQRES, so the sequence matches the
         residues that are actually resolved in the structure.
         """
+        _require_structure(pdb_text, "chain_sequences")
         chains: dict[str, list[str]] = {}
         seen: set[tuple[str, int, str]] = set()
         for line in pdb_text.splitlines():
@@ -228,6 +248,7 @@ class Pdb:
             min_atoms: Groups smaller than this are buffer fragments, not
                 drug-like ligands.
         """
+        _require_structure(pdb_text, "ligands")
         groups: dict[tuple[str, str, int], list[tuple[str, float, float, float]]] = {}
         symbols: dict[tuple[str, str, int], list[str]] = {}
         for line in pdb_text.splitlines():
