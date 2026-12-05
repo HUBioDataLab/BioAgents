@@ -33,12 +33,16 @@ logger = logging.getLogger(__name__)
 
 #: Model per tier, overridable by environment. The defaults name the tiers'
 #: intent rather than hiding it in a config file nobody reads.
-TIER_MODELS: dict[str, str] = {
-    "plan": os.getenv("BIOAGENTS_MODEL_STRONG", "gpt-5.1"),
-    "execute": os.getenv("BIOAGENTS_MODEL_STRONG", "gpt-5.1"),
-    "report": os.getenv("BIOAGENTS_MODEL_MID", "gpt-5.1-mini"),
-    "retrieve": os.getenv("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini"),
-    "assure": os.getenv("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini"),
+#: Which variable configures each tier, and what it falls back to. Read when
+#: a model is asked for rather than when this module loads: the console
+#: scripts load ``.env`` after the first import, so a table built here froze
+#: the defaults below and a filled-in ``.env`` was ignored in silence.
+TIER_SETTINGS: dict[str, tuple[str, str]] = {
+    "plan": ("BIOAGENTS_MODEL_STRONG", "gpt-5.1"),
+    "execute": ("BIOAGENTS_MODEL_STRONG", "gpt-5.1"),
+    "report": ("BIOAGENTS_MODEL_MID", "gpt-5.1-mini"),
+    "retrieve": ("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini"),
+    "assure": ("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini"),
 }
 
 DEFAULT_TIMEOUT_SEC = 180.0
@@ -177,11 +181,22 @@ class Usage:
 def model_for(tier: str) -> str:
     """The model a tier routes to.
 
+    Read from the environment on every call, so configuration loaded after
+    this module was imported still applies.
+
     Raises:
         KeyError: for an unknown tier, rather than silently falling back to the
             strong model — a mis-tiered role would then quietly cost 20x.
     """
-    return TIER_MODELS[tier]
+    variable, default = TIER_SETTINGS[tier]
+    # `or default`, not getenv's default: a variable exported empty is an
+    # unset variable, not a request for a model with no name.
+    return os.getenv(variable) or default
+
+
+def tier_models() -> dict[str, str]:
+    """What every tier routes to right now, for showing in the admin UI."""
+    return {tier: model_for(tier) for tier in TIER_SETTINGS}
 
 
 class LitellmChat:
@@ -224,11 +239,12 @@ class LitellmChat:
 
 __all__ = [
     "DEFAULT_TIMEOUT_SEC",
-    "TIER_MODELS",
+    "TIER_SETTINGS",
     "Chat",
     "LitellmChat",
     "Message",
     "Reply",
     "Usage",
     "model_for",
+    "tier_models",
 ]

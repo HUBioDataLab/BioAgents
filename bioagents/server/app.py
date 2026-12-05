@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from bioagents.core.blackboard import Blackboard
-from bioagents.core.llm import TIER_MODELS
+from bioagents.core.llm import tier_models
 from bioagents.core.plan import ALL_ROLES
 from bioagents.core.run import RunConfig, run_task
 from bioagents.sandbox.container import DEFAULT_IMAGE
@@ -148,7 +148,7 @@ def create_app(
     async def llm_config() -> JSONResponse:
         # Model names only. A key that reached the browser would be a key the
         # browser could leak.
-        return JSONResponse({"tiers": dict(TIER_MODELS)})
+        return JSONResponse({"tiers": tier_models()})
 
     @app.get("/api/sandbox/status")
     async def sandbox_status() -> JSONResponse:

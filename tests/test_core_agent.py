@@ -317,21 +317,21 @@ def test_the_transcript_records_what_was_run() -> None:
 
 def test_a_cheap_role_does_not_use_the_strong_model() -> None:
     # This is where multi-agent actually beats one loop.
-    from bioagents.core.llm import TIER_MODELS
+    from bioagents.core.llm import tier_models
 
     chat = _Chat(["```python\nfinal_answer(1)\n```"])
     sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
     CodeAgent(chat, sandbox).run(_node(role="literature"))
 
-    assert chat.models == [TIER_MODELS["retrieve"]]
+    assert chat.models == [tier_models()["retrieve"]]
 
 
 def test_an_execute_role_uses_the_strong_model() -> None:
-    from bioagents.core.llm import TIER_MODELS
+    from bioagents.core.llm import tier_models
 
     chat = _Chat(["```python\nfinal_answer(1)\n```"])
     CodeAgent(chat, _Sandbox([_Exec(status="final_answer", value=1)])).run(_node(role="dl"))
-    assert chat.models == [TIER_MODELS["execute"]]
+    assert chat.models == [tier_models()["execute"]]
 
 
 def test_tokens_are_counted_across_steps() -> None:

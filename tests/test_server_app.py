@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fastapi.testclient import TestClient
 
-from bioagents.core.llm import TIER_MODELS, Reply
+from bioagents.core.llm import Reply, tier_models
 from bioagents.server import app as app_module
 from bioagents.server.app import ARTIFACT_KINDS, artifact_entry, create_app, list_artifacts
 
@@ -106,7 +106,7 @@ def test_the_llm_config_carries_model_names_and_nothing_else(
 
     # Assert
     assert set(body) == {"tiers"}
-    assert body["tiers"] == dict(TIER_MODELS)
+    assert body["tiers"] == tier_models()
     assert "sk-not-a-real-key" not in json.dumps(body)
 
 

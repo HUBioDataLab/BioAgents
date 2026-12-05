@@ -65,3 +65,18 @@ def _forget_the_hosts_gpu_answer() -> None:
     from bioagents.sandbox.container import forget_gpu_refusal
 
     forget_gpu_refusal()
+
+
+@pytest.fixture(autouse=True)
+def _pin_the_tier_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route every tier to its documented default, whatever the machine says.
+
+    Models are read from the environment when they are used, so a developer
+    with a filled-in ``.env`` otherwise runs the suite against their own
+    configuration -- and tests that name a model assert what that developer
+    happens to have bought rather than what the code does. A test that wants
+    a different model sets one itself; monkeypatch inside the test wins.
+    """
+    monkeypatch.setenv("BIOAGENTS_MODEL_STRONG", "gpt-5.1")
+    monkeypatch.setenv("BIOAGENTS_MODEL_MID", "gpt-5.1-mini")
+    monkeypatch.setenv("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini")
