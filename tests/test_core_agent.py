@@ -9,6 +9,7 @@ prompt stays byte-identical so a provider can cache it.
 from __future__ import annotations
 
 import contextlib
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -344,6 +345,34 @@ def test_tokens_are_counted_across_steps() -> None:
     # Assert
     assert usage.calls == 2
     assert usage.total_tokens == 240
+
+
+def test_a_cell_killed_by_its_budget_still_counts_as_sandbox_time() -> None:
+    """The breakdown must not go quiet exactly when a run goes wrong.
+
+    The sandbox raises when a cell outlives its budget, which skipped the
+    line that records how long the cell ran. A benchmark case that spent
+    56 minutes in one co-folding cell therefore reported "3s sandbox" and
+    filed the rest under unaccounted time -- the one number that would
+    have said where the hour went.
+    """
+
+    class _Slow:
+        """A cell that runs a while and is then killed."""
+
+        def execute(self, code: str, **kwargs: Any) -> _Exec:
+            time.sleep(0.05)
+            raise RuntimeError("budget exceeded")
+
+        @contextlib.contextmanager
+        def session(self) -> Iterator[Any]:
+            yield self
+
+    usage = Usage()
+    with contextlib.suppress(RuntimeError):
+        CodeAgent(_Chat(["```python\nslow()\n```"]), _Slow(), usage=usage).run(_node())
+
+    assert usage.sandbox_sec >= 0.05
 
 
 def test_usage_summarises_itself() -> None:

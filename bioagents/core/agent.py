@@ -306,8 +306,15 @@ class CodeAgent:
                 return self._stopped(node, "ran out of time", step, started, transcript)
 
             cell_started = time.monotonic()
-            result = self.sandbox.execute(code, budget=remaining)
-            self.usage.add_sandbox(time.monotonic() - cell_started)
+            try:
+                result = self.sandbox.execute(code, budget=remaining)
+            finally:
+                # Recorded even when the cell is killed for outliving its
+                # budget, which raises. Skipping it filed a 56-minute
+                # co-folding cell as "3s sandbox" and put the rest under
+                # unaccounted time -- the one number that would have said
+                # where the hour went.
+                self.usage.add_sandbox(time.monotonic() - cell_started)
             observation = self._observe(result)
             self._emit("output", node_id=node.id, step=step, text=clip(observation, 2000))
 
