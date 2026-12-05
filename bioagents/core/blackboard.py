@@ -136,7 +136,12 @@ class Blackboard:
         return self.record(node, text, kind="failure")
 
     def record_artifact(
-        self, node: Node, path: Path | str, *, summary: str = "", workspace: Path | None = None
+        self,
+        node: Node,
+        path: Path | str,
+        *,
+        summary: str = "",
+        workspace: Path | str | None = None,
     ) -> ArtifactRef:
         """Record a produced file by reference.
 

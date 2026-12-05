@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from bioagents.core.plan import Node
 from bioagents.core.verify import (
     deliverables_verifier,
+    describe,
     find_deliverables,
     verify_deliverables,
 )
@@ -246,3 +247,82 @@ def test_hidden_and_ignored_parts_are_still_skipped(tmp_path: Path) -> None:
 
     # Act / Assert
     assert find_deliverables(tmp_path, ["*result*"])["*result*"] == ()
+
+
+class TestDescribingWhatIsInAFile:
+    """A path and a size do not tell a downstream node whether to use it.
+
+    Every node after the first opened with a cell that listed /workspace and
+    printed a dataframe's head, because the only way to learn what an
+    upstream node had written was to read it. That is a model call, and a
+    model call is wall clock.
+    """
+
+    def test_a_csv_reports_its_shape_and_columns(self, tmp_path: Path) -> None:
+        path = tmp_path / "scores.csv"
+        path.write_text("residue,wild_type,score\n145,D,-19.79\n14,T,-19.44\n")
+
+        detail = describe(path)
+
+        assert "2 rows" in detail
+        assert "residue" in detail and "score" in detail
+
+    def test_a_csv_with_only_a_header_says_zero_rows(self, tmp_path: Path) -> None:
+        """The shape of a tool that crashed after opening its output."""
+        path = tmp_path / "empty.csv"
+        path.write_text("a,b\n")
+
+        assert "0 rows" in describe(path)
+
+    def test_a_json_object_reports_its_keys(self, tmp_path: Path) -> None:
+        path = tmp_path / "conf.json"
+        path.write_text('{"ptm": 0.77, "iptm": 0.64}')
+
+        detail = describe(path)
+
+        assert "ptm" in detail and "iptm" in detail
+
+    def test_a_json_array_reports_its_length(self, tmp_path: Path) -> None:
+        path = tmp_path / "hits.json"
+        path.write_text("[1, 2, 3]")
+
+        assert "3 item" in describe(path)
+
+    def test_a_fasta_reports_how_many_records(self, tmp_path: Path) -> None:
+        path = tmp_path / "seqs.fasta"
+        path.write_text(">a\nMKV\n>b\nMKT\n")
+
+        assert "2 sequence" in describe(path)
+
+    def test_an_unreadable_file_describes_nothing_rather_than_raising(self, tmp_path: Path) -> None:
+        """A description is a convenience; failing to make one is not an error."""
+        path = tmp_path / "model.pt"
+        path.write_bytes(b"\x80\x02\x95")
+
+        assert describe(path) == ""
+
+    def test_a_malformed_csv_does_not_bring_down_the_run(self, tmp_path: Path) -> None:
+        path = tmp_path / "broken.csv"
+        path.write_bytes(b"\xff\xfe\x00bad")
+
+        assert describe(path) == ""
+
+    def test_a_huge_file_is_not_read_whole(self, tmp_path: Path) -> None:
+        """Describing a 400MB table must not cost 400MB of memory."""
+        path = tmp_path / "big.csv"
+        path.write_text("a,b\n" + "1,2\n" * 200_000)
+
+        detail = describe(path)
+
+        assert "200,000 rows" in detail
+
+    def test_the_verifier_hands_back_what_it_found(self, tmp_path: Path) -> None:
+        """So the scheduler can put it on the blackboard without looking again."""
+        (tmp_path / "scores.csv").write_text("a,b\n1,2\n")
+        node = Node(id="scan", role="ml", goal="score", deliverables=("scores.csv",))
+
+        result = deliverables_verifier(tmp_path)(node, started_at=0.0)
+
+        assert result.ok
+        assert [f.path for f in result.files] == [str(tmp_path / "scores.csv")]
+        assert "1 rows" in result.files[0].summary

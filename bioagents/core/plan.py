@@ -225,6 +225,11 @@ class TaskGraph:
         if not self.nodes:
             raise PlanError("a plan needs at least one node")
 
+        # Here, not in from_dict: a plan is a plan however it arrived, and
+        # derived edges that hold only for the planner's output are a rule
+        # with a hole in it.
+        object.__setattr__(self, "nodes", wire(self.nodes))
+
         seen: dict[str, Node] = {}
         for node in self.nodes:
             if node.id in seen:
@@ -338,10 +343,11 @@ class TaskGraph:
                 '{"goal": "...", "nodes": [{"id": "fetch", "role": "retrieval", '
                 '"goal": "..."}]}'
             )
-        # Wired here, so no plan reaches the scheduler with edges the data
-        # flow does not justify -- whatever the planner declared.
+        # The constructor wires it, so no plan reaches the scheduler with
+        # edges the data flow does not justify -- whatever the planner
+        # declared, and whichever way the graph was built.
         return cls(
-            nodes=wire([Node.from_dict(item) for item in raw]),
+            nodes=tuple(Node.from_dict(item) for item in raw),
             goal=str(data.get("goal") or "").strip(),
         )
 

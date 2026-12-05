@@ -28,6 +28,7 @@ from bioagents.core.blackboard import Blackboard
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from pathlib import Path
 
     from bioagents.core.plan import Node, TaskGraph
 
@@ -44,12 +45,24 @@ Status = Literal["ok", "failed", "skipped", "unfunded"]
 
 
 @dataclass(frozen=True)
+class ProducedFile:
+    """A file a node left behind, with a line on what is in it."""
+
+    path: str
+    summary: str = ""
+
+
+@dataclass(frozen=True)
 class NodeResult:
     """What an executor reports for one attempt."""
 
     ok: bool
     summary: str
     detail: str = ""
+    #: What the node actually wrote, when a verifier looked. Empty otherwise:
+    #: an executor reports prose, and prose is what the benchmark's worst
+    #: failures were made of.
+    files: tuple[ProducedFile, ...] = ()
 
 
 class Executor(Protocol):
@@ -168,6 +181,7 @@ class Scheduler:
         blackboard: Blackboard | None = None,
         budget_sec: float = DEFAULT_RUN_BUDGET_SEC,
         max_workers: int = DEFAULT_MAX_WORKERS,
+        workspace: Path | str | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -181,6 +195,9 @@ class Scheduler:
         self.blackboard = blackboard if blackboard is not None else Blackboard()
         self.budget_sec = budget_sec
         self.max_workers = max_workers
+        #: Only to show a produced file by its name in the workspace rather
+        #: than by an absolute path nobody downstream can use.
+        self.workspace = workspace
         self.on_event = on_event
         self.clock = clock
 
@@ -337,8 +354,10 @@ class Scheduler:
                 logger.exception("node %s raised", node.id)
                 result = NodeResult(ok=False, summary=f"{type(exc).__name__}: {exc}")
 
+            produced: tuple[ProducedFile, ...] = ()
             if result.ok and self.verifier is not None:
                 verdict = self.verifier(node, started_at=wall_started)
+                produced = verdict.files
                 if not verdict.ok:
                     # Re-queued with the concrete reason attached. This is what
                     # replaces the loop guard that used to fire on legitimate
@@ -348,6 +367,17 @@ class Scheduler:
             detail = result.summary
             if result.ok:
                 self.blackboard.record(node, result.summary)
+                # Named for whoever reads them next. Without this the
+                # blackboard's artifact list stayed empty all run, and a
+                # downstream node's only way to learn what it had been given
+                # was a cell that listed the workspace and read the files.
+                for produced_file in produced:
+                    self.blackboard.record_artifact(
+                        node,
+                        produced_file.path,
+                        summary=produced_file.summary,
+                        workspace=self.workspace,
+                    )
                 return Outcome(
                     node_id=node.id,
                     role=node.role,

@@ -19,7 +19,7 @@ import pytest
 
 from bioagents.core.blackboard import Blackboard
 from bioagents.core.plan import Node, TaskGraph
-from bioagents.core.scheduler import NodeResult, Scheduler
+from bioagents.core.scheduler import NodeResult, ProducedFile, Scheduler
 from bioagents.core.verify import deliverables_verifier
 
 if TYPE_CHECKING:
@@ -510,3 +510,54 @@ def test_a_run_never_overruns_its_cap_however_the_budgets_fall() -> None:
 
     # Assert
     assert clock.now <= 1000.0
+
+
+class TestWhatANodeLeavesBehindIsVisibleDownstream:
+    """The blackboard has carried artifact references since it was written,
+    and nothing ever put one there.
+
+    So every node past the first opened by listing /workspace and printing a
+    dataframe's head, because reading the files was the only way to learn
+    what the step before it had produced. That is one model call per node,
+    and a model call is wall clock.
+    """
+
+    def _graph(self) -> TaskGraph:
+        return TaskGraph(
+            nodes=(
+                Node(id="scan", role="ml", goal="score", deliverables=("scores.csv",)),
+                Node(id="report", role="reporter", goal="write it up", inputs=("scores.csv",)),
+            )
+        )
+
+    def test_a_verified_file_reaches_the_next_nodes_context(self) -> None:
+        board = Blackboard()
+        seen: dict[str, str] = {}
+
+        def executor(node: Node, context: str, *, budget: float) -> NodeResult:
+            seen[node.id] = context
+            return NodeResult(ok=True, summary="done")
+
+        def verifier(node: Node, *, started_at: float) -> NodeResult:
+            files = (
+                (ProducedFile(path="/ws/scores.csv", summary="456 rows x 3 cols: pos, wt, mut"),)
+                if node.id == "scan"
+                else ()
+            )
+            return NodeResult(ok=True, summary="verified", files=files)
+
+        Scheduler(self._graph(), executor, verifier=verifier, blackboard=board).run()
+
+        assert "scores.csv" in seen["report"]
+        assert "456 rows" in seen["report"]
+
+    def test_a_node_that_produced_nothing_adds_nothing(self) -> None:
+        board = Blackboard()
+        Scheduler(
+            self._graph(),
+            lambda node, context, *, budget: NodeResult(ok=True, summary="done"),
+            verifier=lambda node, *, started_at: NodeResult(ok=True, summary="ok"),
+            blackboard=board,
+        ).run()
+
+        assert board.artifacts == ()

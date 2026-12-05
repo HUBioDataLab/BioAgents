@@ -173,6 +173,7 @@ def run_task(
             blackboard=board,
             budget_sec=settings.budget_sec,
             max_workers=settings.max_workers,
+            workspace=workspace,
             on_event=on_event,
         ).run()
     finally:

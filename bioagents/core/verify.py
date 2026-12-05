@@ -14,12 +14,13 @@ but the file check comes first and costs nothing.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bioagents.core.scheduler import NodeResult
+from bioagents.core.scheduler import NodeResult, ProducedFile
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -33,6 +34,10 @@ MIN_DELIVERABLE_BYTES = 1
 
 #: Directories never counted as deliverables.
 IGNORED_PARTS = frozenset({"__pycache__", ".ipynb_checkpoints", ".git"})
+
+#: Columns and keys named in one description. A 2048-column fingerprint
+#: matrix is described by its shape, not by listing it.
+MAX_NAMES = 12
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,64 @@ def matches(relative: Path, pattern: str) -> bool:
     """
     text = relative.as_posix()
     return fnmatch(relative.name, pattern) or fnmatch(text, pattern)
+
+
+def _describe_csv(path: Path) -> str:
+    with path.open("r", encoding="utf-8", errors="strict") as handle:
+        header = handle.readline().rstrip("\n\r")
+        if not header:
+            return ""
+        # Counted a line at a time: a results table can be hundreds of
+        # megabytes and this runs after every node.
+        rows = sum(1 for _ in handle)
+    names = [name.strip() for name in header.split(",") if name.strip()]
+    shown = ", ".join(names[:MAX_NAMES]) + (", ..." if len(names) > MAX_NAMES else "")
+    return f"{rows:,} rows x {len(names)} cols: {shown}"
+
+
+def _describe_json(path: Path) -> str:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        keys = list(payload)[:MAX_NAMES]
+        more = ", ..." if len(payload) > MAX_NAMES else ""
+        return "object with keys " + ", ".join(str(k) for k in keys) + more
+    if isinstance(payload, list):
+        return f"{len(payload):,} items"
+    return f"a single {type(payload).__name__}"
+
+
+def _describe_fasta(path: Path) -> str:
+    with path.open("r", encoding="utf-8", errors="strict") as handle:
+        count = sum(1 for line in handle if line.startswith(">"))
+    return f"{count:,} sequence(s)"
+
+
+def describe(path: Path | str) -> str:
+    """One line on what *path* holds, or ``""`` when that cannot be said.
+
+    Read by the next node instead of a cell that lists the workspace and
+    prints a dataframe's head. That cell is a model call, a model call is
+    wall clock, and every node after the first was spending one.
+
+    Never raises: a description is a convenience, and a file that cannot be
+    summarised is still a perfectly good deliverable.
+    """
+    target = Path(path)
+    readers = {
+        ".csv": _describe_csv,
+        ".tsv": _describe_csv,
+        ".json": _describe_json,
+        ".fasta": _describe_fasta,
+        ".fa": _describe_fasta,
+        ".faa": _describe_fasta,
+    }
+    reader = readers.get(target.suffix.lower())
+    if reader is None:
+        return ""
+    try:
+        return reader(target)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ""
 
 
 def find_deliverables(
@@ -160,16 +223,26 @@ def deliverables_verifier(workspace: Path | str) -> Callable[..., NodeResult]:
 
     def verify(node: Node, *, started_at: float) -> NodeResult:
         verdict = verify_deliverables(node, workspace, since=started_at)
-        return NodeResult(ok=verdict.ok, summary=verdict.detail)
+        root = Path(workspace)
+        # Handed back rather than re-derived: the scheduler puts these on the
+        # blackboard, and it should not have to walk the workspace a second
+        # time to learn what this call already knows.
+        files = tuple(
+            ProducedFile(path=str(root / name), summary=describe(root / name))
+            for name in verdict.found
+        )
+        return NodeResult(ok=verdict.ok, summary=verdict.detail, files=files)
 
     return verify
 
 
 __all__ = [
     "IGNORED_PARTS",
+    "MAX_NAMES",
     "MIN_DELIVERABLE_BYTES",
     "Verdict",
     "deliverables_verifier",
+    "describe",
     "find_deliverables",
     "matches",
     "verify_deliverables",

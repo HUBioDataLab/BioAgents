@@ -120,3 +120,33 @@ class TestWidth:
         )
 
         assert TaskGraph(nodes=nodes, goal="g").width == 1
+
+
+class TestWiringHappensWhereverAGraphIsBuilt:
+    """Edges are derived, not declared — on every construction path.
+
+    Deriving them only in ``from_dict`` meant a graph built in code kept
+    whatever edges it was given, so the rule held for the planner's output
+    and nowhere else. A plan is a plan however it arrived.
+    """
+
+    def test_a_graph_built_directly_is_wired_from_its_data_flow(self) -> None:
+        graph = TaskGraph(
+            nodes=(
+                Node(id="fetch", role="retrieval", goal="fetch", deliverables=("4gv1.pdb",)),
+                Node(id="dock", role="docking", goal="dock", inputs=("4gv1.pdb",)),
+            )
+        )
+
+        assert graph.by_id["dock"].depends_on == ("fetch",)
+
+    def test_a_node_declaring_no_inputs_keeps_the_edges_it_was_given(self) -> None:
+        """Plans written before data flow existed still schedule as they did."""
+        graph = TaskGraph(
+            nodes=(
+                Node(id="a", role="retrieval", goal="a"),
+                Node(id="b", role="ml", goal="b", depends_on=("a",)),
+            )
+        )
+
+        assert graph.by_id["b"].depends_on == ("a",)
