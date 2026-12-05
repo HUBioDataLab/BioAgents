@@ -30,6 +30,7 @@ from bioagents.core.plan import ALL_ROLES, ROLES, Node
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 
 @dataclass
@@ -564,3 +565,87 @@ def test_every_specialist_role_carries_a_domain_note() -> None:
 def test_no_note_is_attached_to_a_role_that_does_not_exist() -> None:
     # A typo here silently disables a specialisation.
     assert set(ROLE_NOTES) <= set(ALL_ROLES)
+
+
+class _Writes:
+    """A cell runner that leaves *files* behind, as a real one does."""
+
+    def __init__(self, workspace: Path, files: tuple[str, ...] = ()) -> None:
+        self.workspace = workspace
+        self.files = files
+        self.ran: list[str] = []
+
+    def execute(self, code: str, **kwargs: Any) -> _Exec:
+        self.ran.append(code)
+        for name in self.files:
+            (self.workspace / name).write_text("a,b\n1,2\n")
+        return _Exec()
+
+
+class TestTheNudgeWhenTheWorkIsOnDisk:
+    """A node whose files all exist has nothing left to explore.
+
+    The benchmark's literature node spent eleven turns and 382 seconds
+    probing cBioPortal, COSMIC and ClinVar after it already had what it was
+    asked for, and turns are wall-clock: output tokens are generated one at
+    a time. Nothing told it the work was done, because nothing was looking.
+    """
+
+    @staticmethod
+    def _said(chat: _Chat) -> int:
+        """How many times the nudge appears across every prompt sent.
+
+        Each prompt repeats the whole history, so one occurrence in the last
+        prompt means it was appended exactly once.
+        """
+        return sum("every file you were asked for" in m.content for m in (chat.seen[-1] or []))
+
+    def test_the_agent_is_told_once_its_files_are_all_there(self, tmp_path: Path) -> None:
+        chat = _Chat(["```python\npass\n```"])
+        runner = _Writes(tmp_path, ("report.csv",))
+        agent = CodeAgent(chat, runner, usage=Usage(), max_steps=3, workspace=tmp_path)
+
+        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+
+        assert self._said(chat) == 1
+
+    def test_a_missing_file_is_not_called_done(self, tmp_path: Path) -> None:
+        chat = _Chat(["```python\npass\n```"])
+        agent = CodeAgent(chat, _Writes(tmp_path), usage=Usage(), max_steps=3, workspace=tmp_path)
+
+        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+
+        assert self._said(chat) == 0
+
+    def test_a_node_with_no_deliverables_is_never_nudged(self, tmp_path: Path) -> None:
+        """It cannot be judged done by its files, so saying so would be a lie."""
+        chat = _Chat(["```python\npass\n```"])
+        runner = _Writes(tmp_path, ("report.csv",))
+        agent = CodeAgent(chat, runner, usage=Usage(), max_steps=3, workspace=tmp_path)
+
+        agent.run(_node(), budget=60.0)
+
+        assert self._said(chat) == 0
+
+    def test_a_file_an_earlier_node_left_does_not_count(self, tmp_path: Path) -> None:
+        """Otherwise a node is told it is finished before it has begun."""
+        old = tmp_path / "report.csv"
+        old.write_text("a,b\n1,2\n")
+        import os
+
+        os.utime(old, (0, 0))
+        chat = _Chat(["```python\npass\n```"])
+        agent = CodeAgent(chat, _Writes(tmp_path), usage=Usage(), max_steps=3, workspace=tmp_path)
+
+        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+
+        assert self._said(chat) == 0
+
+    def test_without_a_workspace_the_loop_behaves_as_before(self, tmp_path: Path) -> None:
+        """The agent is usable without one; it just cannot check."""
+        chat = _Chat(["```python\npass\n```"])
+        agent = CodeAgent(chat, _Sandbox([_Exec()]), usage=Usage(), max_steps=2)
+
+        result = agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+
+        assert result.steps > 0

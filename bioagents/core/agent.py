@@ -28,11 +28,13 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from bioagents.core.llm import Message, Usage, model_for
 from bioagents.core.reference import api_reference
 from bioagents.core.scheduler import NodeResult
+from bioagents.core.verify import verify_deliverables
 from biokit import toolbox
 
 if TYPE_CHECKING:
@@ -194,9 +196,14 @@ ROLE_NOTES: dict[str, str] = {
         "say how to test it. A list of generic caveats is not a review."
     ),
     "genomics": (
-        "BLAST is submit/poll/fetch. biokit.data.blast.wait returns the still-"
-        "valid job when its budget runs out; keep it and resume rather than "
-        "resubmitting."
+        "Decide first whether the subjects are already known. Comparing named "
+        "sequences — conservation across a set of organisms, homologues inside "
+        "a proteome you can fetch — is biokit.homology.search or .conservation, "
+        "which align locally and answer in seconds. BLAST searches everything "
+        "NCBI has, which is a different question and a queue with no upper "
+        "bound. When you do need it: submit/poll/fetch, and biokit.data.blast."
+        "wait returns the still-valid job at its budget — keep it and resume "
+        "rather than resubmitting."
     ),
 }
 
@@ -254,6 +261,9 @@ class CodeAgent:
             for the next; the Python namespace is this node's alone.
         usage: Running token counter for the whole run.
         max_steps: Cells one node may run.
+        workspace: The host side of /workspace, when there is one. Used only
+            to notice that the node's deliverables now exist; without it the
+            loop runs exactly as before.
         on_event: ``(kind, payload)`` for the UI — ``code``, ``output``,
             ``thought``.
     """
@@ -265,12 +275,14 @@ class CodeAgent:
         *,
         usage: Usage | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
+        workspace: Path | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.chat = chat
         self.sandbox = sandbox
         self.usage = usage if usage is not None else Usage()
         self.max_steps = max_steps
+        self.workspace = workspace
         self.on_event = on_event
 
     def _emit(self, kind: str, **payload: Any) -> None:
@@ -308,10 +320,14 @@ class CodeAgent:
     def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:
         """Work the node until it calls final_answer, or the caps are hit."""
         started = time.monotonic()
+        # Wall-clock as well, because deliverables are judged by file mtime
+        # and a monotonic clock has no relation to one.
+        started_wall = time.time()
         deadline = started + budget
         messages = self.instructions(node, context)
         transcript: list[str] = []
         model = model_for(node.tier)
+        nudged = False
 
         for step in range(1, self.max_steps + 1):
             remaining = deadline - time.monotonic()
@@ -382,7 +398,16 @@ class CodeAgent:
                     transcript=tuple(transcript),
                 )
 
-            messages.append(Message("user", observation + self._steps_left(step)))
+            closing = ""
+            if not nudged and self._deliverables_exist(node, started_at=started_wall):
+                nudged = True
+                closing = (
+                    "\n\n[/workspace now holds every file you were asked for. If they "
+                    "are right, call final_answer(...) with what they say. Keep going "
+                    "only to finish something the task asked for and these do not "
+                    "cover — not to cross-check a source that has not failed.]"
+                )
+            messages.append(Message("user", observation + closing + self._steps_left(step)))
 
         # Spend one last turn asking for nothing but a final answer. Without
         # it a node that has done the work and written the files reports
@@ -394,6 +419,16 @@ class CodeAgent:
         return self._stopped(
             node, f"used all {self.max_steps} steps", self.max_steps, started, transcript
         )
+
+    def _deliverables_exist(self, node: Node, *, started_at: float) -> bool:
+        """Whether every file this node promised is on disk, written by it.
+
+        Files an earlier node left do not count: a node told it is finished
+        before it has begun would stop having done nothing.
+        """
+        if self.workspace is None or not node.deliverables:
+            return False
+        return bool(verify_deliverables(node, self.workspace, since=started_at))
 
     def _cell_budget(self, remaining: float) -> float:
         """How long one cell may run, keeping a reserve to report with."""
@@ -505,9 +540,21 @@ def code_executor(
     done, and retried.
     """
 
+    # The host side of /workspace, so an agent can be told when the files it
+    # promised are there. `getattr` because a CellRunner used in a test is
+    # not a container and has no workspace to speak of.
+    workspace = getattr(getattr(sandbox, "config", None), "workspace", None)
+
     def execute(node: Node, context: str, *, budget: float) -> NodeResult:
         with sandbox.session() as repl:
-            agent = CodeAgent(chat, repl, usage=usage, max_steps=max_steps, on_event=on_event)
+            agent = CodeAgent(
+                chat,
+                repl,
+                usage=usage,
+                max_steps=max_steps,
+                workspace=Path(workspace) if workspace else None,
+                on_event=on_event,
+            )
             return agent.run(node, context, budget=budget).as_node_result()
 
     return execute
