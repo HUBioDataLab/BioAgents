@@ -403,8 +403,7 @@ perf | ci`.
 | Name | GitHub |
 | --- | --- |
 | Mert Ergun | [@mert-ergun](https://github.com/mert-ergun) |
-| Arya Zeynep Mete | [@aryazeynep](https://github.com/aryazeynep) |
-| Arın Dalahmetoğlu | [@arindalahmetoglu](https://github.com/arindalahmetoglu) |
+| Doğukan Dinç Oğuz | [@dogukandincoguz](https://github.com/dogukandincoguz) |
 
 ## License
 
