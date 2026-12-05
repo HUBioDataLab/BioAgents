@@ -110,6 +110,19 @@ biokit.fold.cache_dir() -> 'Path'
 biokit.fold.cofold(protein: 'str | Sequence[str]', ligand: 'str | Sequence[str]' = (), *, out_dir: 'Path | str', name: 'str' = 'complex', recycling_steps: 'int' = 3, sampling_steps: 'int' = 200, diffusion_samples: 'int' = 1, use_msa_server: 'bool' = True, output_format: 'str' = 'pdb', timeout_sec: 'float' = 3600.0) -> 'Prediction'
     Predict the structure of one or more chains, optionally with ligands.
 
+biokit.homology.Alignment(subject: 'str', identity: 'float', coverage: 'float', length: 'int') -> None
+    One query aligned against one subject.
+biokit.homology.Conserved(name: 'str', per_organism: 'dict[str, Alignment]' = <factory>, organisms_found: 'int' = 0, organisms_searched: 'int' = 0, mean_identity: 'float' = 0.0) -> None
+    How well one protein is conserved across a set of organisms.
+biokit.homology.align(query: 'str', subject: 'str', *, name: 'str' = 'subject') -> 'Alignment'
+    Align *query* against *subject* and describe the best alignment.
+biokit.homology.conservation(proteins: 'Mapping[str, str]', proteomes: 'Mapping[str, Mapping[str, str]]', *, min_identity: 'float' = 30.0, min_coverage: 'float' = 50.0) -> 'dict[str, Conserved]'
+    Rank *proteins* by how well each is conserved across *proteomes*.
+biokit.homology.identity(query: 'str', subject: 'str') -> 'float'
+    Percent identity of the best local alignment between two sequences.
+biokit.homology.search(query: 'str', subjects: 'Mapping[str, str]', *, min_identity: 'float' = 0.0, min_coverage: 'float' = 0.0) -> 'list[Alignment]'
+    Align *query* against every subject, best first.
+
 biokit.data.pdb.Ligand(residue_name: 'str', chain: 'str', residue_number: 'int', atom_count: 'int', atoms: 'tuple[tuple[str, float, float, float], ...]', elements: 'tuple[str, ...]' = ()) -> None
     A non-solvent HETATM group found in a structure.
 biokit.data.pdb.Pdb(cache_dir: 'Path | str | None' = None) -> 'None'

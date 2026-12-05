@@ -31,6 +31,7 @@ REFERENCED_MODULES = (
     "biokit.dock",
     "biokit.esm",
     "biokit.fold",
+    "biokit.homology",
     "biokit.data.pdb",
     "biokit.data.chembl",
     "biokit.data.uniprot",

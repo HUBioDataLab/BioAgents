@@ -82,6 +82,7 @@ namespace: variables, imports and files survive between your turns.
 Available to you:
 - `biokit`, this project's scientific library, already installed. Import what
   you need: `biokit.chem`, `biokit.struct`, `biokit.dock`, `biokit.esm`,
+  `biokit.fold`, `biokit.homology`,
   `biokit.data.pdb`, `biokit.data.chembl`, `biokit.data.uniprot`,
   `biokit.data.blast`, `biokit.data.pubmed`.
 - rdkit, numpy, pandas, scikit-learn, torch, transformers, biopython, vina,

@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -42,7 +42,7 @@ MAX_LENGTH = 20_000
 
 
 @lru_cache(maxsize=1)
-def _aligner():  # type: ignore[no-untyped-def]
+def _aligner() -> Any:
     """BLASTP's scoring, so these identities mean what NCBI's mean."""
     from Bio import Align
 
