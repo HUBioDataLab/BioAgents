@@ -9,6 +9,7 @@ and what it does with what Boltz leaves behind.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -342,3 +343,44 @@ class TestKernelLibraryPath:
         path = fold._boltz_environment({}, venv_root=tmp_path)["LD_LIBRARY_PATH"]
 
         assert str(packages / "nvidia" / "cu99" / "lib") in path
+
+
+class TestWhatATimeoutSays:
+    """A prediction that ran out of time must say what it was doing.
+
+    `capture_output=True` holds everything Boltz printed until it exits, so
+    a run killed on the deadline threw all of it away and reported only the
+    number of seconds. That is the difference between "it was slow" and "it
+    was parked on a futex with the GPU at idle" -- one of which is a tuning
+    problem and the other a bug, and the message could not tell them apart.
+    """
+
+    def test_the_tail_of_boltzs_output_survives_the_deadline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+    ) -> None:
+        def _timeout(*args: Any, **kwargs: Any) -> Any:
+            raise subprocess.TimeoutExpired(
+                cmd="boltz",
+                timeout=60.0,
+                output="Processing input data.\nRunning structure prediction",
+                stderr="",
+            )
+
+        monkeypatch.setattr(fold.subprocess, "run", _timeout)
+
+        with pytest.raises(fold.FoldError, match="Running structure prediction"):
+            fold.cofold(SEQUENCE, out_dir=tmp_path, timeout_sec=60.0)
+
+    def test_it_still_says_how_long_it_waited(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+    ) -> None:
+        monkeypatch.setattr(
+            fold.subprocess,
+            "run",
+            lambda *a, **k: (_ for _ in ()).throw(
+                subprocess.TimeoutExpired(cmd="boltz", timeout=60.0)
+            ),
+        )
+
+        with pytest.raises(fold.FoldError, match="60s"):
+            fold.cofold(SEQUENCE, out_dir=tmp_path, timeout_sec=60.0)

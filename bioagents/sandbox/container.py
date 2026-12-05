@@ -156,6 +156,15 @@ class SandboxConfig:
     image: str = DEFAULT_IMAGE
     workspace: Path | None = None
     memory_limit: str = "8g"
+    #: Shared memory. Docker's default is 64 MiB and that is not enough:
+    #: PyTorch's DataLoader passes tensors between its worker processes
+    #: through /dev/shm, and when it runs out it does not fail, it parks --
+    #: every thread on a futex, the GPU at idle power, nothing on stdout and
+    #: no timeout to end it. A 329-residue co-fold sat like that for
+    #: seventeen minutes and finished in 85 seconds once this was raised,
+    #: same image and same weights. Any agent that writes a training loop
+    #: with workers hits it, which is most of what this sandbox runs.
+    shm_size: str = "8g"
     cpu_count: float = 4.0
     network: str = "bridge"
     environment: dict[str, str] = field(default_factory=dict)
@@ -249,6 +258,7 @@ class SandboxConfig:
             "volumes": volumes,
             "working_dir": WORKSPACE_MOUNT,
             "mem_limit": self.memory_limit,
+            "shm_size": self.shm_size,
             "nano_cpus": int(self.cpu_count * 1e9),
             "network_mode": self.network,
             "environment": {

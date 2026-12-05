@@ -275,6 +275,14 @@ def _boltz_environment(base: Mapping[str, str], *, venv_root: Path | None = None
     return environment
 
 
+def _tail(stream: str | bytes | None, limit: int = 600) -> str:
+    """The last of what a killed subprocess managed to say."""
+    if not stream:
+        return ""
+    text = stream.decode("utf-8", "replace") if isinstance(stream, bytes) else stream
+    return text.strip()[-limit:]
+
+
 def _predict_command(
     specification: Path,
     destination: Path,
@@ -408,7 +416,15 @@ def cofold(
                 env=_boltz_environment(dict(os.environ)),
             )
         except subprocess.TimeoutExpired as error:
-            raise FoldError(f"boltz predict did not finish in {timeout_sec:.0f}s") from error
+            # Whatever Boltz had said by then, which is the difference
+            # between "it was slow" and "it was parked with the GPU idle":
+            # one is a budget to raise and the other is a bug, and the
+            # seconds alone cannot tell them apart.
+            said = _tail(error.stdout) or _tail(error.stderr)
+            detail = f" Boltz last said: {said}" if said else ""
+            raise FoldError(
+                f"boltz predict did not finish in {timeout_sec:.0f}s.{detail}"
+            ) from error
         if completed.returncode != 0:
             tail = (completed.stderr or completed.stdout).strip()[-800:]
             raise FoldError(f"boltz predict failed: {tail}")

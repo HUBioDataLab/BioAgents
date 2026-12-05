@@ -463,3 +463,34 @@ class TestToolboxMount:
         config.host_config(host_port=1)
 
         assert (tmp_path / "toolbox").is_dir()
+
+
+class TestSharedMemory:
+    """Docker gives a container 64 MiB of /dev/shm and the sandbox took it.
+
+    PyTorch's DataLoader passes tensors between its worker processes through
+    shared memory, and at 64 MiB it does not fail: it parks. Every thread on
+    a futex, the GPU at idle power, no error, no timeout, nothing on stdout.
+    A 329-residue co-fold sat like that for seventeen minutes, and finished
+    in 85 seconds once this was raised -- same image, same kernels, same
+    weights, one flag.
+
+    It is not a Boltz problem. Any agent that writes a training loop with
+    workers hits it, which is most of what this sandbox exists to run.
+    """
+
+    def test_the_container_gets_more_than_dockers_default(self) -> None:
+        options = SandboxConfig().host_config(host_port=9000)
+
+        assert "shm_size" in options
+        assert _bytes(options["shm_size"]) > _bytes("64m")
+
+    def test_it_can_be_raised_for_a_bigger_workload(self) -> None:
+        options = SandboxConfig(shm_size="16g").host_config(host_port=9000)
+
+        assert options["shm_size"] == "16g"
+
+
+def _bytes(size: str) -> int:
+    units = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+    return int(size[:-1]) * units[size[-1].lower()]
