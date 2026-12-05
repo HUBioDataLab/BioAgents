@@ -9,6 +9,7 @@ and what it does with what Boltz leaves behind.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -215,3 +216,43 @@ def test_boltz_without_a_gpu_is_not_usable() -> None:
     capability = fold.Capability(boltz=True, gpu=False)
     assert capability.usable is False
     assert capability.as_dict()["usable"] is False
+
+
+class TestKernels:
+    """Boltz's fast triangle kernels are optional; treating them as required
+    turned a working GPU into no co-folding at all.
+
+    On a GPU, Boltz routes through ``cuequivariance_ops_torch``. It is not on
+    PyPI, it was not in the image, and Boltz does not degrade on its own: the
+    benchmark's co-folding node reached the model in 69s and died there, every
+    time, for want of a package the prediction does not actually need.
+    """
+
+    def test_kernels_are_disabled_when_the_ops_package_is_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(fold, "_kernels_available", lambda: False)
+
+        assert "--no_kernels" in fold._predict_command(
+            Path("spec.yaml"), Path("/out"), Path("/cache")
+        )
+
+    def test_kernels_are_left_on_when_the_ops_package_is_there(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """They are several times faster; turning them off blindly is a tax."""
+        monkeypatch.setattr(fold, "_kernels_available", lambda: True)
+
+        assert "--no_kernels" not in fold._predict_command(
+            Path("spec.yaml"), Path("/out"), Path("/cache")
+        )
+
+    def test_the_check_does_not_raise_when_torch_is_absent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It is asked on hosts without CUDA at all, and must answer no."""
+        fold._kernels_available.cache_clear()
+        monkeypatch.setitem(sys.modules, "cuequivariance_ops_torch", None)
+
+        assert fold._kernels_available() is False
+        fold._kernels_available.cache_clear()

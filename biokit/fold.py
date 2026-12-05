@@ -27,6 +27,7 @@ import shutil
 import subprocess  # nosec B404
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -207,6 +208,64 @@ def _confidence(directory: Path, name: str) -> dict[str, float]:
     return {k: float(v) for k, v in payload.items() if isinstance(v, int | float)}
 
 
+@lru_cache(maxsize=1)
+def _kernels_available() -> bool:
+    """Whether Boltz's accelerated triangle kernels can actually be used.
+
+    On a GPU Boltz calls ``cuequivariance_ops_torch`` and does not degrade
+    when it is absent: it raises, mid-prediction, after the MSA is already
+    paid for. The package is not on PyPI, so a perfectly good GPU image can
+    be without it -- as ours was, which cost benchmark task 1 two runs and
+    two hours for a prediction that never started.
+    """
+    try:
+        import cuequivariance_ops_torch  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _predict_command(
+    specification: Path,
+    destination: Path,
+    cache: Path,
+    *,
+    recycling_steps: int = DEFAULT_RECYCLING_STEPS,
+    sampling_steps: int = DEFAULT_SAMPLING_STEPS,
+    diffusion_samples: int = DEFAULT_DIFFUSION_SAMPLES,
+    output_format: str = "pdb",
+    use_msa_server: bool = True,
+) -> list[str]:
+    """The argv for one ``boltz predict`` run."""
+    command = [
+        str(VENV_ROOT / "boltz" / "bin" / "boltz"),
+        "predict",
+        str(specification),
+        "--out_dir",
+        str(destination),
+        "--cache",
+        str(cache),
+        "--accelerator",
+        "gpu",
+        "--recycling_steps",
+        str(recycling_steps),
+        "--sampling_steps",
+        str(sampling_steps),
+        "--diffusion_samples",
+        str(diffusion_samples),
+        "--output_format",
+        output_format,
+        "--override",
+    ]
+    if use_msa_server:
+        command.append("--use_msa_server")
+    if not _kernels_available():
+        # Slower, and it finishes. The alternative is not a faster
+        # prediction, it is no prediction.
+        command.append("--no_kernels")
+    return command
+
+
 def cofold(
     protein: str | Sequence[str],
     ligand: str | Sequence[str] = (),
@@ -277,28 +336,16 @@ def cofold(
     with tempfile.TemporaryDirectory(prefix="biokit-fold-") as staging:
         specification = Path(staging) / f"{name}.yaml"
         specification.write_text(_yaml(sequences, ligands), encoding="utf-8")
-        command = [
-            str(VENV_ROOT / "boltz" / "bin" / "boltz"),
-            "predict",
-            str(specification),
-            "--out_dir",
-            str(destination),
-            "--cache",
-            str(cache),
-            "--accelerator",
-            "gpu",
-            "--recycling_steps",
-            str(recycling_steps),
-            "--sampling_steps",
-            str(sampling_steps),
-            "--diffusion_samples",
-            str(diffusion_samples),
-            "--output_format",
-            output_format,
-            "--override",
-        ]
-        if use_msa_server:
-            command.append("--use_msa_server")
+        command = _predict_command(
+            specification,
+            destination,
+            cache,
+            recycling_steps=recycling_steps,
+            sampling_steps=sampling_steps,
+            diffusion_samples=diffusion_samples,
+            output_format=output_format,
+            use_msa_server=use_msa_server,
+        )
         logger.info("boltz predict %s (%d chains, %d ligands)", name, len(sequences), len(ligands))
         try:
             completed = subprocess.run(  # nosec B603
