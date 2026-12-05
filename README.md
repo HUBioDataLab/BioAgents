@@ -215,11 +215,14 @@ with no model in it, which means every capability is testable on its own.
 | `biokit.dock` | AutoDock Vina, boxes from a reference ligand |
 | `biokit.esm` | ESM variant scoring at a pinned revision |
 | `biokit.fold` | Boltz-2 co-folding of a protein with its ligands |
+| `biokit.homology` | local pairwise alignment, conservation across organisms |
+| `biokit.toolbox` | tools the agents wrote, published once their tests passed |
 | `biokit.data.pdb` | RCSB |
 | `biokit.data.chembl` | ChEMBL |
 | `biokit.data.uniprot` | UniProt |
 | `biokit.data.blast` | NCBI BLAST, submit/poll/fetch |
 | `biokit.data.pubmed` | PubMed, batched |
+| `biokit.data.variants` | ClinVar, matched on protein change |
 
 `biokit.fold` is the clearest case for the library existing at all. Boltz is
 installed in the image, in its own virtualenv because its pins conflict with
