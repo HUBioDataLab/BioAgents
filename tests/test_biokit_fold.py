@@ -320,3 +320,25 @@ class TestKernelLibraryPath:
 
     def test_nothing_is_added_when_the_library_is_not_installed(self, tmp_path: Path) -> None:
         assert "LD_LIBRARY_PATH" not in fold._boltz_environment({}, venv_root=tmp_path)
+
+    def test_torchs_own_cuda_libraries_are_found_too(self, tmp_path: Path) -> None:
+        """libcue_ops.so links against libnvrtc, which torch bundles and the
+        loader is told about no more than it is told about libcue_ops."""
+        packages = tmp_path / "boltz" / "lib" / "python3.12" / "site-packages"
+        (packages / "cuequivariance_ops" / "lib").mkdir(parents=True)
+        (packages / "nvidia" / "cu13" / "lib").mkdir(parents=True)
+
+        path = fold._boltz_environment({}, venv_root=tmp_path)["LD_LIBRARY_PATH"]
+
+        assert str(packages / "nvidia" / "cu13" / "lib") in path
+
+    def test_the_cuda_major_version_is_not_hardcoded(self, tmp_path: Path) -> None:
+        """cu12 and cu13 put it in differently named directories, and a
+        pinned name means the next torch release loses the kernels."""
+        packages = tmp_path / "boltz" / "lib" / "python3.12" / "site-packages"
+        (packages / "cuequivariance_ops" / "lib").mkdir(parents=True)
+        (packages / "nvidia" / "cu99" / "lib").mkdir(parents=True)
+
+        path = fold._boltz_environment({}, venv_root=tmp_path)["LD_LIBRARY_PATH"]
+
+        assert str(packages / "nvidia" / "cu99" / "lib") in path

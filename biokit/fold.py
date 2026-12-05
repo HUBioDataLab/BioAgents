@@ -208,9 +208,15 @@ def _confidence(directory: Path, name: str) -> dict[str, float]:
     return {k: float(v) for k, v in payload.items() if isinstance(v, int | float)}
 
 
-#: Where the triangle-kernel wheels put their shared library. The loader is
-#: not told about it, so Boltz's own subprocess has to be.
-_OPS_LIB = Path("lib/python3.12/site-packages/cuequivariance_ops/lib")
+#: Where a Boltz virtualenv keeps its installed packages.
+_SITE_PACKAGES = Path("lib/python3.12/site-packages")
+
+#: Shared libraries the loader is not told about: the triangle kernels'
+#: own ``libcue_ops.so``, and the CUDA runtime torch bundles that it links
+#: against. The ``nvidia/*/lib`` glob is deliberate -- cu12 and cu13 use
+#: differently named directories, and a pinned one loses the kernels at the
+#: next torch release.
+_LIBRARY_GLOBS = ("cuequivariance_ops/lib", "nvidia/*/lib")
 
 
 @lru_cache(maxsize=1)
@@ -250,14 +256,22 @@ def _boltz_environment(base: Mapping[str, str], *, venv_root: Path | None = None
     Their wheel ships ``libcue_ops.so`` under the package rather than
     anywhere the dynamic loader looks, and declares a dependency on
     cuda-toolkit that conflicts with the CUDA runtime torch already
-    bundles. Installed without that dependency, all it needs is the path.
+    bundles. Installed without that dependency, all it needs is the paths:
+    its own, and torch's, since ``libcue_ops.so`` links against the
+    ``libnvrtc`` torch carries and does not announce either.
     """
     environment = dict(base)
-    library = (venv_root or VENV_ROOT) / "boltz" / _OPS_LIB
-    if not library.is_dir():
+    packages = (venv_root or VENV_ROOT) / "boltz" / _SITE_PACKAGES
+    found = [
+        str(directory)
+        for pattern in _LIBRARY_GLOBS
+        for directory in sorted(packages.glob(pattern))
+        if directory.is_dir()
+    ]
+    if not found:
         return environment
     existing = environment.get("LD_LIBRARY_PATH", "")
-    environment["LD_LIBRARY_PATH"] = f"{library}:{existing}" if existing else str(library)
+    environment["LD_LIBRARY_PATH"] = ":".join([*found, existing] if existing else found)
     return environment
 
 
