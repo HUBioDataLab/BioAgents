@@ -19,13 +19,14 @@ depends on 'fetch_structre', which does not exist (did you mean
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
 #: Roles a node may take, by tier. The planner is given this list; a role
 #: outside it is rejected rather than silently routed to a default agent,
@@ -81,7 +82,11 @@ class Node:
         id: Stable identifier other nodes depend on.
         role: One of :data:`ALL_ROLES`.
         goal: What to achieve, in prose. Becomes the agent's instruction.
-        depends_on: Node ids that must finish first.
+        depends_on: Node ids that must finish first. Derived from *inputs* by
+            :func:`wire`; declaring it by hand is a claim nothing can check.
+        inputs: Glob patterns, relative to the workspace, that this node reads.
+            A pattern another node delivers becomes an edge; one nobody
+            delivers (a URL, a file baked into the image) does not.
         deliverables: Glob patterns, relative to the workspace, that this node
             must produce. The verifier checks these *files*, so a node cannot
             pass by describing work it did not do — which is how the previous
@@ -95,6 +100,7 @@ class Node:
     role: str
     goal: str
     depends_on: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
     deliverables: tuple[str, ...] = ()
     acceptance: str = ""
     budget_sec: float = DEFAULT_NODE_BUDGET_SEC
@@ -133,6 +139,7 @@ class Node:
             "role": self.role,
             "goal": self.goal,
             "depends_on": list(self.depends_on),
+            "inputs": list(self.inputs),
             "deliverables": list(self.deliverables),
             "acceptance": self.acceptance,
             "budget_sec": self.budget_sec,
@@ -153,11 +160,57 @@ class Node:
             role=str(data["role"]).strip(),
             goal=str(data["goal"]).strip(),
             depends_on=tuple(str(d).strip() for d in data.get("depends_on") or ()),
+            inputs=tuple(str(d).strip() for d in data.get("inputs") or ()),
             deliverables=tuple(str(d).strip() for d in data.get("deliverables") or ()),
             acceptance=str(data.get("acceptance") or "").strip(),
             budget_sec=float(data.get("budget_sec") or DEFAULT_NODE_BUDGET_SEC),
             max_attempts=int(data.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
         )
+
+
+def _same_file(produced: str, consumed: str) -> bool:
+    """Whether a deliverable pattern and an input pattern can name one file.
+
+    Either side may be a glob, so matching is tried both ways: a node that
+    delivers ``*.pdb`` feeds one that reads ``4gv1.pdb``, and the reverse.
+    """
+    if produced == consumed:
+        return True
+    return fnmatch.fnmatch(consumed, produced) or fnmatch.fnmatch(produced, consumed)
+
+
+def wire(nodes: Sequence[Node]) -> tuple[Node, ...]:
+    """Return *nodes* with their dependencies derived from their data flow.
+
+    A node waits for another only when it reads a file that one delivers.
+    Declared order is not a reason to wait, and neither is the planner's
+    opinion: every plan the benchmark produced was a straight chain, width
+    1, because nothing stopped it from serialising work with no reason to
+    be serial -- an ESM scan and a literature search over the same protein
+    ran one after the other, 194s then 382s, sharing no file at all.
+
+    Edges only ever point backwards through *nodes*, so the result cannot
+    contain a cycle however the inputs and deliverables overlap.
+
+    A node that declares no inputs keeps whatever ``depends_on`` it came
+    with, so a plan written without data flow still schedules as it did.
+    """
+    wired: list[Node] = []
+    for position, node in enumerate(nodes):
+        if not node.inputs:
+            wired.append(node)
+            continue
+        upstream = tuple(
+            earlier.id
+            for earlier in nodes[:position]
+            if any(
+                _same_file(produced, consumed)
+                for produced in earlier.deliverables
+                for consumed in node.inputs
+            )
+        )
+        wired.append(replace(node, depends_on=upstream))
+    return tuple(wired)
 
 
 @dataclass(frozen=True)
@@ -285,8 +338,10 @@ class TaskGraph:
                 '{"goal": "...", "nodes": [{"id": "fetch", "role": "retrieval", '
                 '"goal": "..."}]}'
             )
+        # Wired here, so no plan reaches the scheduler with edges the data
+        # flow does not justify -- whatever the planner declared.
         return cls(
-            nodes=tuple(Node.from_dict(item) for item in raw),
+            nodes=wire([Node.from_dict(item) for item in raw]),
             goal=str(data.get("goal") or "").strip(),
         )
 

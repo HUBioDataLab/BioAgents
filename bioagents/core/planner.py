@@ -56,8 +56,8 @@ Reply with one JSON object and nothing else:
     {{"id": "fetch_structure",
       "role": "retrieval",
       "goal": "what this agent must achieve, in one or two sentences",
-      "depends_on": [],
-      "deliverables": ["*.pdb"],
+      "inputs": [],
+      "deliverables": ["4gv1.pdb"],
       "acceptance": "the structure file exists and parses",
       "budget_sec": 300}}
   ]}}
@@ -75,18 +75,27 @@ How to plan well:
   more. Size a node to fit: roughly one deliverable and one line of work. A
   node that asks for four files and ten separate analyses does not fit, runs
   out of cells, and reports nothing — not even the parts it finished.
-- Fewer nodes is better, but only down to that limit. If the task is one
-  piece of work, emit ONE node. Do not invent a research or planning step;
-  every node costs a model call.
-- Split where branches are genuinely independent, because independent nodes
-  run at the same time. Two lookups that feed one analysis is a good plan; a
-  chain of five is usually one node pretending to be five.
+- You do not order the work. `inputs` and `deliverables` are filenames in
+  /workspace, and a node waits for another only when it reads a file that
+  one writes. So name the files exactly: a node that reads
+  `cdk2_sequence.fasta` will wait for whichever node delivers it, and a
+  node that reads nothing starts immediately. You never state an order:
+  there is no field for one, and the files decide it.
+- Everything that can run at the same time will, so prefer several nodes
+  over one when they do not feed each other. An ESM scan and a literature
+  search over the same protein share no file: as two nodes they cost the
+  longer of the two, as one node they cost the sum. This is what the team
+  of agents is for.
+- But do not split a single line of work into a chain. Five nodes where each
+  reads the last one's file is one node pretending to be five, and it pays
+  a model call per link.
 - Ask for what was asked for. Do not expand "analyse this protein" into ten
   named analyses the user never mentioned; that cost is real and it is spent
   before anything is reported.
-- `deliverables` are glob patterns for files the node must leave in
-  /workspace. The run is judged on those files. Declare them for any node
-  that produces a result.
+- `deliverables` are the files the node must leave in /workspace; globs are
+  allowed but concrete names wire the plan together better. The run is
+  judged on these files, so declare them for any node that produces a
+  result.
 - `budget_sec` is wall-clock. Be realistic: a web lookup is ~120s, docking a
   handful of ligands ~600s, training a model ~1800s.
 - Do not add a reporting node. The run writes its own summary.

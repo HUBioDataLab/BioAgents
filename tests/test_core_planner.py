@@ -201,9 +201,28 @@ def test_no_tier_name_is_offered_where_a_role_belongs() -> None:
 
 
 def test_the_prompt_argues_against_pointless_decomposition() -> None:
-    # The v1 failure was 4-9 agent hops before any code ran.
-    assert "ONE node" in PLANNER_SYSTEM
-    assert "Fewer nodes is better" in PLANNER_SYSTEM
+    """A chain of nodes that feed each other is still one piece of work.
+
+    v1's failure was 4-9 agent hops before any code ran. The cure for it
+    used to be "fewer nodes is better", which overshot: every plan the
+    benchmark produced came back a straight chain, width 1, with nothing
+    running beside anything else. What is wanted is fewer *links*, not
+    fewer nodes.
+    """
+    assert "one node pretending to be five" in PLANNER_SYSTEM
+    assert "a model call per link" in PLANNER_SYSTEM
+
+
+def test_the_prompt_does_not_ask_for_an_order() -> None:
+    """Ordering is derived from the files, so asking for it invites fiction."""
+    assert "depends_on" not in PLANNER_SYSTEM
+    assert "`inputs`" in PLANNER_SYSTEM
+
+
+def test_the_prompt_says_independent_work_runs_together() -> None:
+    """The reason to emit more than one node, stated as a cost."""
+    assert "at the same time" in PLANNER_SYSTEM
+    assert "longer of the two" in PLANNER_SYSTEM
 
 
 def test_the_prompt_states_the_agents_real_step_budget() -> None:
