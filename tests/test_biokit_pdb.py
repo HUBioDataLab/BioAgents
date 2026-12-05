@@ -283,3 +283,21 @@ class TestStructureTextIsChecked:
         )
 
         assert Pdb.chain_sequences(atoms) == {"A": "MK"}
+
+
+def test_save_says_in_its_first_line_what_it_names_the_file() -> None:
+    """The agent reads this line and nothing else about `save`.
+
+    `save("4gv1", ...)` writes `4GV1.pdb`, because upper case is the PDB
+    convention. An agent that asked for `4gv1` and was told only "writes it
+    under *directory*" does not find the file it expected: the benchmark's
+    first retrieval node spent a whole cell on `shutil.copyfile` putting the
+    name back. One line in the summary the API reference carries is cheaper
+    than a model call per run.
+    """
+    # Arrange
+    summary = (Pdb.save.__doc__ or "").strip().split("\n")[0]
+
+    # Assert
+    assert "upper" in summary.lower()
+    assert ".pdb" in summary or "<fmt>" in summary

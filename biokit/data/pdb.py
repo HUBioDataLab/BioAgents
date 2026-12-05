@@ -199,7 +199,12 @@ class Pdb:
             raise
 
     def save(self, pdb_id: str, directory: Path | str, *, fmt: str = "pdb") -> Path:
-        """Download a structure and write it under *directory*; return the path."""
+        """Write a structure to ``<directory>/<PDB_ID>.<fmt>``, upper-cased; return it.
+
+        Upper case because that is how the PDB writes an identifier, so
+        ``save("4gv1", work)`` leaves ``work/4GV1.pdb``. Use the returned
+        path rather than rebuilding the name from the id you passed in.
+        """
         from pathlib import Path as _Path
 
         text = self.fetch(pdb_id, fmt=fmt)

@@ -176,7 +176,7 @@ biokit.data.pdb.Pdb(cache_dir: 'Path | str | None' = None) -> 'None'
     Pdb.ligands(pdb_text: 'str', *, min_atoms: 'int' = 6) -> 'list[Ligand]'
         Return non-solvent HETATM groups, largest first.
     Pdb.save(self, pdb_id: 'str', directory: 'Path | str', *, fmt: 'str' = 'pdb') -> 'Path'
-        Download a structure and write it under *directory*; return the path.
+        Write a structure to ``<directory>/<PDB_ID>.<fmt>``, upper-cased; return it.
 biokit.data.pdb.element_of(atom_name: 'str') -> 'str'
     Infer an element symbol from a PDB atom name.
 
