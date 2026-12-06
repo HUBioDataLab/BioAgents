@@ -17,7 +17,12 @@ from __future__ import annotations
 
 import pytest
 
-from bioagents.sandbox.container import TorchBuild, describe_torch_build
+from bioagents.sandbox.container import (
+    TorchBuild,
+    describe_torch_build,
+    forget_torch_reports,
+    report_torch_build,
+)
 
 
 class TestReadingWhatTheImageRecorded:
@@ -83,3 +88,69 @@ class TestTorchBuildIsPlainData:
 
         assert build.is_cuda
         assert build.supports("sm_120")
+
+
+class _FakeExec:
+    def __init__(self, output: bytes, exit_code: int = 0, boom: bool = False) -> None:
+        self.output, self.exit_code, self.boom = output, exit_code, boom
+        self.calls = 0
+
+    def exec_run(self, cmd: object) -> object:
+        self.calls += 1
+        if self.boom:
+            raise RuntimeError("container went away")
+        return type("R", (), {"exit_code": self.exit_code, "output": self.output})()
+
+
+class TestReportingItOncePerImage:
+    """A diagnostic that costs a run is not a diagnostic.
+
+    It is read from the container that is already up, logged once per
+    image per process, and every failure is swallowed: an image without
+    the file, a container that died, a docker client that refuses. None of
+    those are reasons to fail a run that is otherwise fine.
+    """
+
+    def setup_method(self) -> None:
+        forget_torch_reports()
+
+    def test_it_logs_what_the_image_recorded(self, caplog: pytest.LogCaptureFixture) -> None:
+        container = _FakeExec(b"version=2.14.1+cu130\ncuda=13.0\narch=sm_120\n")
+
+        with caplog.at_level("INFO"):
+            report_torch_build(container, "img:v2")
+
+        assert "2.14.1+cu130" in caplog.text
+        assert "sm_120" in caplog.text
+
+    def test_a_cpu_image_is_called_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        container = _FakeExec(b"version=2.14.1+cpu\ncuda=\narch=\n")
+
+        with caplog.at_level("INFO"):
+            report_torch_build(container, "img:v2")
+
+        assert "CPU only" in caplog.text
+
+    def test_the_same_image_is_only_read_once(self) -> None:
+        container = _FakeExec(b"version=2.14.1+cu130\ncuda=13.0\narch=sm_120\n")
+
+        report_torch_build(container, "img:v2")
+        report_torch_build(container, "img:v2")
+        report_torch_build(container, "img:v2")
+
+        assert container.calls == 1
+
+    def test_a_different_image_is_read_again(self) -> None:
+        container = _FakeExec(b"version=2.14.1+cu130\ncuda=13.0\narch=sm_120\n")
+
+        report_torch_build(container, "img:v2")
+        report_torch_build(container, "other:v3")
+
+        assert container.calls == 2
+
+    def test_a_container_that_fails_does_not_raise(self) -> None:
+        report_torch_build(_FakeExec(b"", boom=True), "img:v2")
+
+    def test_a_nonzero_exit_is_ignored(self) -> None:
+        # An image built before the record existed has no such file.
+        report_torch_build(_FakeExec(b"cat: not found", exit_code=1), "img:v2")

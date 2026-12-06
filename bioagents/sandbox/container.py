@@ -128,6 +128,40 @@ class TorchBuild:
         return f"sandbox torch: {self.version} (CUDA {self.cuda}, {', '.join(self.architectures)})"
 
 
+#: Images whose torch has already been reported in this process. The answer
+#: is a property of the image, and a run creates a sandbox per node.
+_torch_reported: set[str] = set()
+
+
+def forget_torch_reports() -> None:
+    """Report again on the next sandbox. For tests, and for a rebuilt image."""
+    _torch_reported.clear()
+
+
+def report_torch_build(container: Any, image: str) -> None:
+    """Log once what *image*'s torch can do, reading it from a live container.
+
+    Every failure is swallowed. An image built before the record existed
+    has no such file, a container can die between ready and read, and a
+    docker client can refuse the exec -- none of which is a reason to fail
+    a run that is otherwise fine. A diagnostic that costs a run is not a
+    diagnostic.
+    """
+    if image in _torch_reported:
+        return
+    _torch_reported.add(image)
+    try:
+        result = container.exec_run(["cat", TORCH_BUILD_PATH])
+        if getattr(result, "exit_code", 1) != 0:
+            return
+        raw = getattr(result, "output", b"") or b""
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    except Exception as exc:
+        logger.debug("could not read %s from %s: %s", TORCH_BUILD_PATH, image, exc)
+        return
+    logger.info("%s", describe_torch_build(text).render())
+
+
 def describe_torch_build(text: str) -> TorchBuild:
     """Parse the record the image wrote, tolerating an image without one."""
     fields: dict[str, str] = {}
@@ -448,6 +482,7 @@ class Sandbox:
                 )
             if "REPL_READY" in self.logs(tail=20):
                 logger.info("sandbox ready on 127.0.0.1:%d", self.host_port)
+                report_torch_build(self.container, self.config.image)
                 return
             time.sleep(0.25)
         raise SandboxError(
