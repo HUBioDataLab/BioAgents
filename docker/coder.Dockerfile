@@ -56,6 +56,29 @@ RUN chmod +x /usr/local/bin/bioagents-python && command -v obabel
 COPY biokit /opt/biokit/biokit
 ENV PYTHONPATH=/app:/opt/biokit
 
+# The agents' API reference is generated from biokit on the host and read
+# from the host at prompt time, while the calls it describes run in here.
+# Nothing connected the two: three functions added today would have been
+# advertised to every agent and missing from the image, and the only thing
+# that stopped it was remembering to rebuild. A stale reference is worse
+# than none -- the agent trusts it, calls a signature that does not exist,
+# and spends a cell finding out. So the image certifies itself: if this
+# biokit does not generate the checked-in text, the build fails here.
+COPY bioagents/core/reference.py bioagents/core/biokit_api.txt /opt/reference/
+RUN python - <<'PY'
+import sys
+sys.path.insert(0, "/opt/reference")
+import reference
+
+live, checked_in = reference.build_api_reference(), reference.api_reference()
+if live != checked_in:
+    sys.exit(
+        "biokit in this image does not match bioagents/core/biokit_api.txt.\n"
+        "Run `python -m bioagents.core.reference` and rebuild."
+    )
+print(f"api reference matches this image ({len(live):,} bytes)")
+PY
+
 # Boltz downloads ~1GB of weights on first use. Without a fixed cache it puts
 # them under $HOME, which is per-container, so every run paid for them again.
 ENV BOLTZ_CACHE=/opt/boltz-cache
