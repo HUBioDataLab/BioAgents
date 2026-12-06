@@ -34,6 +34,24 @@ logger = logging.getLogger(__name__)
 #: validation error, which is written to be repairable.
 MAX_PLAN_ATTEMPTS = 3
 
+#: A plan this size or larger, with nothing in it able to run beside
+#: anything else, is questioned once. Benchmark task 5 ran as one 11-step
+#: node in 126s and as a four-node chain in 805s: every link bought a
+#: model call and a cold sandbox namespace and bought back no parallelism.
+#: Sandbox time alone went 22s to 164s, re-importing and re-deriving what
+#: the previous node had in memory.
+CHAIN_LENGTH = 3
+
+CHAIN_COMPLAINT = (
+    "No two nodes in that plan can run at the same time: each one waits for "
+    "a file the one before it writes. A chain pays a model call per link and "
+    "starts each node with a cold sandbox -- nothing it imported, downloaded "
+    "or computed carries over -- and buys no parallelism for it. Either name "
+    "inputs and deliverables so that independent work really is independent, "
+    "or write fewer nodes and let one agent do the chain in one namespace. "
+    "If the work is genuinely sequential, send the same plan back unchanged."
+)
+
 #: What each group of roles is for, in the planner's words rather than the
 #: scheduler's. The tier names (``execute``, ``retrieve``) are deliberately
 #: not shown: the first live run emitted ``"role": "execute"`` — the group
@@ -125,6 +143,11 @@ cannot run anything: report what was found, nothing more.
 """
 
 
+def _is_a_chain(graph: TaskGraph) -> bool:
+    """True when the plan is several nodes and no two can run together."""
+    return len(graph.nodes) >= CHAIN_LENGTH and graph.width == 1
+
+
 def plan_run(
     chat: Chat,
     task: str,
@@ -142,6 +165,7 @@ def plan_run(
     counter = usage if usage is not None else Usage()
     messages = [Message("system", PLANNER_SYSTEM), Message("user", task)]
     last_error = ""
+    questioned = False
 
     for attempt in range(1, max_attempts + 1):
         reply = chat(messages, model=model_for("plan"))
@@ -157,6 +181,15 @@ def plan_run(
                     "user", f"That plan was rejected: {last_error}\nReply with a corrected plan."
                 )
             )
+            continue
+
+        if not questioned and _is_a_chain(graph):
+            # Once. Some work really is sequential -- tasks 1 and 3 are --
+            # and a planner that stands by its answer is taken at its word.
+            questioned = True
+            logger.info("plan is %d nodes wide 1; asking once for a reason", len(graph.nodes))
+            messages.append(Message("assistant", reply.text))
+            messages.append(Message("user", CHAIN_COMPLAINT))
             continue
 
         if not graph.goal:
@@ -201,6 +234,8 @@ def describe_roles() -> str:
 
 
 __all__ = [
+    "CHAIN_COMPLAINT",
+    "CHAIN_LENGTH",
     "MAX_PLAN_ATTEMPTS",
     "PLANNER_SYSTEM",
     "SYNTHESIZER_SYSTEM",

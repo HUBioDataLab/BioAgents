@@ -370,3 +370,88 @@ def test_an_exhausted_stub_is_an_error_not_a_silent_pass() -> None:
     chat = StubChat()
     with pytest.raises(AssertionError):
         plan_run(chat, "task")
+
+
+class TestAChainIsNotAPlan:
+    """A plan with no parallelism is one node pretending to be several.
+
+    Benchmark task 5 ran as a single 11-step node in 126s, and as a
+    four-node chain -- retrieval, cheminformatics, cheminformatics, coder,
+    width 1 -- in 805s. Nothing in the chain could run beside anything
+    else, so every link bought a model call and a cold sandbox namespace
+    and bought back nothing: sandbox time alone went 22s to 164s, because
+    each node re-imported and re-derived what the last one had in memory.
+
+    The planner prompt already says not to do this. Saying it again at the
+    moment it happens works better than saying it louder in advance, and
+    the repair loop for rejected plans is already there. One retry only:
+    some work genuinely is serial, and tasks 1 and 3 are.
+    """
+
+    @staticmethod
+    def _chain(count: int) -> str:
+        nodes = [
+            {
+                "id": f"n{i}",
+                "role": "coder",
+                "goal": f"step {i}",
+                "inputs": [] if i == 0 else [f"f{i - 1}.csv"],
+                "deliverables": [f"f{i}.csv"],
+            }
+            for i in range(count)
+        ]
+        return json.dumps({"goal": "g", "nodes": nodes})
+
+    @staticmethod
+    def _parallel() -> str:
+        return json.dumps(
+            {
+                "goal": "g",
+                "nodes": [
+                    {"id": "a", "role": "coder", "goal": "a", "deliverables": ["a.csv"]},
+                    {"id": "b", "role": "coder", "goal": "b", "deliverables": ["b.csv"]},
+                ],
+            }
+        )
+
+    def test_a_serial_chain_is_sent_back_once(self) -> None:
+        chat = StubChat(self._chain(4), self._parallel())
+
+        graph = plan_run(chat, "task")
+
+        assert len(chat.seen) == 2
+        assert graph.width == 2
+
+    def test_the_rejection_says_what_is_wrong_with_it(self) -> None:
+        chat = StubChat(self._chain(4), self._parallel())
+
+        plan_run(chat, "task")
+
+        complaint = chat.seen[1][-1].content
+        assert "same time" in complaint
+        assert "fewer nodes" in complaint
+
+    def test_serial_work_is_accepted_when_the_planner_stands_by_it(self) -> None:
+        """Task 1 is four nodes wide one, and genuinely sequential."""
+        chat = StubChat(self._chain(4), self._chain(4))
+
+        graph = plan_run(chat, "task")
+
+        assert len(graph.nodes) == 4
+        assert len(chat.seen) == 2
+
+    def test_a_single_node_is_never_questioned(self) -> None:
+        chat = StubChat(self._chain(1))
+
+        graph = plan_run(chat, "task")
+
+        assert len(chat.seen) == 1
+        assert len(graph.nodes) == 1
+
+    def test_a_parallel_plan_is_taken_first_time(self) -> None:
+        chat = StubChat(self._parallel())
+
+        graph = plan_run(chat, "task")
+
+        assert len(chat.seen) == 1
+        assert graph.width == 2
