@@ -172,6 +172,20 @@ class BlastJob:
         """True once NCBI is likely to have discarded the RID."""
         return self.age > RID_LIFETIME
 
+    def too_slow_for(self, budget_sec: float) -> bool:
+        """True when NCBI's own estimate says this cannot finish in time.
+
+        ``rtoe`` arrives with the submission and was only ever used to delay
+        the first poll, so a job NCBI estimated at 20,650 seconds was treated
+        exactly like one estimated at 27. Task 3 submitted sixteen of the
+        former into a one-hour budget, waited half an hour and fetched an
+        empty file. It was knowable at second zero.
+
+        Args:
+            budget_sec: Seconds still available for an answer.
+        """
+        return (self.rtoe - self.age) > float(budget_sec)
+
     @property
     def stalled(self) -> bool:
         """True once this job has queued longer than a run can afford.
@@ -191,6 +205,12 @@ class BlastJob:
                 f"BLAST job {self.rid} was submitted {self.age / 3600:.1f}h ago and NCBI "
                 "keeps a RID for only about 24h. This one is gone; resubmit the sequence."
             )
+        estimate = ""
+        if self.rtoe > STALLED_AFTER_SEC:
+            estimate = (
+                f" NCBI's own estimate for it was {self.rtoe:,}s "
+                f"({self.rtoe / 3600:.1f}h), given at submission."
+            )
         resume = (
             f"BLAST job {self.rid} is {self.last_status} after {self.age:.0f}s "
             f"and {self.polls} poll(s). The RID stays valid at NCBI for about 24h: keep "
@@ -198,10 +218,10 @@ class BlastJob:
             "Do NOT resubmit the sequence — that starts a second queue wait and "
             "discards the first."
         )
-        if not self.stalled:
+        if not self.stalled and not estimate:
             return resume
         return (
-            resume + " This queue has now taken longer than a run lasts. If the "
+            resume + estimate + " This queue takes longer than a run lasts. If the "
             "question is how similar some known sequences are — conservation "
             "across named organisms, homologues within a set you can already "
             "fetch — stop waiting and align them directly with "
@@ -508,6 +528,17 @@ class Blast:
         """
         if budget <= 0:
             raise ValueError("budget must be positive — use check(job) for a single poll")
+
+        if job.too_slow_for(budget):
+            # Not pessimism: NCBI said so at submission. Polling cannot make
+            # the queue shorter, and the budget is better spent elsewhere.
+            logger.info(
+                "BLAST %s: NCBI estimates %ss, more than the %.0fs budget; not polling",
+                job.rid,
+                job.rtoe,
+                budget,
+            )
+            return job
 
         current = job
         # Polling at t=0 a job NCBI says will take 90s just burns a request.

@@ -804,3 +804,69 @@ def test_the_client_never_caches_because_a_cached_waiting_would_be_permanent() -
     # HttpClient has no per-request cache opt-out, and a stored "Status=WAITING"
     # would be replayed forever, so this client opts out wholesale.
     assert Blast().http.cache_dir is None
+
+
+class TestNcbisOwnEstimateIsBelieved:
+    """NCBI says at submission how long the queue will take. Nothing read it.
+
+    `rtoe` was captured, logged at DEBUG and used to delay the first poll,
+    so a job NCBI estimated at 20,650 seconds was treated exactly like one
+    estimated at 27. Task 3 submitted sixteen of them into a one-hour
+    budget, waited half an hour and fetched an empty result file; the
+    `stalled` hint that names the local route fires at 900s, long after
+    the answer was knowable.
+
+    It was knowable at second zero: 5.7 hours does not fit in an hour, and
+    no amount of polling changes that.
+    """
+
+    def test_a_job_knows_when_it_cannot_fit(self) -> None:
+        job = BlastJob(rid="X", submitted_at=time.time(), rtoe=20_650)
+
+        assert job.too_slow_for(3600.0)
+
+    def test_a_quick_job_is_not_called_hopeless(self) -> None:
+        job = BlastJob(rid="X", submitted_at=time.time(), rtoe=27)
+
+        assert not job.too_slow_for(3600.0)
+
+    def test_time_already_waited_counts_against_the_estimate(self) -> None:
+        """What is left of the estimate is what has to fit, not all of it.
+
+        A job NCBI put at 5,000s that has already queued 4,000 has 1,000
+        to go, and 1,000 fits in an hour.
+        """
+        fresh = BlastJob(rid="X", submitted_at=time.time(), rtoe=5000)
+        nearly_there = BlastJob(rid="X", submitted_at=time.time() - 4000.0, rtoe=5000)
+
+        assert fresh.too_slow_for(3600.0)
+        assert not nearly_there.too_slow_for(3600.0)
+
+    def test_wait_does_not_poll_a_job_that_cannot_finish(self) -> None:
+        # Arrange
+        client, transport, clock = _blast(statuses=["WAITING"])
+        job = BlastJob(rid="X", submitted_at=time.time(), rtoe=20_650)
+
+        # Act
+        returned = client.wait(job, budget=600.0)
+
+        # Assert: handed straight back, no request and no sleeping.
+        assert returned is job
+        assert transport.calls == []
+        assert clock.slept == []
+
+    def test_the_hint_names_the_estimate_and_the_local_route(self) -> None:
+        job = BlastJob(rid="X", submitted_at=time.time(), rtoe=20_650)
+
+        hint = job.resume_hint()
+
+        assert "5.7h" in hint or "20,650" in hint or "20650" in hint
+        assert "biokit.homology" in hint
+
+    def test_a_fitting_job_is_polled_as_before(self) -> None:
+        client, transport, _clock = _blast(statuses=["WAITING", "WAITING"])
+        job = BlastJob(rid="X", submitted_at=time.time(), rtoe=1)
+
+        client.wait(job, budget=600.0)
+
+        assert transport.calls

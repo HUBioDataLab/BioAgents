@@ -257,6 +257,8 @@ biokit.data.blast.BlastJob(rid: 'str', submitted_at: 'float', rtoe: 'int', progr
         A line to put in front of a model when a budget runs out.
     BlastJob.stalled -> bool  (property)
         True once this job has queued longer than a run can afford.
+    BlastJob.too_slow_for(self, budget_sec: 'float') -> 'bool'
+        True when NCBI's own estimate says this cannot finish in time.
 biokit.data.blast.Hit(accession: 'str', description: 'str', organism: 'str | None', identity_percent: 'float', align_length: 'int', e_value: 'float', bit_score: 'float', query_coverage: 'float | None' = None, subject_sequence: 'str | None' = None, hit_id: 'str' = '') -> None
     One BLAST hit, reduced to its best high-scoring pair.
 biokit.data.blast.best_per_organism(hits: 'Iterable[Hit]') -> 'dict[str, Hit]'
