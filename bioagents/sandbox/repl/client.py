@@ -48,19 +48,44 @@ DEFAULT_BUDGET_SEC = 1800.0
 
 
 class ReplError(RuntimeError):
-    """The REPL connection failed, as opposed to the user's code failing."""
+    """The REPL connection failed, as opposed to the user's code failing.
+
+    ``interpreter_lost`` says which of two very different things went
+    wrong, because the caller's only useful responses are opposites. The
+    interpreter being *gone* takes the namespace with it, so no cell can
+    run and nothing the caller writes will help; the interpreter being
+    *alive but unwilling* leaves every binding in place, so a smaller or
+    cheaper cell is exactly the right next move.
+
+    Callers outside this package read it with ``getattr(exc,
+    "interpreter_lost", False)``: a stand-in sandbox that raises a plain
+    exception is not making a claim about the interpreter either way, and
+    the conservative reading of silence is that it is still alive.
+    """
+
+    #: The interpreter behind this client is gone, and the namespace with it.
+    interpreter_lost = True
 
 
 class ReplSilenceTimeout(ReplError):
-    """No frame of any kind arrived within ``silence_timeout``."""
+    """No frame of any kind arrived within ``silence_timeout``.
+
+    A live execution heartbeats every second, so silence is death.
+    """
 
 
 class ReplBusy(ReplError):
     """The sandbox is still finishing a cell that was abandoned."""
 
+    # Busy is the opposite of gone: something is running in there.
+    interpreter_lost = False
+
 
 class ReplBudgetExceeded(ReplError):
     """The cell was still alive but exceeded its hard wall-clock budget."""
+
+    # "Still alive" is the whole point of this class existing separately.
+    interpreter_lost = False
 
 
 @dataclass(frozen=True)

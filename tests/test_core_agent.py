@@ -937,3 +937,81 @@ class TestAResentCellIsNamedAsOne:
 
         assert "repeated" in caplog.text.lower()
         assert "characters" in caplog.text.lower()
+
+
+class TestADeadInterpreterIsNotACodeMistake:
+    """The cell-failure message only ever fires for infrastructure faults.
+
+    Code that raises comes back as an ``ExecResult`` with ``Status.ERROR``;
+    nothing is thrown. So everything reaching the except branch is the
+    sandbox itself failing -- yet the message read as advice about code:
+    "take a cheaper route or report what you have", and it mentioned the
+    files, which survive, while saying nothing about the namespace, which
+    does not.
+
+    Benchmark task 2 is what that costs. The REPL process died mid-node;
+    the agent probed it twice with a bare ``print('alive')``, then rewrote
+    its entire 20KB script four times -- 82,000 characters, six cells --
+    against an interpreter that could not run any of it. Then the node ran
+    out of steps and was salvaged. The retry, with a session of its own,
+    succeeded immediately.
+
+    A dead interpreter is not something the agent can write its way out of.
+    The only move that helps is the one the scheduler already has: stop, and
+    let the next attempt open a live session.
+    """
+
+    @staticmethod
+    def _dead() -> Exception:
+        error = RuntimeError("Sandbox REPL closed the connection")
+        error.interpreter_lost = True  # type: ignore[attr-defined]
+        return error
+
+    def _agent_meeting(self, error: Exception) -> tuple[Any, Any]:
+        class _Raises:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.calls += 1
+                if self.calls == 1:
+                    raise error
+                return _Exec(status="final_answer", value="done")
+
+            @contextlib.contextmanager
+            def session(self) -> Iterator[Any]:
+                yield self
+
+        sandbox = _Raises()
+        chat = _Chat(["```python\nwork()\n```", "```python\nfinal_answer('done')\n```"])
+        return CodeAgent(chat, sandbox).run(_node()), sandbox
+
+    def test_the_node_stops_instead_of_writing_another_cell(self) -> None:
+        result, sandbox = self._agent_meeting(self._dead())
+
+        assert not result.ok
+        assert sandbox.calls == 1, "it kept sending cells into a dead interpreter"
+
+    def test_the_reason_names_the_interpreter(self) -> None:
+        # The scheduler replays this into the next attempt's history, which
+        # is the only way that attempt learns it was not its own doing.
+        result, _ = self._agent_meeting(self._dead())
+
+        assert "interpreter" in result.summary
+
+    def test_a_cell_over_its_budget_is_still_the_agent_s_to_handle(self) -> None:
+        # The interpreter is alive; "take a cheaper route" is right here.
+        over = RuntimeError("Cell exceeded its 1800s budget while still alive")
+        over.interpreter_lost = False  # type: ignore[attr-defined]
+
+        result, sandbox = self._agent_meeting(over)
+
+        assert result.ok
+        assert sandbox.calls == 2
+
+    def test_an_unlabelled_failure_keeps_the_old_behaviour(self) -> None:
+        # A sandbox may raise anything, and most things are not proof of death.
+        result, sandbox = self._agent_meeting(RuntimeError("something went wrong"))
+
+        assert result.ok
+        assert sandbox.calls == 2

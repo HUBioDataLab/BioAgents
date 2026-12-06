@@ -478,6 +478,17 @@ class CodeAgent:
                 logger.warning("cell failed for node %s: %s", node.id, exc)
                 self.usage.add_sandbox(time.monotonic() - cell_started)
                 self._emit("output", node_id=node.id, step=step, text=clip(str(exc), 2000))
+                # A dead interpreter is not a mistake the agent can write
+                # its way out of: the namespace went with it, so every
+                # further cell fails the same way. Benchmark task 2 spent
+                # six cells and 82,000 characters rewriting one script
+                # against a corpse, then ran out of steps. Stopping hands
+                # the node back to the scheduler, whose next attempt opens
+                # a session of its own -- which is what fixed it there.
+                if getattr(exc, "interpreter_lost", False):
+                    return self._stopped(
+                        node, "lost the sandbox interpreter", step, started, transcript
+                    )
                 messages.append(
                     Message(
                         "user",

@@ -22,6 +22,7 @@ from bioagents.sandbox.repl import (
     ReplBudgetExceeded,
     ReplBusy,
     ReplClient,
+    ReplError,
     ReplSilenceTimeout,
     Status,
 )
@@ -519,3 +520,25 @@ class TestAnAbandonedCellIsDrainedNotFatal:
 
         with pytest.raises(ReplBusy, match="one cell at a time"):
             repl.execute("'never runs'", budget=1.0)
+
+
+class TestWhetherTheInterpreterSurvived:
+    """Two failures that read alike and want opposite responses.
+
+    The caller cannot tell them apart from the message, and guessing wrong
+    is expensive in both directions: treating a dead interpreter as a
+    coding problem buys cells that cannot run, and treating a slow cell as
+    death throws away a namespace that was fine.
+    """
+
+    def test_a_connection_that_failed_took_the_namespace_with_it(self) -> None:
+        assert ReplError("gone").interpreter_lost is True
+
+    def test_silence_is_death_because_a_live_cell_heartbeats(self) -> None:
+        assert ReplSilenceTimeout("nothing for 30s").interpreter_lost is True
+
+    def test_a_cell_over_budget_was_alive_when_it_was_cut_off(self) -> None:
+        assert ReplBudgetExceeded("1800s").interpreter_lost is False
+
+    def test_busy_means_something_is_running_in_there(self) -> None:
+        assert ReplBusy("still draining").interpreter_lost is False
