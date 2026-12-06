@@ -455,3 +455,39 @@ class TestAChainIsNotAPlan:
 
         assert len(chat.seen) == 1
         assert graph.width == 2
+
+
+class TestTheSizeOfANodeIsMeasuredNotGuessed:
+    """ "Roughly one deliverable" licensed one node per output file.
+
+    It was written against step exhaustion, which is real, and it reads as
+    a formula: a pipeline whose natural output is six files gets six
+    nodes. Task 6 did, and finished a random-forest classification in 565s
+    and 185,807 output tokens. The same task, as one node, took 173s and
+    18,823 -- its single 8,371-character cell fetched BBBP, featurised it,
+    split it, trained, scored and plotted.
+
+    So the planner needs the measurement, not the formula: twelve cells is
+    a great deal of work, and files that fall out of one computation are
+    one node's.
+    """
+
+    def test_the_prompt_says_what_one_node_can_actually_do(self) -> None:
+        prompt = " ".join(PLANNER_SYSTEM.split())
+
+        assert "one cell" in prompt
+        assert "fetched" in prompt or "fetch" in prompt
+
+    def test_it_no_longer_offers_one_deliverable_as_the_unit(self) -> None:
+        assert "one deliverable and one line of work" not in PLANNER_SYSTEM
+
+    def test_it_still_warns_about_running_out_of_cells(self) -> None:
+        """The rule this replaces was fixing a real failure; keep that."""
+        prompt = " ".join(PLANNER_SYSTEM.split())
+
+        assert "runs out of cells" in prompt
+
+    def test_files_from_one_computation_are_named_as_one_node(self) -> None:
+        prompt = " ".join(PLANNER_SYSTEM.split())
+
+        assert "same computation" in prompt

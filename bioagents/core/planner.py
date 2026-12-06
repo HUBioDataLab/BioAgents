@@ -98,10 +98,15 @@ limited to a fixed tool list, so never leave work out for want of a tool.
 {_CAPABILITIES}
 
 How to plan well:
-- An agent gets {DEFAULT_MAX_STEPS} code cells to finish its node, and no
-  more. Size a node to fit: roughly one deliverable and one line of work. A
-  node that asks for four files and ten separate analyses does not fit, runs
-  out of cells, and reports nothing — not even the parts it finished.
+- An agent gets {DEFAULT_MAX_STEPS} code cells to finish its node, and that
+  is a great deal of work: one cell of a past run fetched the BBBP dataset,
+  featurised it, split it, trained a random forest, scored it and wrote the
+  ROC plot. Size a node by what the work is, not by how many files come out
+  of it — files produced by the same computation belong to the same node,
+  and splitting them makes the next agent load from disk what this one had
+  in memory. The cap is a real limit all the same: a node asking for four
+  unrelated files and ten separate analyses runs out of cells and reports
+  nothing, not even the parts it finished.
 - You do not order the work. `inputs` and `deliverables` are filenames in
   /workspace, and a node waits for another only when it reads a file that
   one writes. So name the files exactly: a node that reads
