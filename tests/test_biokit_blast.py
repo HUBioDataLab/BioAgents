@@ -870,3 +870,74 @@ class TestNcbisOwnEstimateIsBelieved:
         client.wait(job, budget=600.0)
 
         assert transport.calls
+
+
+class TestWhatTheAgentIsToldAboutTheQueue:
+    """The agent plans from the one-line summaries, and they were silent.
+
+    ``api_reference`` puts the first line of each docstring in the system
+    prompt, and that is the whole of what an agent knows about a function
+    before it writes the cell. For BLAST those lines said nothing about
+    NCBI's ten-second rule and nothing about queues that run to hours,
+    while ``check`` advertised "Does not block or sleep" -- which reads as
+    the efficient choice.
+
+    Benchmark task 3 then did the rational thing with that information: it
+    submitted 180 searches and hand-rolled its own polling around
+    ``submit``/``check``/``fetch``, skipping ``wait``, which is the only
+    one that refuses a hopeless job. 180 submissions at one per ten
+    seconds is 1,800s of queueing before a single result, and the node
+    spent 2,282 of its 2,565 seconds in the sandbox.
+
+    None of that was a mistake the agent could have avoided. It was told
+    the wrong things, so it is the summaries that have to carry the two
+    facts that decide the plan: what a request costs, and which call
+    refuses work that cannot finish.
+    """
+
+    @staticmethod
+    def _summary(obj: object) -> str:
+        from bioagents.core.reference import _summary
+
+        return _summary(obj)
+
+    def test_submitting_says_what_a_request_costs(self) -> None:
+        # The arithmetic an agent needs before it writes `for seq in 180`.
+        summary = self._summary(Blast.submit)
+
+        assert "10s" in summary.replace(" ", "")
+
+    def test_waiting_says_it_refuses_a_queue_too_long_to_wait_out(self) -> None:
+        # Otherwise there is no reason to prefer it over a hand-rolled loop.
+        summary = self._summary(Blast.wait).lower()
+
+        assert "refus" in summary
+
+    def test_checking_does_not_read_as_the_cheaper_path(self) -> None:
+        # It is cheaper per call and more expensive per search, which is
+        # the opposite of what "does not block or sleep" implies alone.
+        summary = self._summary(Blast.check).lower()
+
+        assert "wait" in summary or "poll" in summary
+
+    def test_the_facts_survive_into_the_reference_the_agent_reads(self) -> None:
+        from bioagents.core.reference import api_reference
+
+        text = api_reference()
+
+        assert "10s" in text.replace(" ", "")
+
+    @pytest.mark.parametrize("call", [Blast.submit, Blast.check, Blast.wait, Blast.blastp])
+    def test_each_summary_is_a_whole_sentence(self, call: object) -> None:
+        """Only the first line reaches the prompt, so it has to end there.
+
+        Writing a summary that runs onto a second line does not lengthen
+        what the agent reads -- it truncates it mid-clause. The first
+        attempt at this fix left the agent reading "costs 10s, as NCBI
+        allows one" and "refuses outright when NCBI's own", with the
+        operative half of each sentence cut off, and the assertions above
+        all passed while it did.
+        """
+        summary = self._summary(call)
+
+        assert summary.endswith("."), summary

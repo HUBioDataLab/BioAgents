@@ -398,7 +398,12 @@ class Blast:
         hitlist_size: int = DEFAULT_HITLIST_SIZE,
         entrez_query: str | None = None,
     ) -> BlastJob:
-        """Queue a search and return immediately with its handle.
+        """Queue a search and return its handle; one per 10s, so N cost N*10s.
+
+        NCBI allows one request every ten seconds, and the client honours it by
+        sleeping, so a batch is not slow by accident: 180 searches are 1,800s of
+        submission before a single result exists. Do that arithmetic before the
+        loop, not after it.
 
         Args:
             sequence: Query sequence; FASTA is accepted.
@@ -450,7 +455,10 @@ class Blast:
         )
 
     def check(self, job: BlastJob) -> str:
-        """Ask once whether *job* has finished. Does not block or sleep.
+        """Ask once, for a poll loop of your own; wait() is the one that gives up.
+
+        Cheaper per call and dearer per search: it neither paces your polling to
+        NCBI's one-a-minute rule nor notices a queue too long to wait out.
 
         Prefer driving this from :meth:`wait`, which enforces NCBI's one-poll-
         per-minute-per-RID rule; calling it in a tight loop does not.
@@ -498,7 +506,11 @@ class Blast:
         budget: float = DEFAULT_WAIT_BUDGET,
         poll_interval: float = MIN_POLL_INTERVAL,
     ) -> BlastJob | list[Hit]:
-        """Poll *job* for up to *budget* seconds, then hand back whatever exists.
+        """Poll for *budget* seconds, refusing outright if NCBI's estimate exceeds it.
+
+        The refusal is the point: NCBI states a queue time at submission, so a
+        search that cannot finish is known to be hopeless before any of the
+        budget is spent on it.
 
         **The contract that matters:** when the budget runs out this returns the
         job, it does not raise. The caller keeps a live RID and resumes with one
