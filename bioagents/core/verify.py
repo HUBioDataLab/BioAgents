@@ -27,10 +27,71 @@ if TYPE_CHECKING:
 
     from bioagents.core.plan import Node
 
-#: Files smaller than this are treated as not produced. A zero-byte PNG and a
-#: CSV holding only its header are both the shape of a tool that crashed after
-#: opening its output.
+#: Files smaller than this are treated as not produced.
 MIN_DELIVERABLE_BYTES = 1
+
+#: Suffixes whose emptiness can be judged by reading them. Everything else --
+#: a PNG, a PDB, a pickle -- is judged on size alone and never decoded.
+TEXT_DELIVERABLE_SUFFIXES = frozenset({".json", ".csv", ".tsv"})
+
+#: Above this, a file is too big to be empty and is not worth parsing.
+INSPECT_LIMIT_BYTES = 1_048_576
+
+
+def _holds_a_result(path: Path, size: int) -> bool:
+    """Whether a file that exists also contains something.
+
+    ``{}`` is two bytes, so a byte floor cannot tell an empty result from a
+    small one. Task 3 of the benchmark wrote exactly that: NCBI never
+    answered, the agent wrote an empty hits file, and the grader reported
+    nothing missing -- the shape of a run scored complete for producing a
+    container. The same went for a CSV holding only its header, which this
+    constant's docstring had claimed to exclude since before it was true.
+
+    Unparseable is deliberately not empty. A truncated JSON file is evidence
+    of work that happened and stopped; dropping it would hide a bug instead
+    of reporting one.
+    """
+    if size >= INSPECT_LIMIT_BYTES:
+        return True
+    suffix = path.suffix.lower()
+    if suffix not in TEXT_DELIVERABLE_SUFFIXES:
+        return True
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    if suffix == ".json":
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return True
+        # A scalar is a result; only an empty container is not.
+        return bool(value) or not isinstance(value, dict | list | str)
+    # A delimited file needs a row under its header -- but only a line that
+    # actually carries the delimiter is a header. A single line without one
+    # is not a table this can judge, so it counts rather than being guessed
+    # away.
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return bool(lines)
+    delimiter = "\t" if suffix == ".tsv" else ","
+    if delimiter not in lines[0]:
+        return True
+    # One delimited line is a header when nothing in it is a number:
+    # `mutation,ddg,rank` is the residue of a crashed writer, while `a,1`
+    # is a row that happens to carry no header. Guessing either way is
+    # wrong sometimes; this guesses on the evidence in the line.
+    return any(_is_a_number(field) for field in lines[0].split(delimiter))
+
+
+def _is_a_number(field: str) -> bool:
+    try:
+        float(field.strip())
+    except ValueError:
+        return False
+    return True
+
 
 #: Directories never counted as deliverables.
 IGNORED_PARTS = frozenset({"__pycache__", ".ipynb_checkpoints", ".git"})
@@ -148,6 +209,8 @@ def find_deliverables(
         stat = path.stat()
         if stat.st_size < MIN_DELIVERABLE_BYTES:
             continue
+        if not _holds_a_result(path, stat.st_size):
+            continue
         if since is not None and stat.st_mtime < since - 1.0:
             continue
         usable.append((path, path.relative_to(root)))
@@ -238,8 +301,10 @@ def deliverables_verifier(workspace: Path | str) -> Callable[..., NodeResult]:
 
 __all__ = [
     "IGNORED_PARTS",
+    "INSPECT_LIMIT_BYTES",
     "MAX_NAMES",
     "MIN_DELIVERABLE_BYTES",
+    "TEXT_DELIVERABLE_SUFFIXES",
     "Verdict",
     "deliverables_verifier",
     "describe",

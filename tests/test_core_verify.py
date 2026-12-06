@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from bioagents.core.plan import Node
 from bioagents.core.verify import (
+    INSPECT_LIMIT_BYTES,
     deliverables_verifier,
     describe,
     find_deliverables,
@@ -326,3 +327,99 @@ class TestDescribingWhatIsInAFile:
         assert result.ok
         assert [f.path for f in result.files] == [str(tmp_path / "scores.csv")]
         assert "1 rows" in result.files[0].summary
+
+
+# -- a file that exists but holds no result ------------------------------
+#
+# The byte floor was 1, so `{}` -- two bytes -- counted as a delivered
+# deliverable. Task 3 of the benchmark wrote exactly that: NCBI never
+# answered, the agent wrote an empty hits file, and the grader reported
+# nothing missing. The floor's own docstring claimed a header-only CSV was
+# excluded, which a one-byte floor cannot do. These pin the documented
+# intent instead of the number.
+
+
+class TestAnEmptyContainerIsNotAResult:
+    def test_an_empty_json_object_does_not_count(self, tmp_path: Path) -> None:
+        # Arrange
+        (tmp_path / "blast_hits_all.json").write_text("{}", encoding="utf-8")
+
+        # Act
+        found = find_deliverables(tmp_path, ["*blast*"])
+
+        # Assert
+        assert found["*blast*"] == ()
+
+    def test_an_empty_json_array_does_not_count(self, tmp_path: Path) -> None:
+        (tmp_path / "targets.json").write_text("[]\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*target*"])["*target*"] == ()
+
+    def test_a_json_object_with_data_does_count(self, tmp_path: Path) -> None:
+        # The fix must not reject a real result for being small.
+        path = tmp_path / "hits.json"
+        path.write_text('{"P01136": 3}', encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*hits*"])["*hits*"] == (path,)
+
+    def test_a_header_only_csv_does_not_count(self, tmp_path: Path) -> None:
+        # What the constant's docstring always claimed and never did.
+        (tmp_path / "scores.csv").write_text("mutation,ddg,rank\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*scores*"])["*scores*"] == ()
+
+    def test_a_csv_with_one_row_does_count(self, tmp_path: Path) -> None:
+        path = tmp_path / "scores.csv"
+        path.write_text("mutation,ddg,rank\nT308A,1.2,1\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*scores*"])["*scores*"] == (path,)
+
+    def test_malformed_json_still_counts(self, tmp_path: Path) -> None:
+        # Unparseable is not the same as empty. A truncated file is evidence
+        # of work that happened; silently dropping it would hide a bug
+        # rather than report one.
+        path = tmp_path / "partial.json"
+        path.write_text('{"P01136": [1, 2', encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*partial*"])["*partial*"] == (path,)
+
+    def test_a_binary_deliverable_is_never_parsed(self, tmp_path: Path) -> None:
+        # A PNG is not text; the emptiness check must not try to decode it.
+        path = tmp_path / "roc.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+
+        assert find_deliverables(tmp_path, ["*roc*"])["*roc*"] == (path,)
+
+    def test_a_single_delimited_row_carrying_a_number_counts(self, tmp_path: Path) -> None:
+        # `a,1` is a row that happens to have no header, not a header.
+        path = tmp_path / "one.csv"
+        path.write_text("a,1\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*one*"])["*one*"] == (path,)
+
+    def test_a_single_undelimited_line_counts(self, tmp_path: Path) -> None:
+        # Not a table at all; nothing here justifies calling it empty.
+        path = tmp_path / "note.csv"
+        path.write_text("x\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*note*"])["*note*"] == (path,)
+
+    def test_a_header_only_tsv_does_not_count(self, tmp_path: Path) -> None:
+        (tmp_path / "t.tsv").write_text("gene\tscore\trank\n", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*t.tsv*"])["*t.tsv*"] == ()
+
+    def test_a_large_file_is_never_parsed(self, tmp_path: Path) -> None:
+        # Above the inspection limit, size alone settles it -- no read.
+        path = tmp_path / "big.json"
+        path.write_text("[" + ",".join(["0"] * 600_000) + "]", encoding="utf-8")
+        assert path.stat().st_size > INSPECT_LIMIT_BYTES
+
+        assert find_deliverables(tmp_path, ["*big*"])["*big*"] == (path,)
+
+    def test_a_json_scalar_counts(self, tmp_path: Path) -> None:
+        # `0` is falsy but it is still an answer somebody computed.
+        path = tmp_path / "rmsd.json"
+        path.write_text("0", encoding="utf-8")
+
+        assert find_deliverables(tmp_path, ["*rmsd*"])["*rmsd*"] == (path,)
