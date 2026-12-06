@@ -918,3 +918,22 @@ class TestAResentCellIsNamedAsOne:
 
         third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
         assert "characters of your last" not in third
+
+    def test_a_resend_is_logged_as_well_as_told(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A fix nobody can see firing is a fix nobody can check.
+
+        The warning went only into the message to the model, so the one
+        question worth asking afterwards -- did this work? -- could be
+        answered only by replaying the run record. The run log is where
+        that belongs.
+        """
+        big = "\n".join(
+            f"value_{i} = {i} * 2  # keeps this cell honestly large" for i in range(200)
+        )
+        agent, _ = self._agent([self._cell(big), self._cell(big + "\nextra = 1")])
+
+        with caplog.at_level("INFO"):
+            agent.run(_node(), budget=600.0)
+
+        assert "repeated" in caplog.text.lower()
+        assert "characters" in caplog.text.lower()

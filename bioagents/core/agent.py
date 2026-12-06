@@ -516,6 +516,16 @@ class CodeAgent:
                     "cover — not to cross-check a source that has not failed.]"
                 )
             if repeated:
+                # Logged as well as said, so that "did the detector fire?"
+                # is answerable from the run log rather than only by
+                # replaying the record afterwards.
+                logger.info(
+                    "node %s step %d repeated %d characters (%.0f%%) of the previous cell",
+                    node.id,
+                    step,
+                    repeated.characters,
+                    repeated.ratio * 100,
+                )
                 closing += (
                     f"\n\n[That cell repeated roughly "
                     f"{round(repeated.characters, -2):,} characters of your last one "
