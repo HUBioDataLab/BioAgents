@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 #: Characters of one cell's output shown back to the model.
 MAX_OBSERVATION_CHARS = 4000
 
+#: Lines of container output to read back when a session dies.
+CONTAINER_LOG_LINES = 40
+
 #: Code cells one node may run before it is stopped. Generous for real work,
 #: low enough that a model stuck in a loop costs bounded money.
 DEFAULT_MAX_STEPS = 12
@@ -314,6 +317,11 @@ class AgentResult:
     steps: int
     elapsed_sec: float
     transcript: tuple[str, ...] = ()
+    #: The node ended because its REPL session died, not because of
+    #: anything it did. The executor needs this to know whether the
+    #: container has something to say; the summary prose cannot be parsed
+    #: for it.
+    interpreter_lost: bool = False
 
     def as_node_result(self) -> NodeResult:
         return NodeResult(ok=self.ok, summary=self.summary)
@@ -487,7 +495,12 @@ class CodeAgent:
                 # a session of its own -- which is what fixed it there.
                 if getattr(exc, "interpreter_lost", False):
                     return self._stopped(
-                        node, "lost the sandbox interpreter", step, started, transcript
+                        node,
+                        "lost the sandbox interpreter",
+                        step,
+                        started,
+                        transcript,
+                        interpreter_lost=True,
                     )
                 messages.append(
                     Message(
@@ -651,7 +664,14 @@ class CodeAgent:
         return "\n\n".join(parts) or "(the cell produced no output)"
 
     def _stopped(
-        self, node: Node, why: str, steps: int, started: float, transcript: list[str]
+        self,
+        node: Node,
+        why: str,
+        steps: int,
+        started: float,
+        transcript: list[str],
+        *,
+        interpreter_lost: bool = False,
     ) -> AgentResult:
         logger.info("node %s stopped: %s", node.id, why)
         return AgentResult(
@@ -660,6 +680,7 @@ class CodeAgent:
             steps=steps,
             elapsed_sec=time.monotonic() - started,
             transcript=tuple(transcript),
+            interpreter_lost=interpreter_lost,
         )
 
 
@@ -700,12 +721,44 @@ def code_executor(
                 workspace=Path(workspace) if workspace else None,
                 on_event=on_event,
             )
-            return agent.run(node, context, budget=budget).as_node_result()
+            outcome = agent.run(node, context, budget=budget)
+            if outcome.interpreter_lost:
+                report_container_output(sandbox, node.id)
+            return outcome.as_node_result()
 
     return execute
 
 
+def report_container_output(sandbox: Sandbox, node_id: str) -> None:
+    """Log what the container printed when a session died.
+
+    The host sees "Broken pipe", which says the socket is shut and nothing
+    about why. The server's traceback is in the container's own output,
+    and the container is destroyed with the case -- so unless it is read
+    here, the cause of a session death is gone for good. It has been twice.
+
+    Nothing here may raise: a diagnostic that costs a run is not a
+    diagnostic. A stand-in runner is not a container and simply has
+    nothing to say.
+    """
+    logs = getattr(sandbox, "logs", None)
+    if not callable(logs):
+        return
+    try:
+        tail = logs(tail=CONTAINER_LOG_LINES)
+    except Exception as exc:  # never let a diagnostic fail a run
+        logger.debug("could not read the container's output for %s: %s", node_id, exc)
+        return
+    if tail and tail.strip():
+        logger.warning(
+            "node %s lost its interpreter; the container last said:\n%s",
+            node_id,
+            clip(tail),
+        )
+
+
 __all__ = [
+    "CONTAINER_LOG_LINES",
     "DEFAULT_MAX_STEPS",
     "MAX_OBSERVATION_CHARS",
     "MIN_CELL_SEC",
@@ -721,5 +774,6 @@ __all__ = [
     "clip",
     "code_executor",
     "extract_code",
+    "report_container_output",
     "system_prompt",
 ]

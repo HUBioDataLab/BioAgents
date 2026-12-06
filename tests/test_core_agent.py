@@ -1015,3 +1015,104 @@ class TestADeadInterpreterIsNotACodeMistake:
 
         assert result.ok
         assert sandbox.calls == 2
+
+
+class TestWhatKilledTheInterpreterIsWorthKeeping:
+    """The server's side of a session death is thrown away.
+
+    Twice now a node has lost its REPL session mid-run, and both times the
+    cause was unknowable afterwards: the host log holds "Broken pipe",
+    which says only that the socket is shut, and the container is torn
+    down with the case, taking the server's traceback with it.
+
+    The container can be asked what it printed -- ``Sandbox.logs`` exists
+    and is already used to diagnose a start that went wrong. It was simply
+    never asked at the one other moment it has something to say.
+
+    The agent holds a REPL session, not the container, so the asking
+    belongs to the executor, which holds both. A diagnostic that costs a
+    run is not a diagnostic, so nothing here may raise.
+    """
+
+    @staticmethod
+    def _dies() -> Any:
+        class _Dies:
+            def __init__(self) -> None:
+                self.asked = 0
+
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                error = RuntimeError("Sandbox REPL closed the connection")
+                error.interpreter_lost = True  # type: ignore[attr-defined]
+                raise error
+
+            def logs(self, tail: int = 40) -> str:
+                self.asked += 1
+                return "Traceback (most recent call last):\n  MemoryError"
+
+            @contextlib.contextmanager
+            def session(self) -> Iterator[Any]:
+                yield self
+
+        return _Dies()
+
+    def test_the_result_says_the_interpreter_was_what_was_lost(self) -> None:
+        # The executor cannot tell a dead interpreter from any other
+        # unfinished node by reading the summary prose.
+        agent = CodeAgent(_Chat(["```python\nwork()\n```"]), self._dies())
+
+        outcome = agent.run(_node())
+
+        assert outcome.interpreter_lost is True
+
+    def test_a_node_that_merely_ran_out_of_turns_is_not_blamed_on_it(self) -> None:
+        sandbox = _Sandbox([_Exec(stdout="still going")])
+        agent = CodeAgent(_Chat(["```python\nwork()\n```"]), sandbox, max_steps=1)
+
+        outcome = agent.run(_node())
+
+        assert outcome.interpreter_lost is False
+
+    def test_the_container_is_asked_what_it_printed(self, caplog: Any) -> None:
+        sandbox = self._dies()
+
+        with caplog.at_level("WARNING"):
+            code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(_node(), "", budget=600.0)
+
+        assert sandbox.asked == 1
+        assert "MemoryError" in caplog.text
+
+    def test_a_node_that_ended_well_is_not_interrogated(self) -> None:
+        sandbox = self._dies()
+        sandbox.execute = lambda code, **kw: _Exec(status="final_answer", value=1)  # type: ignore[method-assign]
+
+        code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)(
+            _node(), "", budget=600.0
+        )
+
+        assert sandbox.asked == 0
+
+    def test_a_sandbox_that_cannot_say_is_not_an_error(self) -> None:
+        # A stand-in runner in a test is not a container and has no logs.
+        class _Mute(_Sandbox):
+            pass
+
+        sandbox = _Mute([])
+        sandbox.execute = lambda code, **kw: (_ for _ in ()).throw(  # type: ignore[method-assign]
+            type("E", (RuntimeError,), {"interpreter_lost": True})("gone")
+        )
+
+        outcome = code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(
+            _node(), "", budget=600.0
+        )
+
+        assert not outcome.ok
+
+    def test_a_container_that_will_not_answer_does_not_fail_the_node(self) -> None:
+        sandbox = self._dies()
+        sandbox.logs = lambda tail=40: (_ for _ in ()).throw(OSError("docker is gone"))  # type: ignore[method-assign]
+
+        outcome = code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(
+            _node(), "", budget=600.0
+        )
+
+        assert not outcome.ok
