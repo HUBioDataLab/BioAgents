@@ -319,16 +319,24 @@ class CodeAgent:
             logger.exception("event listener failed for %r", kind)
 
     def instructions(self, node: Node, context: str) -> list[Message]:
-        """Build the prompt. The system message never varies per run.
+        """Build the prompt. The system message never varies, at all.
 
-        Keeping it byte-identical across nodes and runs is what lets a provider
-        serve the prefix from cache; interpolating the goal into it, as the
-        previous prompts did, defeats caching on every single call.
+        Byte-identical across nodes and runs is what lets a provider serve
+        the ~22 KB prefix from cache. Interpolating the goal into it, as the
+        previous prompts did, defeated that on every call; appending the
+        role note, as this method did until now, defeated it once per role.
+        Task 4 ran six nodes of six roles and cached 33% of its input,
+        against 75% where a role repeated.
+
+        The role note is an instruction to this agent about this node, so it
+        goes where the rest of them go: the user message.
         """
-        note = ROLE_NOTES.get(node.role, "")
-        system = system_prompt() + (f"\nFor this role specifically: {note}\n" if note else "")
+        system = system_prompt()
 
         parts = [f"Task: {node.goal}"]
+        note = ROLE_NOTES.get(node.role, "")
+        if note:
+            parts.append(f"For this role specifically: {note}")
         if node.deliverables:
             parts.append(
                 "You must leave these files in /workspace: "

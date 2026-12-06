@@ -158,11 +158,13 @@ def test_the_goal_is_in_the_user_message() -> None:
     assert "dock the ligands" in agent.instructions(_node(), "")[1].content
 
 
-def test_a_role_note_is_appended_to_the_system_prompt() -> None:
+def test_a_role_note_reaches_the_agent_without_moving_the_prefix() -> None:
+    # It used to be appended to the system prompt, which made the cached
+    # prefix differ per role. See TestTheCachedPrefixIsTheSameForEveryRole.
     agent = CodeAgent(_Chat([]), _Sandbox([]))
-    system = agent.instructions(_node(role="docking"), "")[0].content
-    assert system.startswith(SYSTEM_PROMPT)
-    assert "co-crystallised ligand" in system
+    system, user = agent.instructions(_node(role="docking"), "")
+    assert system.content == SYSTEM_PROMPT
+    assert "co-crystallised ligand" in user.content
 
 
 def test_a_role_without_a_note_gets_the_bare_prompt() -> None:
@@ -747,3 +749,55 @@ class TestTheGenomicsNoteNamesWhereSubjectsComeFrom:
         note = ROLE_NOTES["genomics"]
 
         assert note.index("homology") < note.index("BLAST")
+
+
+class TestTheCachedPrefixIsTheSameForEveryRole:
+    """`instructions` promised a byte-identical system message and then
+    appended the role note to it.
+
+    So the prefix varied per role, and the ~22 KB of rules and biokit
+    signatures in front of it could only be served from cache within one
+    role. Task 4 ran six nodes of six different roles and cached 33% of
+    its input, against 75% for runs that repeated a role. The reference
+    made this worse the moment it grew: the longer the prefix, the more a
+    per-role miss costs.
+
+    The note is an instruction to this agent about this node, which is what
+    the user message is.
+    """
+
+    def test_two_roles_get_the_same_system_message(self) -> None:
+        agent = CodeAgent(_Chat([""]), _Sandbox([_Exec()]))
+
+        left = agent.instructions(_node(role="docking"), "")[0].content
+        right = agent.instructions(_node(role="literature"), "")[0].content
+
+        assert left == right
+
+    def test_the_system_message_is_exactly_the_shared_prompt(self) -> None:
+        agent = CodeAgent(_Chat([""]), _Sandbox([_Exec()]))
+
+        assert agent.instructions(_node(role="genomics"), "")[0].content == SYSTEM_PROMPT
+
+    def test_the_role_note_still_reaches_the_agent(self) -> None:
+        agent = CodeAgent(_Chat([""]), _Sandbox([_Exec()]))
+
+        user = agent.instructions(_node(role="genomics"), "")[1].content
+
+        assert ROLE_NOTES["genomics"] in user
+
+    def test_a_role_without_a_note_says_nothing_extra(self) -> None:
+        agent = CodeAgent(_Chat([""]), _Sandbox([_Exec()]))
+        role = next(r for r in ALL_ROLES if r not in ROLE_NOTES)
+
+        user = agent.instructions(_node(role=role), "")[1].content
+
+        assert "For this role specifically" not in user
+
+    def test_every_role_note_is_reachable_this_way(self) -> None:
+        agent = CodeAgent(_Chat([""]), _Sandbox([_Exec()]))
+
+        for role, note in ROLE_NOTES.items():
+            messages = agent.instructions(_node(role=role), "")
+            assert messages[0].content == SYSTEM_PROMPT, role
+            assert note in messages[1].content, role
