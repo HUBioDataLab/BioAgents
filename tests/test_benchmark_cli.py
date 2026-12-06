@@ -248,3 +248,33 @@ class TestTeeStdout:
         with cli.tee_stdout(tmp_path / "console.log"):
             late = sys.stdout
         late.flush()
+
+
+class TestAnUnavailableMethodHasAWayOut:
+    """ "Never substitute" had no provision for a method that cannot run.
+
+    Task 3 is told to use NCBI protein BLAST. NCBI's own RTOE puts each of
+    its sixteen searches at 20,650s -- 5.7 hours -- against a one-hour
+    budget, so the named method cannot finish, by the service's own
+    estimate. Told not to substitute and unable to comply, the agent
+    waited and wrote a two-byte hits file. Twice.
+
+    The rule is right: an unlabelled substitution answers a question
+    nobody asked. A labelled one, reported next to the failure of the
+    method that was named, is what a careful colleague does. The original
+    sentence stays exactly as it was; what follows it is the missing path.
+    """
+
+    def test_the_original_rule_is_untouched(self) -> None:
+        assert "never substitute a different calculation" in AUTONOMY_BLOCK
+
+    def test_an_unavailable_method_may_be_reported_and_worked_around(self) -> None:
+        block = " ".join(AUTONOMY_BLOCK.split())
+
+        assert "cannot finish in the time" in block
+        assert "label" in block
+
+    def test_the_labelling_is_what_makes_it_allowed(self) -> None:
+        block = " ".join(AUTONOMY_BLOCK.split())
+
+        assert "unlabelled" in block

@@ -47,6 +47,13 @@ AUTONOMY_BLOCK = (
     " are fixed: do not install, upgrade or downgrade anything — report a"
     " missing dependency instead. If you cannot compute what was asked, say so"
     " and keep the partial result; never substitute a different calculation."
+    " If a method the task names cannot finish in the time you have — a queue"
+    " whose own estimate outlasts your budget, a service that will not answer —"
+    " report that plainly, then compute the equivalent another way and label it"
+    " as the substitute it is, naming the method asked for, why it was"
+    " unavailable, and what you did instead. An unlabelled substitution answers"
+    " a question nobody asked; a labelled one next to the failure is the whole"
+    " of what you could honestly deliver."
 )
 
 
