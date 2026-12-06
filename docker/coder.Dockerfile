@@ -42,6 +42,15 @@ COPY bioagents/sandbox/requirements/pytdc*.txt /opt/bioagents/requirements/
 RUN TORCH_VERSION="${TORCH_VERSION}" TORCH_INDEX_URL="${TORCH_INDEX_URL}" \
     /usr/local/bin/python /opt/bioagents/install_environments.py pytdc
 
+# Record what torch actually turned out to be. TORCH_INDEX_URL defaults to
+# the CPU index, so an image built without it is CPU-only -- it installs
+# cleanly, starts every container and accepts a GPU from Docker, and the
+# first thing to notice is an agent whose co-folding job quietly runs on
+# the CPU. Written at build time because by run time the answer needs a
+# GPU to discover, and the point is to learn it without one.
+RUN /opt/venvs/boltz/bin/python -c 'import torch; print("version=%s\ncuda=%s\narch=%s" % (torch.__version__, torch.version.cuda or "", ";".join(torch.cuda.get_arch_list())))' > /opt/torch_build.txt \
+    && cat /opt/torch_build.txt
+
 # Reuse the completed environments without copying the CUDA stack again.
 FROM environments
 RUN rm -rf /opt/bioagents/install-cache

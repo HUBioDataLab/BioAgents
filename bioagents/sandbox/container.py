@@ -83,6 +83,63 @@ GPU_MODES = ("auto", "on", "off")
 #: that "this host cannot do GPUs" is told apart from a real failure to start.
 _NO_GPU_SIGNS = ("gpu", "nvidia", "cdi")
 
+#: Where the image records what its torch turned out to be. Written at
+#: build time, because by run time the answer needs a GPU to discover and
+#: the whole point is to learn it without one.
+TORCH_BUILD_PATH = "/opt/torch_build.txt"
+
+
+@dataclass(frozen=True)
+class TorchBuild:
+    """What an image's torch can do, as the build recorded it.
+
+    ``TORCH_INDEX_URL`` defaults to the CPU wheel index, which is the right
+    portable default and an easy thing to forget. The resulting image
+    installs cleanly, starts every container, and accepts a GPU from
+    Docker; only an agent calling ``torch.cuda.is_available()`` ever finds
+    out, by which point a co-folding job has spent a quarter of an hour on
+    the CPU.
+    """
+
+    version: str = ""
+    cuda: str = ""
+    architectures: tuple[str, ...] = ()
+
+    @property
+    def is_cuda(self) -> bool:
+        """Whether this torch can use a GPU at all."""
+        return bool(self.cuda) and bool(self.architectures)
+
+    def supports(self, capability: str) -> bool:
+        """Whether it carries kernels for a card, e.g. ``sm_120``.
+
+        A wheel built before an architecture existed installs cleanly and
+        reports CUDA available, then fails on the first kernel launch, so
+        ``is_cuda`` alone is not enough to promise anything.
+        """
+        return capability in self.architectures
+
+    def render(self) -> str:
+        """One line for a log, saying plainly what is wrong when something is."""
+        if not self.version:
+            return "sandbox torch: unknown (image predates this record)"
+        if not self.is_cuda:
+            return f"sandbox torch: {self.version} -- CPU only, no GPU work can run"
+        return f"sandbox torch: {self.version} (CUDA {self.cuda}, {', '.join(self.architectures)})"
+
+
+def describe_torch_build(text: str) -> TorchBuild:
+    """Parse the record the image wrote, tolerating an image without one."""
+    fields: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            fields[key.strip()] = value.strip()
+    arches = tuple(a for a in (fields.get("arch") or "").split(";") if a)
+    return TorchBuild(
+        version=fields.get("version", ""), cuda=fields.get("cuda", ""), architectures=arches
+    )
+
 
 #: Set once this process has seen Docker refuse a GPU. The refusal costs a
 #: container create, a failed start and a remove, and it is a property of the
