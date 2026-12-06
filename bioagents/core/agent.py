@@ -68,6 +68,16 @@ MIN_CELL_SEC = 15.0
 #: disk.
 REPORTING_RESERVE_SEC = 90.0
 
+#: Below this there is no time to work, only time to report. The floor
+#: exists because the two constants above used to fight: `_cell_budget`
+#: floored its answer at MIN_CELL_SEC, which overrode the subtraction that
+#: protects the reserve, so with 100s left a cell was handed 15s, ran into
+#: the reserve and was killed with heartbeat 0 -- it never started. The
+#: agent then did the same with every turn it had left. Task 3's
+#: blast_viral node spent its last turns exactly so, after one real cell
+#: had already timed out on the NCBI queue.
+WORKING_FLOOR_SEC = MIN_CELL_SEC + REPORTING_RESERVE_SEC
+
 #: Steps left at which the agent is told to start closing. Two is enough to
 #: write a summary file and call final_answer; one is not, because the warning
 #: itself costs a turn.
@@ -368,7 +378,7 @@ class CodeAgent:
             transcript.append(code)
 
             remaining = deadline - time.monotonic()
-            if remaining < MIN_CELL_SEC:
+            if remaining < WORKING_FLOOR_SEC:
                 return self._stopped(node, "ran out of time", step, started, transcript)
 
             cell_started = time.monotonic()
@@ -444,8 +454,15 @@ class CodeAgent:
         return bool(verify_deliverables(node, self.workspace, since=started_at))
 
     def _cell_budget(self, remaining: float) -> float:
-        """How long one cell may run, keeping a reserve to report with."""
-        return max(MIN_CELL_SEC, remaining - REPORTING_RESERVE_SEC)
+        """How long one cell may run, keeping a reserve to report with.
+
+        No floor: the caller does not get here with less than
+        :data:`WORKING_FLOOR_SEC` left, so the subtraction is always at
+        least :data:`MIN_CELL_SEC`. A floor here would override the
+        subtraction and spend the reserve, which is the bug it looked like
+        a safeguard against.
+        """
+        return remaining - REPORTING_RESERVE_SEC
 
     def _steps_left(self, step: int) -> str:
         """The turn counter the model needs to decide when to stop."""
@@ -577,8 +594,10 @@ __all__ = [
     "DEFAULT_MAX_STEPS",
     "MAX_OBSERVATION_CHARS",
     "MIN_CELL_SEC",
+    "REPORTING_RESERVE_SEC",
     "ROLE_NOTES",
     "SYSTEM_PROMPT",
+    "WORKING_FLOOR_SEC",
     "AgentResult",
     "CodeAgent",
     "clip",

@@ -484,7 +484,7 @@ def test_the_executor_adapter_reports_a_node_result() -> None:
     chat = _Chat(["```python\nfinal_answer('ranked 12 ligands')\n```"])
     sandbox = _Sandbox([_Exec(status="final_answer", value="ranked 12 ligands")])
 
-    result = code_executor(chat, sandbox)(_node(), "", budget=60.0)
+    result = code_executor(chat, sandbox)(_node(), "", budget=600.0)
 
     assert result.ok
     assert "ranked 12 ligands" in result.summary
@@ -496,8 +496,8 @@ def test_every_role_shares_one_sandbox() -> None:
     sandbox = _Sandbox([_Exec(status="final_answer", value=1)])
     execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
 
-    execute(_node(id="a", role="literature"), "", budget=60.0)
-    execute(_node(id="b", role="docking"), "", budget=60.0)
+    execute(_node(id="a", role="literature"), "", budget=600.0)
+    execute(_node(id="b", role="docking"), "", budget=600.0)
 
     assert len(sandbox.ran) == 2
 
@@ -511,8 +511,8 @@ def test_each_node_gets_a_session_of_its_own() -> None:
     execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
 
     # Act
-    execute(_node(id="a", role="literature"), "", budget=60.0)
-    execute(_node(id="b", role="docking"), "", budget=60.0)
+    execute(_node(id="a", role="literature"), "", budget=600.0)
+    execute(_node(id="b", role="docking"), "", budget=600.0)
 
     # Assert
     assert sandbox.sessions == 2
@@ -526,8 +526,8 @@ def test_a_nodes_session_is_closed_when_it_finishes() -> None:
     execute = code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)
 
     # Act
-    execute(_node(id="a", role="coder"), "", budget=60.0)
-    execute(_node(id="b", role="coder"), "", budget=60.0)
+    execute(_node(id="a", role="coder"), "", budget=600.0)
+    execute(_node(id="b", role="coder"), "", budget=600.0)
 
     # Assert — never two open at once here, and none left open at the end.
     assert sandbox.max_open == 1
@@ -545,7 +545,7 @@ def test_a_session_is_closed_even_when_the_node_raises() -> None:
 
     # Act / Assert
     with pytest.raises(RuntimeError):
-        execute(_node(id="a", role="coder"), "", budget=60.0)
+        execute(_node(id="a", role="coder"), "", budget=600.0)
     assert sandbox.open_sessions == 0
 
 
@@ -605,7 +605,7 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         runner = _Writes(tmp_path, ("report.csv",))
         agent = CodeAgent(chat, runner, usage=Usage(), max_steps=3, workspace=tmp_path)
 
-        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+        agent.run(_node(deliverables=("report.csv",)), budget=600.0)
 
         assert self._said(chat) == 1
 
@@ -613,7 +613,7 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         chat = _Chat(["```python\npass\n```"])
         agent = CodeAgent(chat, _Writes(tmp_path), usage=Usage(), max_steps=3, workspace=tmp_path)
 
-        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+        agent.run(_node(deliverables=("report.csv",)), budget=600.0)
 
         assert self._said(chat) == 0
 
@@ -623,7 +623,7 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         runner = _Writes(tmp_path, ("report.csv",))
         agent = CodeAgent(chat, runner, usage=Usage(), max_steps=3, workspace=tmp_path)
 
-        agent.run(_node(), budget=60.0)
+        agent.run(_node(), budget=600.0)
 
         assert self._said(chat) == 0
 
@@ -637,7 +637,7 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         chat = _Chat(["```python\npass\n```"])
         agent = CodeAgent(chat, _Writes(tmp_path), usage=Usage(), max_steps=3, workspace=tmp_path)
 
-        agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+        agent.run(_node(deliverables=("report.csv",)), budget=600.0)
 
         assert self._said(chat) == 0
 
@@ -646,7 +646,7 @@ class TestTheNudgeWhenTheWorkIsOnDisk:
         chat = _Chat(["```python\npass\n```"])
         agent = CodeAgent(chat, _Sandbox([_Exec()]), usage=Usage(), max_steps=2)
 
-        result = agent.run(_node(deliverables=("report.csv",)), budget=60.0)
+        result = agent.run(_node(deliverables=("report.csv",)), budget=600.0)
 
         assert result.steps > 0
 
@@ -675,3 +675,52 @@ class TestIdentityIsLookedUpNotRecognised:
         from bioagents.core.agent import SYSTEM_PROMPT
 
         assert "polymer_entities" in SYSTEM_PROMPT
+
+
+class TestTheReportingReserveIsNotSpentOnCells:
+    """A cell issued inside the reserve can only be killed.
+
+    `_cell_budget` floored its answer at MIN_CELL_SEC, which overrode the
+    subtraction meant to protect the reserve: with 100s to the deadline a
+    cell was handed max(15, 10) = 15s, ran into the reserve and died with
+    heartbeat 0 -- it never started. Every remaining turn then did the same.
+    Task 3's blast_viral node spent its last turns exactly this way, after
+    one real cell had already timed out on the NCBI queue.
+
+    Below one cell plus the reserve there is no time to work, only time to
+    report, and the node should say so while it still can.
+    """
+
+    @staticmethod
+    def _agent() -> object:
+        from bioagents.core.agent import CodeAgent
+
+        return CodeAgent.__new__(CodeAgent)
+
+    def test_a_cell_never_eats_into_the_reserve(self) -> None:
+        from bioagents.core.agent import REPORTING_RESERVE_SEC, CodeAgent
+
+        agent = self._agent()
+        for remaining in (105.0, 150.0, 300.0, 600.0, 3600.0):
+            budget = CodeAgent._cell_budget(agent, remaining)  # type: ignore[arg-type]
+            assert remaining - budget >= REPORTING_RESERVE_SEC, remaining
+
+    def test_there_is_a_floor_below_which_no_cell_is_worth_issuing(self) -> None:
+        from bioagents.core.agent import MIN_CELL_SEC, REPORTING_RESERVE_SEC, WORKING_FLOOR_SEC
+
+        assert WORKING_FLOOR_SEC == MIN_CELL_SEC + REPORTING_RESERVE_SEC
+
+    def test_a_node_inside_the_floor_stops_rather_than_sending_a_doomed_cell(self) -> None:
+        # Arrange
+        from bioagents.core.agent import WORKING_FLOOR_SEC
+
+        sandbox = _Sandbox([_Exec()])
+        agent = CodeAgent(_Chat(["```python\nprint(1)\n```"]), sandbox)
+
+        # Act: a node whose whole budget is already inside the floor.
+        result = agent.run(_node(), budget=WORKING_FLOOR_SEC - 1.0)
+
+        # Assert: no cell was issued, and the node said why.
+        assert sandbox.ran == []
+        assert not result.ok
+        assert "time" in result.summary.lower()
