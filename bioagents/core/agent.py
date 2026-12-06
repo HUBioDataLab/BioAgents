@@ -86,11 +86,22 @@ WORKING_FLOOR_SEC = MIN_CELL_SEC + REPORTING_RESERVE_SEC
 #: two places and the agent did it anyway, so it is said when it happens.
 #: 0.7 because every transition at or above it, across every run on disk,
 #: is a cell resent to change a line or two -- and nothing else is.
-RESEND_SIMILARITY = 0.7
+#: A cell must be at least this much a copy before it is called one. Below
+#: it the two cells are different work that happens to share boilerplate.
+#: At the volume floor below, this guard never changes the verdict on any
+#: run recorded so far; it is kept to bound the one case it would -- a
+#: large cell sharing only its imports with an unrelated one.
+RESEND_MIN_RATIO = 0.4
 
-#: Cells shorter than this are not worth mentioning: resending three lines
-#: costs almost nothing and the warning would be noise.
-RESEND_MIN_CHARS = 1500
+#: ...and it must duplicate at least this many characters. Volume is the
+#: cost, not proportion: a 22 KB cell resent at 0.55 carries 12 KB of
+#: working code the namespace already held, while a 1.5 KB cell resent
+#: whole wastes about 340 tokens and is not worth a word. Measured against
+#: all 268 cell transitions recorded so far, this flags 9 -- every one of
+#: the seven consecutive resends in task 2's structure node, plus one each
+#: in task 5 and task 4, and nothing else at all. The weakest was read and
+#: confirmed: 3.3 KB of interaction-typing loops resent to edit one step.
+RESEND_MIN_DUPLICATED_CHARS = 4000
 
 #: Steps left at which the agent is told to start closing. Two is enough to
 #: write a summary file and call final_answer; one is not, because the warning
@@ -247,22 +258,51 @@ ROLE_NOTES: dict[str, str] = {
 }
 
 
-def _resemblance(previous: str, current: str) -> float:
-    """How much of *current* is a copy of *previous*, or 0.0 when it is not.
+@dataclass(frozen=True)
+class Resend:
+    """How much of a cell was already in the one before it."""
 
-    Returns 0.0 for anything short enough that resending it is cheap, so a
-    three-line correction is never called out.
+    ratio: float
+    characters: int
+
+    def __bool__(self) -> bool:
+        """True only when it is worth telling the agent about."""
+        return self.ratio >= RESEND_MIN_RATIO and self.characters >= RESEND_MIN_DUPLICATED_CHARS
+
+
+def _resemblance(previous: str, current: str) -> Resend:
+    """How much of *current* the agent had already sent in *previous*.
+
+    Compared by line, not by character, for three reasons that each took a
+    wrong turn to learn.
+
+    quick_ratio was the first mistake: it compares character counts without
+    order, and every Python program is made of the same characters. It
+    scored 0.96 for two cells sharing 24% of their text and 0.76 for two
+    sharing 3%, so it would have fired almost only on false positives.
+
+    Character-level ratio was the second. difflib's autojunk heuristic
+    treats any element occurring in over 1% of a sequence longer than 200
+    as noise, which on a 22 KB cell is very nearly every character: two
+    cells sharing half their lines scored 0.00, and a real resend scored
+    0.24 against a true 0.56. Turning autojunk off fixes the number and
+    costs 5.9 seconds a cell, which is a sixth of a model call for a
+    diagnostic.
+
+    Comparing lines is what code is actually made of. It runs in 0.4 ms on
+    the same pair -- 220x faster than the character version that shipped --
+    and the duplicated total below is counted from the matching blocks
+    rather than estimated, so it is the real number of characters the
+    namespace already held.
     """
-    if len(previous) < RESEND_MIN_CHARS or len(current) < RESEND_MIN_CHARS:
-        return 0.0
-    # ratio, not quick_ratio. quick_ratio compares character counts without
-    # order, and every Python program is made of the same characters: on the
-    # run that motivated this it scored 0.96 for two cells that share 24% of
-    # their text, and 0.76 for two that share 3%. It would have fired almost
-    # only on false positives. The real measure costs 28ms on a 22 KB pair,
-    # once per cell, against a model call of thirty-odd seconds.
-    ratio = difflib.SequenceMatcher(None, previous, current).ratio()
-    return ratio if ratio >= RESEND_SIMILARITY else 0.0
+    previous_lines = previous.splitlines(keepends=True)
+    current_lines = current.splitlines(keepends=True)
+    matcher = difflib.SequenceMatcher(None, previous_lines, current_lines, autojunk=False)
+    duplicated = sum(
+        sum(len(line) for line in previous_lines[block.a : block.a + block.size])
+        for block in matcher.get_matching_blocks()
+    )
+    return Resend(ratio=matcher.ratio(), characters=duplicated)
 
 
 @dataclass
@@ -477,7 +517,9 @@ class CodeAgent:
                 )
             if repeated:
                 closing += (
-                    f"\n\n[That cell was a {repeated:.0%} copy of your last one. The "
+                    f"\n\n[That cell repeated roughly "
+                    f"{round(repeated.characters, -2):,} characters of your last one "
+                    f"({repeated.ratio:.0%} of it). The "
                     "namespace kept everything the previous cell bound before it "
                     "stopped, and /workspace kept its files, so send only what "
                     "changes — not a corrected copy of work that already ran.]"
@@ -647,13 +689,14 @@ __all__ = [
     "MAX_OBSERVATION_CHARS",
     "MIN_CELL_SEC",
     "REPORTING_RESERVE_SEC",
-    "RESEND_MIN_CHARS",
-    "RESEND_SIMILARITY",
+    "RESEND_MIN_DUPLICATED_CHARS",
+    "RESEND_MIN_RATIO",
     "ROLE_NOTES",
     "SYSTEM_PROMPT",
     "WORKING_FLOOR_SEC",
     "AgentResult",
     "CodeAgent",
+    "Resend",
     "clip",
     "code_executor",
     "extract_code",

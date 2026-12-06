@@ -806,11 +806,18 @@ class TestTheCachedPrefixIsTheSameForEveryRole:
 class TestAResentCellIsNamedAsOne:
     """The prompt forbids rewriting a whole cell to change one line, twice.
 
-    Task 2's interactions_rank node did it eight times running: cells of
-    21767, 21659, 21741, 15543, 16333, 22388, 22480 and 17534 characters,
-    consecutive similarities 1.00, 0.98, 0.83, 0.95, 0.84, 0.96, 0.88.
-    189,881 characters of code in one node, most of it the same code. It
-    ran out of steps and was re-queued.
+    Task 2's structure node did it seven times running: cells of 21767,
+    21659, 21741, 15543, 16333, 22388, 22480 and 17534 characters, with
+    consecutive similarities measured from the run record as 0.99, 0.71,
+    0.55, 0.59, 0.51, 0.24 and 0.63. 189,881 characters of code in one
+    node, most of it the same code. It ran out of steps and was re-queued.
+
+    Those middling ratios are why the rule counts characters rather than
+    proportion: half of a 22 KB cell is 11 KB of working code the
+    namespace already held, while a whole 1.5 KB cell is worth nothing to
+    mention. An earlier version of this docstring quoted the similarities
+    from memory as 1.00, 0.98, 0.95, 0.96; the record says otherwise, and
+    the record is what the threshold was fitted to.
 
     Advice the agent has already ignored does not work by being repeated,
     so this is said at the moment it happens, with the thing that makes it
@@ -829,7 +836,11 @@ class TestAResentCellIsNamedAsOne:
         return f"```python\n{body}\n```"
 
     def test_a_near_copy_is_pointed_out(self) -> None:
-        big = "\n".join(f"value_{i} = {i} * 2" for i in range(200))
+        # Large enough that resending it actually costs something: the
+        # rule is about duplicated volume, not proportion.
+        big = "\n".join(
+            f"value_{i} = {i} * 2  # keeps this cell honestly large" for i in range(200)
+        )
         agent, _ = self._agent([self._cell(big), self._cell(big + "\nextra = 1")])
 
         agent.run(_node(), budget=600.0)
@@ -869,10 +880,41 @@ class TestAResentCellIsNamedAsOne:
         assert "copy" not in third.lower()
 
     def test_it_says_how_much_was_repeated(self) -> None:
-        big = "\n".join(f"value_{i} = {i} * 2" for i in range(200))
+        big = "\n".join(
+            f"value_{i} = {i} * 2  # keeps this cell honestly large" for i in range(200)
+        )
         agent, _ = self._agent([self._cell(big), self._cell(big + "\nextra = 1")])
 
         agent.run(_node(), budget=600.0)
 
         third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        # Both units: the proportion says it is a copy, the character count
+        # says what that cost.
         assert "%" in third
+        assert "characters" in third
+
+    def test_volume_decides_not_proportion(self) -> None:
+        """A half-rewritten 22 KB cell counts; a whole small one does not."""
+        # Arrange: barely half the lines survive, but half of a large cell
+        # is still thousands of characters of working code.
+        first = "\n".join(f"alpha_{i} = compute_something({i})" for i in range(400))
+        second = "\n".join(
+            (f"alpha_{i} = compute_something({i})" if i % 2 else f"beta_{i} = other({i})")
+            for i in range(400)
+        )
+        agent, _ = self._agent([self._cell(first), self._cell(second)])
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "characters" in third
+
+    def test_a_small_cell_resent_whole_is_still_left_alone(self) -> None:
+        """Identical is not enough; it has to be worth saying."""
+        small = "\n".join(f"v{i} = {i}" for i in range(40))
+        agent, _ = self._agent([self._cell(small), self._cell(small + "\nx = 1")])
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "characters of your last" not in third
