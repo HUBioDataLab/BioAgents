@@ -491,3 +491,105 @@ class TestTheSizeOfANodeIsMeasuredNotGuessed:
         prompt = " ".join(PLANNER_SYSTEM.split())
 
         assert "same computation" in prompt
+
+
+class TestAPlanMustFitTheRunItIsFor:
+    """A plan whose critical path exceeds the budget cannot ever finish.
+
+    v5's task 1 was planned as three nodes in three layers, critical path
+    4,200s, inside a 3,600s run. The chain check asked about it, the
+    planner stood by the plan, and the scheduler then did the only thing it
+    could: funded what it could afford and logged
+    ``cofold_complex: skipped (unfunded)``. The run spent 37 seconds
+    producing a structure and a sequence, and never co-folded anything.
+
+    This is not the chain question. A chain can be the right shape -- some
+    work really is sequential -- but arithmetic is not a matter of opinion,
+    so this one is a validation error and repeats until the plan fits or
+    the attempts run out. Running out is fine: the fallback is a single
+    node, which is what the same case did in 219s a run earlier.
+    """
+
+    @staticmethod
+    def _plan(*budgets: float) -> str:
+        nodes = []
+        for i, b in enumerate(budgets):
+            nodes.append(
+                {
+                    "id": f"n{i}",
+                    "role": "coder",
+                    "goal": f"step {i}",
+                    "inputs": [] if i == 0 else [f"out{i - 1}.csv"],
+                    "deliverables": [f"out{i}.csv"],
+                    "acceptance": "done",
+                    "budget_sec": b,
+                }
+            )
+        return json.dumps({"goal": "g", "nodes": nodes})
+
+    def test_a_plan_longer_than_the_run_is_sent_back(self) -> None:
+        # Arrange: 2 serial nodes of 2000s = 4000s, in a 3600s run.
+        too_long = self._plan(2000, 2000)
+        fits = self._plan(600, 600)
+        chat = StubChat(too_long, fits)
+
+        # Act
+        graph = plan_run(chat, "task", budget_sec=3600.0)
+
+        # Assert
+        assert graph.critical_path_sec <= 3600.0
+        assert len(chat.seen) == 2
+
+    def test_the_complaint_names_both_numbers(self) -> None:
+        chat = StubChat(self._plan(2000, 2000), self._plan(600, 600))
+
+        plan_run(chat, "task", budget_sec=3600.0)
+
+        complaint = chat.seen[1][-1].content
+        assert "4000" in complaint.replace(",", "")
+        assert "3600" in complaint.replace(",", "")
+
+    def test_a_plan_that_fits_is_accepted_untouched(self) -> None:
+        chat = StubChat(self._plan(600, 600))
+
+        graph = plan_run(chat, "task", budget_sec=3600.0)
+
+        assert len(graph.nodes) == 2
+        assert len(chat.seen) == 1
+
+    def test_without_a_budget_nothing_is_checked(self) -> None:
+        # The planner is used in places that do not fund a run.
+        chat = StubChat(self._plan(2000, 2000))
+
+        graph = plan_run(chat, "task")
+
+        assert len(graph.nodes) == 2
+
+    def test_an_unfixable_plan_falls_back_to_one_node(self) -> None:
+        # Better a single node that runs than three that cannot.
+        chat = StubChat(*[self._plan(2000, 2000)] * 6)
+
+        graph = plan_run(chat, "task", budget_sec=3600.0, max_attempts=3)
+
+        assert len(graph.nodes) == 1
+
+    def test_parallel_work_is_judged_on_the_path_not_the_total(self) -> None:
+        # Three independent 1400s nodes total 4200s but finish in 1400s.
+        nodes = [
+            {
+                "id": f"n{i}",
+                "role": "coder",
+                "goal": f"step {i}",
+                "inputs": [],
+                "deliverables": [f"out{i}.csv"],
+                "acceptance": "done",
+                "budget_sec": 1400,
+            }
+            for i in range(3)
+        ]
+        chat = StubChat(json.dumps({"goal": "g", "nodes": nodes}))
+
+        graph = plan_run(chat, "task", budget_sec=3600.0)
+
+        assert len(graph.nodes) == 3
+        assert len(chat.seen) == 1

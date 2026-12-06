@@ -148,6 +148,24 @@ cannot run anything: report what was found, nothing more.
 """
 
 
+def _does_not_fit(graph: TaskGraph, budget_sec: float | None) -> bool:
+    """True when the plan's best case is already longer than the run."""
+    return budget_sec is not None and graph.critical_path_sec > budget_sec
+
+
+def _budget_complaint(graph: TaskGraph, budget_sec: float) -> str:
+    """Say what the plan costs and what there is, and leave the fix open."""
+    return (
+        f"That plan cannot finish. Its longest dependency chain needs "
+        f"{graph.critical_path_sec:.0f}s and the whole run has {budget_sec:.0f}s, "
+        f"so the last nodes would be skipped unfunded and their work would "
+        f"simply not happen. This is arithmetic, not a preference: shorten the "
+        f"chain, give the nodes budgets that add up to less than the run, or do "
+        f"the work in fewer nodes. Spending the budget on nodes that cannot run "
+        f"is worse than planning less and finishing it."
+    )
+
+
 def _is_a_chain(graph: TaskGraph) -> bool:
     """True when the plan is several nodes and no two can run together."""
     return len(graph.nodes) >= CHAIN_LENGTH and graph.width == 1
@@ -159,6 +177,7 @@ def plan_run(
     *,
     usage: Usage | None = None,
     max_attempts: int = MAX_PLAN_ATTEMPTS,
+    budget_sec: float | None = None,
 ) -> TaskGraph:
     """Ask the model for a plan, validating and repairing it.
 
@@ -166,6 +185,16 @@ def plan_run(
     those messages name the node and suggest the fix. After *max_attempts* the
     run falls back to a single coder node rather than failing: a task that
     cannot be decomposed is still a task that can be done.
+
+    Args:
+        budget_sec: What the run has to spend. Given, a plan whose critical
+            path exceeds it is rejected and sent back, as many times as
+            there are attempts -- unlike the chain question, which is asked
+            once because a chain can be the right shape. A plan that cannot
+            fit is not a matter of opinion, and accepting one means the
+            scheduler funds what it can afford and skips the rest, which is
+            how a co-folding node was dropped from a run that then reported
+            a structure and no RMSD.
     """
     counter = usage if usage is not None else Usage()
     messages = [Message("system", PLANNER_SYSTEM), Message("user", task)]
@@ -186,6 +215,16 @@ def plan_run(
                     "user", f"That plan was rejected: {last_error}\nReply with a corrected plan."
                 )
             )
+            continue
+
+        if _does_not_fit(graph, budget_sec):
+            assert budget_sec is not None
+            last_error = (
+                f"critical path {graph.critical_path_sec:.0f}s exceeds the {budget_sec:.0f}s run"
+            )
+            logger.info("plan attempt %d rejected: %s", attempt, last_error)
+            messages.append(Message("assistant", reply.text))
+            messages.append(Message("user", _budget_complaint(graph, budget_sec)))
             continue
 
         if not questioned and _is_a_chain(graph):

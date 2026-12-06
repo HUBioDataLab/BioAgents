@@ -148,7 +148,7 @@ def run_task(
     started = time.monotonic()
 
     stated = task_with_requirements(task, settings.deliverables)
-    graph = settings.plan or plan_run(model, stated, usage=usage)
+    graph = settings.plan or plan_run(model, stated, usage=usage, budget_sec=settings.budget_sec)
     logger.info("plan: %s", graph.summary())
     if on_event is not None:
         on_event("plan_ready", {"plan": graph.to_dict(), "summary": graph.summary()})
