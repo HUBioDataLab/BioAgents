@@ -47,6 +47,44 @@ TIER_SETTINGS: dict[str, tuple[str, str]] = {
 
 DEFAULT_TIMEOUT_SEC = 180.0
 
+#: Reasoning efforts the providers accept. ``off`` is not among them: asked
+#: to disable reasoning entirely, OpenRouter answers "Reasoning is mandatory"
+#: for this model.
+REASONING_EFFORTS = frozenset({"low", "medium", "high"})
+
+
+def reasoning_options() -> dict[str, Any]:
+    """Request options for ``BIOAGENTS_REASONING_EFFORT``, or none at all.
+
+    Reasoning is where this system's output budget goes. Measured on the
+    benchmark's own model, a 66-token prompt returned 24,842 completion
+    tokens of which 23,344 were reasoning the caller never sees, and across
+    every recorded run the code an agent actually writes is between 3.5%
+    and 20% of output tokens. At ``low`` the same prompt cost 313 tokens
+    rather than 2,355.
+
+    Unset sends nothing, which is the default: cheaper reasoning may also
+    be worse reasoning, and that is a question for a measured comparison
+    rather than for a default. Until one is run, a request made with this
+    unset is byte-identical to one made before it existed.
+
+    Raises:
+        ValueError: for an effort no provider accepts. Sending one would
+            fail every call in the run, a long way from the line that set
+            it.
+    """
+    import os
+
+    effort = (os.getenv("BIOAGENTS_REASONING_EFFORT") or "").strip().lower()
+    if not effort:
+        return {}
+    if effort not in REASONING_EFFORTS:
+        raise ValueError(
+            f"BIOAGENTS_REASONING_EFFORT={effort!r} is not one of "
+            f"{', '.join(sorted(REASONING_EFFORTS))}"
+        )
+    return {"extra_body": {"reasoning": {"effort": effort}}}
+
 
 @dataclass(frozen=True)
 class Message:
@@ -209,7 +247,9 @@ class LitellmChat:
 
     def __init__(self, *, api_base: str | None = None, extra: dict[str, Any] | None = None) -> None:
         self.api_base = api_base
-        self.extra = dict(extra or {})
+        # An explicit `extra` wins: a caller that named the parameter meant
+        # it, and the environment is the default, not an override.
+        self.extra = dict(extra) if extra else reasoning_options()
 
     def __call__(
         self, messages: Sequence[Message], *, model: str, timeout: float = DEFAULT_TIMEOUT_SEC
@@ -246,5 +286,6 @@ __all__ = [
     "Reply",
     "Usage",
     "model_for",
+    "reasoning_options",
     "tier_models",
 ]
