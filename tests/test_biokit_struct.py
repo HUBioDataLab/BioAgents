@@ -405,3 +405,74 @@ class TestWhereTwoStructuresDisagree:
         report = struct.disagreement(reference, probe, cutoff=5.0)
 
         assert report.rmsd == pytest.approx(struct.protein_rmsd(reference, probe).value)
+
+
+# -- two frames pretending to be one ------------------------------------
+
+
+class TestPoseRmsdRefusesACrossFrameComparison:
+    """`pose_rmsd` assumed a shared coordinate frame and never checked it.
+
+    Task 1 asks for the RMSD between a crystal complex and a co-folded
+    prediction. Boltz writes its own frame; the crystal is in the PDB's.
+    On one run the two proteins' centroids were 32.5 A apart, the ligands
+    24 A apart, and `pose_rmsd` dutifully returned 23.998 A. The agent
+    reported it as a finding -- "the co-folded ligand pose does not
+    reproduce the crystal" -- the verifier node passed it, and the
+    benchmark scored the case complete with every deliverable present.
+    The number was an artefact of comparing two frames.
+
+    The prompt already warned that this function does not superpose. A
+    warning that is read once and a function that returns a confident
+    wrong number are not an even match, so the function refuses instead.
+
+    A wrong pose and a wrong frame differ in scale: a pose misplaced
+    within its pocket moves by about the size of the ligand, a frame
+    apart moves by the size of the gap between two origins. The threshold
+    is deliberately generous, and there is an escape hatch for a pose that
+    really is that bad.
+    """
+
+    @staticmethod
+    def _shifted(molecule: Chem.Mol, distance: float) -> Chem.Mol:
+        moved = Chem.Mol(molecule)
+        conformer = moved.GetConformer()
+        for index in range(moved.GetNumAtoms()):
+            p = conformer.GetAtomPosition(index)
+            conformer.SetAtomPosition(index, (p.x + distance, p.y, p.z))
+        return moved
+
+    def test_a_distant_copy_is_refused(self) -> None:
+        molecule = _embedded(BENZOIC_ACID)
+
+        with pytest.raises(struct.StructureError, match="coordinate frame"):
+            struct.pose_rmsd(molecule, self._shifted(molecule, 40.0))
+
+    def test_the_message_says_what_to_do_instead(self) -> None:
+        molecule = _embedded(BENZOIC_ACID)
+
+        with pytest.raises(struct.StructureError) as caught:
+            struct.pose_rmsd(molecule, self._shifted(molecule, 40.0))
+
+        message = str(caught.value)
+        assert "superpose" in message.lower()
+        assert "allow_distant" in message
+
+    def test_a_merely_wrong_pose_still_measures(self) -> None:
+        # The displacement this metric exists to report must survive.
+        molecule = _embedded(BENZOIC_ACID)
+
+        assert struct.pose_rmsd(molecule, self._shifted(molecule, 5.0)).value > 4.0
+
+    def test_the_escape_hatch_returns_the_number(self) -> None:
+        # Sometimes a pose really is that far out, and the caller knows.
+        molecule = _embedded(BENZOIC_ACID)
+
+        result = struct.pose_rmsd(molecule, self._shifted(molecule, 40.0), allow_distant=True)
+
+        assert result.value == pytest.approx(40.0, abs=1e-6)
+
+    def test_an_identical_pose_is_never_refused(self) -> None:
+        molecule = _embedded(BENZOIC_ACID)
+
+        assert struct.pose_rmsd(molecule, Chem.Mol(molecule)).value == pytest.approx(0.0, abs=1e-6)

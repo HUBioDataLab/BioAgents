@@ -231,7 +231,61 @@ def _comparable(reference: Chem.Mol, probe: Chem.Mol) -> tuple[Chem.Mol, Chem.Mo
     return left, right
 
 
-def pose_rmsd(reference: Chem.Mol, probe: Chem.Mol) -> Rmsd:
+#: How far two ligands may sit apart, as a multiple of their own radius,
+#: before the comparison is treated as cross-frame rather than as a bad
+#: pose. Beyond about 2.5 radii the two copies do not overlap at all --
+#: they are more than a whole molecule apart -- and an RMSD between them
+#: has stopped describing a pose.
+#:
+#: Erring tight on purpose. Refusing a real comparison costs one keyword
+#: argument, which the message names; letting a cross-frame one through
+#: costs a confident wrong number in a report, which is what happened. On
+#: the run that prompted this the margin at 3.0 was 23.1 A against 20.8 A,
+#: close enough that a slightly nearer prediction would have passed.
+FRAME_MISMATCH_RATIO = 2.5
+
+#: ...and never below this, so a small molecule modestly displaced is not
+#: mistaken for one in the wrong frame.
+FRAME_MISMATCH_FLOOR_A = 10.0
+
+
+def _radius(molecule: Chem.Mol) -> float:
+    """Furthest heavy atom from the centroid: the molecule's own scale."""
+    positions = molecule.GetConformer().GetPositions()
+    centre = positions.mean(axis=0)
+    return float(max((((positions - centre) ** 2).sum(axis=1)) ** 0.5))
+
+
+def _separation(left: Chem.Mol, right: Chem.Mol) -> float:
+    a = left.GetConformer().GetPositions().mean(axis=0)
+    b = right.GetConformer().GetPositions().mean(axis=0)
+    return float((((a - b) ** 2).sum()) ** 0.5)
+
+
+def _refuse_if_another_frame(left: Chem.Mol, right: Chem.Mol) -> None:
+    """Stop a comparison between two coordinate systems.
+
+    Raises:
+        StructureError: when the two ligands are further apart than any
+            pose error could put them, which means they were never in one
+            frame to begin with.
+    """
+    separation = _separation(left, right)
+    limit = max(FRAME_MISMATCH_RATIO * max(_radius(left), _radius(right)), FRAME_MISMATCH_FLOOR_A)
+    if separation <= limit:
+        return
+    raise StructureError(
+        f"these two ligands are {separation:.1f} A apart, far beyond the "
+        f"{limit:.1f} A a misplaced pose could explain, so they are almost "
+        "certainly in different coordinate frames -- a predicted complex "
+        "carries its own origin, a crystal carries the PDB's. Superpose the "
+        "two proteins first and apply that transform to the ligand, then "
+        "compare. If the pose really is this far out and the frames do "
+        "match, pass allow_distant=True."
+    )
+
+
+def pose_rmsd(reference: Chem.Mol, probe: Chem.Mol, *, allow_distant: bool = False) -> Rmsd:
     """Symmetry-corrected RMSD **without** superposition.
 
     This is the pose-prediction metric: the two structures are already in the
@@ -239,8 +293,24 @@ def pose_rmsd(reference: Chem.Mol, probe: Chem.Mol) -> Rmsd:
     displacement being measured. Symmetric atoms are matched by graph
     automorphism, so a correctly reproduced ring does not score as an error
     merely because its atoms are numbered differently.
+
+    That shared frame used to be assumed. It is now checked, because the
+    assumption fails in exactly the comparison this function is reached
+    for: a co-folded complex carries its own origin and a crystal carries
+    the PDB's, and the number that comes back is then a measure of the gap
+    between two origins rather than of anything about the pose.
+
+    Args:
+        allow_distant: Return the number anyway. For a pose that really is
+            that far out, in frames the caller knows to match.
+
+    Raises:
+        StructureError: when the two ligands sit further apart than a
+            misplaced pose could explain.
     """
     left, right = _comparable(reference, probe)
+    if not allow_distant:
+        _refuse_if_another_frame(left, right)
     value = float(rdMolAlign.CalcRMS(right, left))
     return Rmsd(
         value=value,

@@ -71,7 +71,7 @@ biokit.struct.kabsch_rmsd(reference: 'np.ndarray', probe: 'np.ndarray') -> 'floa
     RMSD after the optimal rigid superposition of *probe* onto *reference*.
 biokit.struct.naive_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
     Index-wise RMSD, with no symmetry correction.
-biokit.struct.pose_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
+biokit.struct.pose_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol', *, allow_distant: 'bool' = False) -> 'Rmsd'
     Symmetry-corrected RMSD **without** superposition.
 biokit.struct.protein_rmsd(reference_pdb: 'str', probe_pdb: 'str', *, chain: 'str | None' = None, probe_chain: 'str | None' = None) -> 'Rmsd'
     C-alpha RMSD between two structures of the same protein.
