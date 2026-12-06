@@ -223,6 +223,8 @@ biokit.data.uniprot.UniProt(cache_dir: 'Path | str | None' = None) -> 'None'
         Return the amino-acid sequence as a plain string.
     UniProt.search(self, query: 'str', *, reviewed: 'bool' = True, organism: 'str | None' = None, fields: 'str | None' = None, max_records: 'int' = 100) -> 'Page'
         Search UniProtKB, capped at a single page.
+    UniProt.sequences(self, query: 'str', *, reviewed: 'bool' = True) -> 'dict[str, str]'
+        Every sequence matching *query*, as accession to residues.
 
 biokit.data.blast.Blast(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None) -> 'None'
     Client for the NCBI BLAST URL API.

@@ -219,14 +219,16 @@ ROLE_NOTES: dict[str, str] = {
         "say how to test it. A list of generic caveats is not a review."
     ),
     "genomics": (
-        "Decide first whether the subjects are already known. Comparing named "
-        "sequences — conservation across a set of organisms, homologues inside "
-        "a proteome you can fetch — is biokit.homology.search or .conservation, "
-        "which align locally and answer in seconds. BLAST searches everything "
-        "NCBI has, which is a different question and a queue with no upper "
-        "bound. When you do need it: submit/poll/fetch, and biokit.data.blast."
-        "wait returns the still-valid job at its budget — keep it and resume "
-        "rather than resubmitting."
+        "Decide first whether the subjects can be named, and usually they "
+        "can: a taxon is a subject set. UniProt().sequences("
+        "'taxonomy_id:10242') returns every reviewed orthopoxvirus protein, "
+        "1,208 of them, in half a second; biokit.homology.search or "
+        ".conservation then aligns against them locally and answers in one "
+        "more. BLAST searches everything NCBI has, which is a different "
+        "question and a queue with no upper bound — take it only when the "
+        "subjects genuinely cannot be named. When you do: submit/poll/fetch, "
+        "and biokit.data.blast.wait returns the still-valid job at its "
+        "budget — keep it and resume rather than resubmitting."
     ),
 }
 

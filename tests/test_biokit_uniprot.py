@@ -232,3 +232,90 @@ def test_fasta_is_fetched_from_the_fasta_endpoint(uniprot: UniProt) -> None:
     assert uniprot.get_fasta("p24941").startswith(">sp|P24941")
     url, _ = uniprot.http.calls[0]  # type: ignore[attr-defined]
     assert url.endswith("P24941.fasta")
+
+
+# -- a subject set to align against -------------------------------------
+
+
+_FASTA = """>sp|P01136|VGF_VACCW Pro-Viral epidermal growth factor OS=Vaccinia virus OX=10254
+MSMKYLMLLFAAMIIRSFA
+DSGNAIETTSPEITNATTD
+>sp|Q76ZU2|A27_MONPZ Envelope protein OS=Monkeypox virus OX=10244
+MDGTLFPGDDDLAIPATEF
+>sp|P12345|EMPTY_TEST Nothing follows OS=Test OX=1
+"""
+
+
+class TestSequencesForAWholeQuery:
+    """`search` reads one page; conservation work needs the whole set.
+
+    Task 3 was asked which monkeypox protein is most conserved across other
+    viruses, and spent 2,746 of its 3,407 seconds inside an NCBI BLAST
+    queue before returning nothing. The subjects were a single request
+    away: every reviewed orthopoxvirus protein is 1,213 sequences and
+    489 KB from UniProt's stream endpoint, which does not paginate and
+    does not queue. `biokit.homology` then answers the question locally.
+
+    So this is the half that was missing -- homology could already align
+    against subjects, and nothing could go and get them.
+    """
+
+    @staticmethod
+    def _client() -> UniProt:
+        client = UniProt()
+        client.http = _Recorder()  # type: ignore[assignment]
+        client.http.text = _FASTA  # type: ignore[attr-defined]
+        return client
+
+    def test_it_returns_accession_to_sequence(self) -> None:
+        sequences = self._client().sequences("taxonomy_id:10242")
+
+        assert sequences["P01136"] == "MSMKYLMLLFAAMIIRSFADSGNAIETTSPEITNATTD"
+        assert sequences["Q76ZU2"] == "MDGTLFPGDDDLAIPATEF"
+
+    def test_a_header_with_no_residues_is_left_out(self) -> None:
+        """An entry whose sequence did not come through is not a sequence."""
+        assert "P12345" not in self._client().sequences("taxonomy_id:10242")
+
+    def test_it_streams_rather_than_paginating(self) -> None:
+        client = self._client()
+
+        client.sequences("taxonomy_id:10242")
+
+        url, params = client.http.calls[0]  # type: ignore[attr-defined]
+        assert url.endswith("/uniprotkb/stream")
+        assert params["format"] == "fasta"
+        assert "size" not in params and "cursor" not in params
+
+    def test_reviewed_is_the_default_and_is_in_the_query(self) -> None:
+        client = self._client()
+
+        client.sequences("taxonomy_id:10242")
+
+        assert "reviewed:true" in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]
+
+    def test_reviewed_can_be_turned_off(self) -> None:
+        client = self._client()
+
+        client.sequences("taxonomy_id:10242", reviewed=False)
+
+        assert "reviewed" not in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]
+
+    def test_an_empty_query_is_refused_before_any_request(self) -> None:
+        client = self._client()
+
+        with pytest.raises(ValueError, match="query"):
+            client.sequences("   ")
+
+        assert client.http.calls == []  # type: ignore[attr-defined]
+
+    def test_the_result_feeds_homology_search_directly(self) -> None:
+        """The two halves must fit without the caller reshaping anything."""
+        from biokit.homology import search
+
+        subjects = self._client().sequences("taxonomy_id:10242")
+
+        hits = search("MDGTLFPGDDDLAIPATEF", subjects, min_coverage=50.0)
+
+        assert hits[0].subject == "Q76ZU2"
+        assert hits[0].identity == pytest.approx(100.0)

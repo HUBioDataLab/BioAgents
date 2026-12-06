@@ -724,3 +724,26 @@ class TestTheReportingReserveIsNotSpentOnCells:
         assert sandbox.ran == []
         assert not result.ok
         assert "time" in result.summary.lower()
+
+
+class TestTheGenomicsNoteNamesWhereSubjectsComeFrom:
+    """ "Subjects you can fetch" is only advice if nothing says how to fetch.
+
+    The note already told the genomics role to prefer local alignment over
+    the NCBI queue, and task 3 queued anyway for 2,746 of its 3,407
+    seconds. It had no route to a subject set: `UniProt.search` reads one
+    page by design. `UniProt.sequences("taxonomy_id:10242")` returns all
+    1,208 reviewed orthopoxvirus proteins in half a second, and the whole
+    search then finishes in 1.6s.
+    """
+
+    def test_it_names_the_call_that_returns_a_subject_set(self) -> None:
+        note = ROLE_NOTES["genomics"]
+
+        assert "sequences(" in note
+        assert "taxonomy_id" in note
+
+    def test_it_still_prefers_alignment_to_the_queue(self) -> None:
+        note = ROLE_NOTES["genomics"]
+
+        assert note.index("homology") < note.index("BLAST")

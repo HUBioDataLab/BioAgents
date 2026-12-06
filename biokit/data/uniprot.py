@@ -25,6 +25,36 @@ BINDING_FEATURE_TYPES = frozenset({"Binding site", "Active site", "Site"})
 #: UniProt refuses a page larger than this.
 MAX_PAGE_SIZE = 500
 
+#: The stream endpoint returns a whole result set in one response, with no
+#: cursor to follow and no queue to wait in. Every reviewed orthopoxvirus
+#: protein -- the subject set task 3 spent 2,746s failing to get out of
+#: NCBI BLAST -- is 1,213 sequences and 489 KB through it.
+STREAM_URL = f"{BASE_URL}/uniprotkb/stream"
+
+
+def _parse_fasta(text: str) -> dict[str, str]:
+    """Accession to sequence, from UniProt's ``sp|ACC|NAME`` headers."""
+    sequences: dict[str, str] = {}
+    accession = ""
+    residues: list[str] = []
+
+    def keep() -> None:
+        joined = "".join(residues)
+        if accession and joined:
+            sequences[accession] = joined
+
+    for line in text.splitlines():
+        if line.startswith(">"):
+            keep()
+            parts = line[1:].split("|")
+            # `sp|P01136|VGF_VACCW ...`, and anything else is its first word.
+            accession = parts[1].strip() if len(parts) >= 3 else line[1:].split()[0]
+            residues = []
+            continue
+        residues.append(line.strip())
+    keep()
+    return sequences
+
 
 class UniProt:
     """Client for the UniProt REST API."""
@@ -105,6 +135,35 @@ class UniProt:
                 "features. Pick residues from a structure instead."
             )
         return sorted(positions)
+
+    def sequences(self, query: str, *, reviewed: bool = True) -> dict[str, str]:
+        """Every sequence matching *query*, as accession to residues.
+
+        The subject set for a homology search, in one request. `search`
+        reads a single page by design, which is right for "show me some
+        entries" and useless for "align against all of them"; this streams
+        the lot instead, and the result drops straight into
+        :func:`biokit.homology.search`.
+
+        Args:
+            query: UniProt query syntax, e.g. ``taxonomy_id:10242`` for the
+                orthopoxviruses or ``organism_id:9606 AND keyword:KW-0418``.
+            reviewed: Restrict to Swiss-Prot. Off returns TrEMBL too, which
+                for a large taxon can be hundreds of megabytes.
+
+        Returns:
+            Accession to sequence. A header whose residues did not come
+            through is left out rather than returned empty.
+        """
+        wanted = str(query).strip()
+        if not wanted:
+            raise ValueError("sequences() needs a query; pass UniProt query syntax")
+        if reviewed:
+            wanted = f"({wanted}) AND (reviewed:true)"
+        text = self.http.get_text(
+            STREAM_URL, {"query": wanted, "format": "fasta"}, cache_ttl=86_400
+        )
+        return _parse_fasta(text)
 
     def search(
         self,
