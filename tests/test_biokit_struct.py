@@ -307,3 +307,101 @@ def test_a_nonsense_cutoff_is_refused() -> None:
 def test_malformed_ligand_coordinates_are_refused() -> None:
     with pytest.raises(struct.StructureError, match=r"\(N, 3\)"):
         struct.contacts(_ca_chain(5), [(0.0, 0.0)], cutoff=4.0)  # type: ignore[list-item]
+
+
+# -- where two structures actually disagree -----------------------------
+
+
+def _chain(letter: str, coords: list[tuple[float, float, float]], start: int = 1) -> str:
+    """A C-alpha-only PDB block of alanines at *coords*."""
+    return "\n".join(
+        f"ATOM  {i + 1:5d}  CA  ALA {letter}{start + i:4d}    "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00           C"
+        for i, (x, y, z) in enumerate(coords)
+    )
+
+
+class TestWhereTwoStructuresDisagree:
+    """One RMSD cannot tell a bad model from a good one with a loose loop.
+
+    Task 1's co-fold scored 4.540 A C-alpha RMSD against 4GV1, which reads
+    as a poor prediction. Eleven residues -- 297-307, AKT1's activation
+    loop, immediately before the Thr308 whose phosphorylation the crystal
+    has and the prediction never saw -- carry all of it, one of them 30.2 A
+    out. The other 318 superpose at 1.268 A and the binding pocket at
+    0.542 A. The single number said none of that, and it is the first
+    thing anyone asks after seeing it.
+    """
+
+    @staticmethod
+    def _pair() -> tuple[str, str]:
+        straight = [(float(i) * 3.8, 0.0, 0.0) for i in range(20)]
+        bent = list(straight)
+        for i in (8, 9, 10):  # a three-residue loop thrown well off
+            bent[i] = (straight[i][0], 25.0, 0.0)
+        return _chain("A", straight), _chain("A", bent)
+
+    def test_it_finds_the_residues_that_disagree(self) -> None:
+        reference, probe = self._pair()
+
+        report = struct.disagreement(reference, probe, cutoff=5.0)
+
+        assert [(s.start, s.end) for s in report.outliers] == [(9, 11)]
+
+    def test_the_trimmed_rmsd_shows_what_the_rest_is_worth(self) -> None:
+        reference, probe = self._pair()
+
+        report = struct.disagreement(reference, probe, cutoff=5.0)
+
+        assert report.rmsd > 4.0
+        assert report.trimmed_rmsd < 0.5
+
+    def test_a_span_carries_its_worst_residue(self) -> None:
+        reference, probe = self._pair()
+
+        span = struct.disagreement(reference, probe, cutoff=5.0).outliers[0]
+
+        # Less than the 25 A the loop was moved: the optimal superposition
+        # shifts to compromise between the two, which is exactly why the
+        # distance has to be measured after it rather than before.
+        assert span.residues == 3
+        assert 15.0 < span.max_distance < 25.0
+
+    def test_two_identical_structures_disagree_nowhere(self) -> None:
+        reference, _ = self._pair()
+
+        report = struct.disagreement(reference, reference, cutoff=5.0)
+
+        assert report.outliers == ()
+        assert report.rmsd == pytest.approx(0.0, abs=1e-6)
+        assert report.trimmed_rmsd == pytest.approx(0.0, abs=1e-6)
+
+    def test_separate_loops_are_separate_spans(self) -> None:
+        # Two small loops on a long chain. Perturbing a large fraction of a
+        # short one drags the whole superposition instead, and then the
+        # outliers really are everywhere — a property of the measurement,
+        # not of this function.
+        straight = [(float(i) * 3.8, 0.0, 0.0) for i in range(40)]
+        bent = list(straight)
+        for i in (5, 6, 25, 26):
+            bent[i] = (straight[i][0], 12.0, 0.0)
+        report = struct.disagreement(_chain("A", straight), _chain("A", bent), cutoff=5.0)
+
+        assert [(s.start, s.end) for s in report.outliers] == [(6, 7), (26, 27)]
+        assert report.trimmed_rmsd < 0.01
+
+    def test_it_reads_as_one_line(self) -> None:
+        reference, probe = self._pair()
+
+        rendered = struct.disagreement(reference, probe, cutoff=5.0).render()
+
+        assert "9-11" in rendered
+        assert "A" in rendered
+
+    def test_the_rmsd_matches_protein_rmsd(self) -> None:
+        """Same measurement, so the two must never disagree."""
+        reference, probe = self._pair()
+
+        report = struct.disagreement(reference, probe, cutoff=5.0)
+
+        assert report.rmsd == pytest.approx(struct.protein_rmsd(reference, probe).value)

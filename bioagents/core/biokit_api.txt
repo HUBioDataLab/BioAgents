@@ -42,8 +42,15 @@ biokit.chem.tsne(features: 'np.ndarray', *, perplexity: 'float | None' = None, s
 
 biokit.struct.Backbone(chain: 'str', sequence: 'str', residue_numbers: 'tuple[int, ...]', coordinates: 'np.ndarray') -> None
     C-alpha coordinates of one chain, with its sequence and residue numbers.
+biokit.struct.Disagreement(rmsd: 'float', trimmed_rmsd: 'float', residue_count: 'int', outliers: 'tuple[Span, ...]', cutoff: 'float') -> None
+    Where two structures differ, not just by how much.
+    Disagreement.render(self) -> 'str'
+        One line, ready to put in an answer.
 biokit.struct.Rmsd(value: 'float', atom_count: 'int', method: 'str', superposed: 'bool') -> None
     One RMSD measurement, with the context needed to interpret it.
+biokit.struct.Span(start: 'int', end: 'int', max_distance: 'float') -> None
+    A run of consecutive residues where two structures disagree.
+    Span.residues -> int  (property)
 biokit.struct.StructureError(...)
     A structure could not be read, or two structures cannot be compared.
 biokit.struct.aligned_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'
@@ -58,6 +65,8 @@ biokit.struct.centroid(molecule: 'Chem.Mol') -> 'np.ndarray'
     Geometric centre of a ligand's heavy atoms.
 biokit.struct.contacts(pdb_text: 'str', ligand_atoms: 'Sequence[tuple[float, float, float]]', *, cutoff: 'float' = 4.0) -> 'list[dict[str, Any]]'
     Protein residues within *cutoff* Angstroms of any ligand atom.
+biokit.struct.disagreement(reference_pdb: 'str', probe_pdb: 'str', *, cutoff: 'float' = 5.0, chain: 'str | None' = None, probe_chain: 'str | None' = None) -> 'Disagreement'
+    Which residues two structures place differently, and what the rest is worth.
 biokit.struct.kabsch_rmsd(reference: 'np.ndarray', probe: 'np.ndarray') -> 'float'
     RMSD after the optimal rigid superposition of *probe* onto *reference*.
 biokit.struct.naive_rmsd(reference: 'Chem.Mol', probe: 'Chem.Mol') -> 'Rmsd'

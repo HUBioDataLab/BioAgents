@@ -423,6 +423,135 @@ def protein_rmsd(
     )
 
 
+@dataclass(frozen=True)
+class Span:
+    """A run of consecutive residues where two structures disagree."""
+
+    start: int
+    end: int
+    max_distance: float
+
+    @property
+    def residues(self) -> int:
+        return self.end - self.start + 1
+
+    def __str__(self) -> str:
+        where = f"{self.start}" if self.residues == 1 else f"{self.start}-{self.end}"
+        return f"{where} ({self.residues} res, up to {self.max_distance:.1f} A)"
+
+
+@dataclass(frozen=True)
+class Disagreement:
+    """Where two structures differ, not just by how much.
+
+    One RMSD cannot tell a bad model from a good one with a loose loop.
+    Task 1's co-fold scored 4.540 A against 4GV1, which reads as a poor
+    prediction; eleven residues carried all of it and the other 318
+    superposed at 1.268 A.
+    """
+
+    rmsd: float
+    trimmed_rmsd: float
+    residue_count: int
+    outliers: tuple[Span, ...]
+    cutoff: float
+
+    def render(self) -> str:
+        """One line, ready to put in an answer."""
+        if not self.outliers:
+            return f"{self.rmsd:.3f} A over {self.residue_count} residues, nowhere above {self.cutoff:.1f} A"
+        dropped = sum(span.residues for span in self.outliers)
+        where = "; ".join(str(span) for span in self.outliers)
+        return (
+            f"{self.rmsd:.3f} A over {self.residue_count} residues, but "
+            f"{dropped} of them carry it: {where}. "
+            f"The remaining {self.residue_count - dropped} superpose at "
+            f"{self.trimmed_rmsd:.3f} A."
+        )
+
+
+def _superposed_distances(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Per-point distance after optimally superposing *b* onto *a*."""
+    a_centred, b_centred = a - a.mean(axis=0), b - b.mean(axis=0)
+    u, _, vt = np.linalg.svd(b_centred.T @ a_centred)
+    flip = np.sign(np.linalg.det(vt.T @ u.T))
+    rotation = vt.T @ np.diag([1.0, 1.0, flip]) @ u.T
+    return np.linalg.norm(a_centred - (rotation @ b_centred.T).T, axis=1)
+
+
+def _spans(numbers: list[int], distances: list[float]) -> tuple[Span, ...]:
+    """Group consecutive residue numbers into runs."""
+    out: list[Span] = []
+    start = previous = None
+    worst = 0.0
+    for number, distance in zip(numbers, distances, strict=True):
+        if start is None:
+            start = previous = number
+            worst = distance
+        elif number == (previous or 0) + 1:
+            previous = number
+            worst = max(worst, distance)
+        else:
+            out.append(Span(start=start, end=previous or start, max_distance=worst))
+            start = previous = number
+            worst = distance
+    if start is not None:
+        out.append(Span(start=start, end=previous or start, max_distance=worst))
+    return tuple(out)
+
+
+def disagreement(
+    reference_pdb: str,
+    probe_pdb: str,
+    *,
+    cutoff: float = 5.0,
+    chain: str | None = None,
+    probe_chain: str | None = None,
+) -> Disagreement:
+    """Which residues two structures place differently, and what the rest is worth.
+
+    Ask this whenever a protein RMSD looks bad. A prediction can be right
+    everywhere that matters and still score badly, because one disordered
+    loop with nothing holding it -- a missing phosphorylation, an absent
+    binding partner -- drags the mean up on its own.
+
+    Args:
+        cutoff: Distance, in angstroms, past which a residue counts as
+            disagreeing. Residue numbers are the reference's.
+
+    Raises:
+        StructureError: when fewer than three residues align.
+    """
+    left = backbone(reference_pdb, chain=chain)
+    right = backbone(probe_pdb, chain=probe_chain if probe_chain is not None else chain)
+    pairs = _aligned_pairs(left.sequence, right.sequence)
+    if len(pairs) < 3:
+        raise StructureError(
+            f"only {len(pairs)} residues align between the two chains "
+            f"({len(left)} vs {len(right)} residues) -- are these the same protein?"
+        )
+
+    a = left.coordinates[[i for i, _ in pairs]]
+    b = right.coordinates[[j for _, j in pairs]]
+    distances = _superposed_distances(a, b)
+    numbers = [left.residue_numbers[i] for i, _ in pairs]
+
+    over = distances > cutoff
+    outliers = _spans(
+        [n for n, flag in zip(numbers, over, strict=True) if flag],
+        [float(d) for d, flag in zip(distances, over, strict=True) if flag],
+    )
+    kept = ~over
+    trimmed = kabsch_rmsd(a[kept], b[kept]) if kept.sum() >= 3 else float("nan")
+    return Disagreement(
+        rmsd=kabsch_rmsd(a, b),
+        trimmed_rmsd=trimmed,
+        residue_count=len(pairs),
+        outliers=outliers,
+        cutoff=cutoff,
+    )
+
+
 # -- geometry helpers ---------------------------------------------------
 
 
