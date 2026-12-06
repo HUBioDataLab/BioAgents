@@ -801,3 +801,78 @@ class TestTheCachedPrefixIsTheSameForEveryRole:
             messages = agent.instructions(_node(role=role), "")
             assert messages[0].content == SYSTEM_PROMPT, role
             assert note in messages[1].content, role
+
+
+class TestAResentCellIsNamedAsOne:
+    """The prompt forbids rewriting a whole cell to change one line, twice.
+
+    Task 2's interactions_rank node did it eight times running: cells of
+    21767, 21659, 21741, 15543, 16333, 22388, 22480 and 17534 characters,
+    consecutive similarities 1.00, 0.98, 0.83, 0.95, 0.84, 0.96, 0.88.
+    189,881 characters of code in one node, most of it the same code. It
+    ran out of steps and was re-queued.
+
+    Advice the agent has already ignored does not work by being repeated,
+    so this is said at the moment it happens, with the thing that makes it
+    actionable: the namespace kept everything the last cell bound before
+    it failed, so the next cell can start from those names instead of
+    rebuilding them.
+    """
+
+    @staticmethod
+    def _agent(replies: list[str]) -> tuple[CodeAgent, _Sandbox]:
+        sandbox = _Sandbox([_Exec(stdout="out")])
+        return CodeAgent(_Chat(replies), sandbox), sandbox
+
+    @staticmethod
+    def _cell(body: str) -> str:
+        return f"```python\n{body}\n```"
+
+    def test_a_near_copy_is_pointed_out(self) -> None:
+        big = "\n".join(f"value_{i} = {i} * 2" for i in range(200))
+        agent, _ = self._agent([self._cell(big), self._cell(big + "\nextra = 1")])
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "copy" in third.lower()
+        assert "namespace" in third.lower()
+
+    def test_a_genuinely_new_cell_is_not(self) -> None:
+        agent, _ = self._agent(
+            [
+                self._cell("import pandas\nframe = pandas.DataFrame()"),
+                self._cell("from rdkit import Chem\nmol = Chem.MolFromSmiles('CCO')"),
+            ]
+        )
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "copy" not in third.lower()
+
+    def test_the_first_cell_is_never_a_copy(self) -> None:
+        agent, _ = self._agent([self._cell("x = 1")])
+
+        agent.run(_node(), budget=600.0)
+
+        second = agent.chat.seen[1][-1].content  # type: ignore[attr-defined]
+        assert "copy" not in second.lower()
+
+    def test_a_small_cell_is_left_alone(self) -> None:
+        """Resending three lines costs nothing; the warning would be noise."""
+        agent, _ = self._agent([self._cell("x = 1"), self._cell("x = 2")])
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "copy" not in third.lower()
+
+    def test_it_says_how_much_was_repeated(self) -> None:
+        big = "\n".join(f"value_{i} = {i} * 2" for i in range(200))
+        agent, _ = self._agent([self._cell(big), self._cell(big + "\nextra = 1")])
+
+        agent.run(_node(), budget=600.0)
+
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        assert "%" in third

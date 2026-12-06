@@ -24,6 +24,7 @@ Three things keep it bounded:
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import time
@@ -77,6 +78,19 @@ REPORTING_RESERVE_SEC = 90.0
 #: blast_viral node spent its last turns exactly so, after one real cell
 #: had already timed out on the NCBI queue.
 WORKING_FLOOR_SEC = MIN_CELL_SEC + REPORTING_RESERVE_SEC
+
+#: Similarity at which a cell is a corrected copy of the last one rather
+#: than the next step. Task 2's interactions_rank node sent eight in a row
+#: -- 1.00, 0.98, 0.83, 0.95, 0.84, 0.96, 0.88 -- and 189,881 characters of
+#: code in one node, most of it the same code. The prompt forbids this in
+#: two places and the agent did it anyway, so it is said when it happens.
+#: 0.7 because every transition at or above it, across every run on disk,
+#: is a cell resent to change a line or two -- and nothing else is.
+RESEND_SIMILARITY = 0.7
+
+#: Cells shorter than this are not worth mentioning: resending three lines
+#: costs almost nothing and the warning would be noise.
+RESEND_MIN_CHARS = 1500
 
 #: Steps left at which the agent is told to start closing. Two is enough to
 #: write a summary file and call final_answer; one is not, because the warning
@@ -233,6 +247,24 @@ ROLE_NOTES: dict[str, str] = {
 }
 
 
+def _resemblance(previous: str, current: str) -> float:
+    """How much of *current* is a copy of *previous*, or 0.0 when it is not.
+
+    Returns 0.0 for anything short enough that resending it is cheap, so a
+    three-line correction is never called out.
+    """
+    if len(previous) < RESEND_MIN_CHARS or len(current) < RESEND_MIN_CHARS:
+        return 0.0
+    # ratio, not quick_ratio. quick_ratio compares character counts without
+    # order, and every Python program is made of the same characters: on the
+    # run that motivated this it scored 0.96 for two cells that share 24% of
+    # their text, and 0.76 for two that share 3%. It would have fired almost
+    # only on false positives. The real measure costs 28ms on a 22 KB pair,
+    # once per cell, against a model call of thirty-odd seconds.
+    ratio = difflib.SequenceMatcher(None, previous, current).ratio()
+    return ratio if ratio >= RESEND_SIMILARITY else 0.0
+
+
 @dataclass
 class AgentResult:
     """What one node's agent produced."""
@@ -361,6 +393,7 @@ class CodeAgent:
         transcript: list[str] = []
         model = model_for(node.tier)
         nudged = False
+        previous_code = ""
 
         for step in range(1, self.max_steps + 1):
             remaining = deadline - time.monotonic()
@@ -386,6 +419,8 @@ class CodeAgent:
 
             self._emit("code", node_id=node.id, step=step, code=code)
             transcript.append(code)
+            repeated = _resemblance(previous_code, code)
+            previous_code = code
 
             remaining = deadline - time.monotonic()
             if remaining < WORKING_FLOOR_SEC:
@@ -439,6 +474,13 @@ class CodeAgent:
                     "are right, call final_answer(...) with what they say. Keep going "
                     "only to finish something the task asked for and these do not "
                     "cover — not to cross-check a source that has not failed.]"
+                )
+            if repeated:
+                closing += (
+                    f"\n\n[That cell was a {repeated:.0%} copy of your last one. The "
+                    "namespace kept everything the previous cell bound before it "
+                    "stopped, and /workspace kept its files, so send only what "
+                    "changes — not a corrected copy of work that already ran.]"
                 )
             messages.append(Message("user", observation + closing + self._steps_left(step)))
 
@@ -605,6 +647,8 @@ __all__ = [
     "MAX_OBSERVATION_CHARS",
     "MIN_CELL_SEC",
     "REPORTING_RESERVE_SEC",
+    "RESEND_MIN_CHARS",
+    "RESEND_SIMILARITY",
     "ROLE_NOTES",
     "SYSTEM_PROMPT",
     "WORKING_FLOOR_SEC",
