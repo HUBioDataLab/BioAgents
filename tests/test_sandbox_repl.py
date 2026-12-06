@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from bioagents.sandbox.repl import (
     ExecResult,
     ReplBudgetExceeded,
+    ReplBusy,
     ReplClient,
     ReplSilenceTimeout,
     Status,
@@ -432,3 +433,89 @@ def test_concurrent_cells_do_not_steal_each_others_output(server: ReplServer) ->
     finally:
         for client in clients:
             client.close()
+
+
+# -- an abandoned cell must not poison the connection -------------------
+
+
+class TestAnAbandonedCellIsDrainedNotFatal:
+    """The server runs one cell at a time; abandoning one leaves it running.
+
+    When a cell outlives its budget the client raises and returns, but the
+    sandbox is still executing it. The next cell waits in the socket until
+    that one finishes, and the abandoned cell's RESULT then arrives while
+    the client is reading for its successor. That looked like two callers
+    sharing a socket, so the client raised -- and every later cell in the
+    node raised the same way. Task 3's blast_viral node lost its remaining
+    turns to this after one BLAST timeout: one slow cell killed the node,
+    not just itself.
+
+    A RESULT for a request we gave up on carries nothing we may return. It
+    is noise to drain. Only an id that is neither current nor abandoned
+    means someone else is on the line.
+    """
+
+    def test_the_next_cell_succeeds_after_one_is_abandoned(self, repl: ReplClient) -> None:
+        # Arrange: a cell that certainly outlives the budget it is given.
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; time.sleep(3)", budget=0.5)
+
+        # Act: the very next cell, while the abandoned one is still running.
+        result = repl.execute("2 + 2", budget=30.0)
+
+        # Assert
+        assert result.ok
+        assert result.value == 4
+
+    def test_the_abandoned_cells_output_is_not_returned_as_the_next_ones(
+        self, repl: ReplClient
+    ) -> None:
+        """The failure this replaces returned a neighbour's answer."""
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; print('from the abandoned cell'); time.sleep(3)", budget=0.5)
+
+        result = repl.execute("print('from the new cell')", budget=30.0)
+
+        assert "from the new cell" in result.stdout
+        assert "abandoned" not in result.stdout
+
+    def test_the_namespace_survives_an_abandoned_cell(self, repl: ReplClient) -> None:
+        repl.execute("kept = 'yes'", budget=30.0)
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; time.sleep(3)", budget=0.5)
+
+        assert repl.execute("kept", budget=30.0).value == "yes"
+
+    def test_several_abandoned_cells_in_a_row_still_recover(self, repl: ReplClient) -> None:
+        # Each attempt is given less than the last overrun needs, so it is
+        # refused as busy rather than handed the previous cell's answer.
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; time.sleep(2)", budget=0.4)
+        for _ in range(3):
+            with pytest.raises(ReplBusy):
+                repl.execute("'too soon'", budget=0.2)
+
+        assert repl.execute("'alive'", budget=60.0).value == "alive"
+
+    def test_a_cell_gets_its_whole_budget_not_what_an_overrun_left(self, repl: ReplClient) -> None:
+        """The wait for the abandoned cell happens outside the new budget."""
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; time.sleep(2)", budget=0.3)
+
+        # Sent while ~1.7s of the abandoned cell remains. The whole call
+        # takes longer than the budget, because the wait is not charged to
+        # it: the cell still gets its own 1.4s of execution afterwards.
+        started = time.monotonic()
+        result = repl.execute("import time; time.sleep(1.4); 'ran'", budget=2.0)
+        elapsed = time.monotonic() - started
+
+        assert result.value == "ran"
+        assert elapsed > 2.0, elapsed
+
+    def test_a_sandbox_that_will_not_free_up_says_so(self, repl: ReplClient) -> None:
+        """Better than letting the new cell expire as if it were at fault."""
+        with pytest.raises(ReplBudgetExceeded):
+            repl.execute("import time; time.sleep(5)", budget=0.3)
+
+        with pytest.raises(ReplBusy, match="one cell at a time"):
+            repl.execute("'never runs'", budget=1.0)

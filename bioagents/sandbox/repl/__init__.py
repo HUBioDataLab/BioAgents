@@ -7,6 +7,7 @@ not be distinguished from silence, so finished cells were killed at their budget
 from bioagents.sandbox.repl.client import (
     ExecResult,
     ReplBudgetExceeded,
+    ReplBusy,
     ReplClient,
     ReplError,
     ReplSilenceTimeout,
@@ -19,6 +20,7 @@ __all__ = [
     "Frame",
     "Op",
     "ReplBudgetExceeded",
+    "ReplBusy",
     "ReplClient",
     "ReplError",
     "ReplSilenceTimeout",

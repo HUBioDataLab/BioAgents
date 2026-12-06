@@ -55,6 +55,10 @@ class ReplSilenceTimeout(ReplError):
     """No frame of any kind arrived within ``silence_timeout``."""
 
 
+class ReplBusy(ReplError):
+    """The sandbox is still finishing a cell that was abandoned."""
+
+
 class ReplBudgetExceeded(ReplError):
     """The cell was still alive but exceeded its hard wall-clock budget."""
 
@@ -116,6 +120,12 @@ class ReplClient:
         self.silence_timeout = silence_timeout
         self._sock: socket.socket | None = None
         self._buffer = b""
+        #: Requests this client gave up on, whose frames are still coming.
+        #: The sandbox runs one cell at a time and does not read the next
+        #: request until the current one ends, so abandoning a cell leaves
+        #: it running and its RESULT lands while we are reading for its
+        #: successor. That is noise, not a protocol violation.
+        self._abandoned: set[str] = set()
 
     # -- connection -----------------------------------------------------
 
@@ -189,6 +199,12 @@ class ReplClient:
                 meaning the interpreter is wedged or gone.
             ReplBudgetExceeded: the cell was alive but ran past *budget*.
         """
+        # The sandbox will not read this request until the last one ends,
+        # so wait for an abandoned cell here rather than inside the new
+        # cell's budget. A cell is promised *budget* seconds of execution,
+        # not what is left of them after someone else's overrun.
+        self._drain_abandoned(budget)
+
         request_id = uuid.uuid4().hex
         self._send({"op": Op.EXEC, "id": request_id, "code": code})
 
@@ -201,6 +217,8 @@ class ReplClient:
             frame = self._next_frame(min(silence_deadline, hard_deadline))
 
             if frame is None:
+                # Either way out, the cell is still running over there.
+                self._abandoned.add(request_id)
                 if time.monotonic() >= hard_deadline:
                     raise ReplBudgetExceeded(
                         f"Cell exceeded its {budget:g}s budget while still alive "
@@ -214,11 +232,18 @@ class ReplClient:
             kind = frame.get("type")
             frame_id = frame.get("id")
             if frame_id is not None and frame_id != request_id:
-                # Every frame carries the id of the request it answers. One
-                # for another request means two cells are sharing this socket,
-                # which is how results were silently swapped between nodes.
-                # Say so rather than return a neighbour's output as our own.
+                # Every frame carries the id of the request it answers.
+                if frame_id in self._abandoned:
+                    # Ours, from a cell we stopped waiting for. Its RESULT
+                    # says the sandbox is free again, so forget it then;
+                    # until then its output is nothing we may return.
+                    if kind == Frame.RESULT:
+                        self._abandoned.discard(str(frame_id))
+                    continue
                 if kind == Frame.RESULT:
+                    # Never sent by us and not one we abandoned: two cells
+                    # really are sharing this socket, which is how results
+                    # were once silently swapped between nodes.
                     raise ReplError(
                         "The sandbox answered with a result for another request "
                         f"({frame_id!r}, expected {request_id!r}). A REPL connection "
@@ -243,6 +268,36 @@ class ReplClient:
                     elapsed=float(frame.get("elapsed", time.monotonic() - started)),
                     heartbeats=acc.heartbeats,
                 )
+
+    def _drain_abandoned(self, budget: float) -> None:
+        """Wait for cells we gave up on to finish, so the next one is alone.
+
+        Their heartbeats keep arriving while they live, so this uses the
+        same liveness contract as a normal cell: silence means dead.
+
+        Raises:
+            ReplBusy: the sandbox was still running an abandoned cell after
+                *budget* seconds. The new cell could not have run in that
+                time either; saying so beats letting it expire looking like
+                its own failure.
+        """
+        if not self._abandoned:
+            return
+        deadline = time.monotonic() + budget
+        while self._abandoned:
+            frame = self._next_frame(min(time.monotonic() + self.silence_timeout, deadline))
+            if frame is None:
+                if time.monotonic() >= deadline:
+                    raise ReplBusy(
+                        f"The sandbox is still running a cell that was given up on, and "
+                        f"did not finish within the {budget:g}s this one was given. It "
+                        "runs one cell at a time: wait, or report what you have."
+                    )
+                # Silent: the abandoned cell is gone and so is its result.
+                self._abandoned.clear()
+                return
+            if frame.get("type") == Frame.RESULT:
+                self._abandoned.discard(str(frame.get("id")))
 
     # -- framing --------------------------------------------------------
 
