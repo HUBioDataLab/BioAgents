@@ -38,6 +38,7 @@ TEXT_DELIVERABLE_SUFFIXES = frozenset({".json", ".csv", ".tsv"})
 INSPECT_LIMIT_BYTES = 1_048_576
 
 
+# One early exit per kind of non-result reads better than a chain of elifs.
 def _holds_a_result(path: Path, size: int) -> bool:  # noqa: PLR0911
     """Whether a file that exists also contains something.
 

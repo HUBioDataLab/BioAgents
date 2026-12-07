@@ -49,7 +49,7 @@ try:  # Installed as a package.
         encode,
     )
 except ImportError:  # Copied next to protocol.py inside an image.
-    from protocol import (  # type: ignore[no-redef,import-not-found]
+    from protocol import (  # type: ignore[no-redef,import-not-found]  # in-image layout
         HEARTBEAT_INTERVAL_SEC,
         Frame,
         Op,

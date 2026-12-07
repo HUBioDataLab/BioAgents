@@ -430,6 +430,7 @@ class CodeAgent:
 
         return [Message("system", system), Message("user", "\n\n".join(parts))]
 
+    # Complexity debt: split before adding to it.
     def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:  # noqa: C901
         """Work the node until it calls final_answer, or the caps are hit."""
         started = time.monotonic()

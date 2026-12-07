@@ -123,7 +123,7 @@ class RunRecorder:
             logger.warning("could not record crash of run %s", self.run_id, exc_info=True)
 
 
-def build_router(panel: AdminPanel) -> APIRouter:  # noqa: C901
+def build_router(panel: AdminPanel) -> APIRouter:  # debt: split before adding to it  # noqa: C901
     """The ``/api/admin`` routes, all but two of them behind the password."""
     router = APIRouter(prefix="/api/admin")
 

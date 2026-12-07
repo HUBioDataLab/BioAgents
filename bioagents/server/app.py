@@ -96,7 +96,7 @@ class Session:
     started_at: float = field(default_factory=time.time)
 
 
-def create_app(  # noqa: C901, PLR0915
+def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
     *,
     chat: Chat | None = None,
     image: str = DEFAULT_IMAGE,
@@ -328,7 +328,7 @@ def _recorder(
     return admin.recorder(session_id=session.id, client_id=client_id, task=task)
 
 
-async def _run_over_socket(  # noqa: C901
+async def _run_over_socket(  # debt: split before adding to it  # noqa: C901
     websocket: WebSocket,
     session: Session,
     task: str,

@@ -123,7 +123,7 @@ def scan_for_secrets(root: Path) -> list[Path]:
     return found
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
+def main(argv: list[str] | None = None) -> int:  # debt: split before adding to it  # noqa: PLR0915
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="a run directory, e.g. runs/<dir>")
     parser.add_argument("--out", type=Path, required=True, help="where to write the bundle")
