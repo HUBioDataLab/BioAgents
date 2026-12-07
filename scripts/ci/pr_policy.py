@@ -614,27 +614,33 @@ def _parse_maintainers(raw: str | None) -> frozenset[str]:
 
 
 def _check_admin_override_mode(maintainers: frozenset[str]) -> int:
-    """Output ``admin_override=true|false`` for CI jobs to consume."""
+    """Output ``admin_override=true|false`` for CI jobs to consume.
+
+    Reads live issue events rather than trusting the frozen webhook payload so
+    adding (or removing) ``admin:override`` and clicking "Re-run jobs" takes
+    effect immediately without pushing a new commit.
+    """
     ctx = read_event_context()
     active = False
-    if LABEL_ADMIN_OVERRIDE in ctx.labels and ctx.number is not None:
+    if ctx.number is not None:
         token = os.getenv("GITHUB_TOKEN", "")
         repo = os.getenv("GITHUB_REPOSITORY", "")
         if token and repo:
             label_actors, _ = fetch_pr_audit_data(repo, ctx.number, token)
-            verified, errors = verify_override_labels(
-                {LABEL_ADMIN_OVERRIDE}, label_actors, maintainers
-            )
-            active = LABEL_ADMIN_OVERRIDE in verified
-            for err in errors:
-                print(f"::warning::{err}")
-            if active:
-                actor = label_actors.get(LABEL_ADMIN_OVERRIDE, "maintainer")
-                print(
-                    f"::notice::Verified {LABEL_ADMIN_OVERRIDE} applied by @{actor}; "
-                    "non-test checks may be overridden while tests remain mandatory."
+            if LABEL_ADMIN_OVERRIDE in label_actors:
+                verified, errors = verify_override_labels(
+                    {LABEL_ADMIN_OVERRIDE}, label_actors, maintainers
                 )
-        else:
+                active = LABEL_ADMIN_OVERRIDE in verified
+                for err in errors:
+                    print(f"::warning::{err}")
+                if active:
+                    actor = label_actors.get(LABEL_ADMIN_OVERRIDE, "maintainer")
+                    print(
+                        f"::notice::Verified {LABEL_ADMIN_OVERRIDE} applied by @{actor}; "
+                        "non-test checks may be overridden while tests remain mandatory."
+                    )
+        elif LABEL_ADMIN_OVERRIDE in ctx.labels:
             print(f"::warning::{LABEL_ADMIN_OVERRIDE} ignored: no GITHUB_TOKEN to verify actor.")
 
     value = "true" if active else "false"

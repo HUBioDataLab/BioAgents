@@ -642,6 +642,15 @@ def test_check_admin_override_mode_verifies_actor_and_writes_github_output(
     assert policy.main(["--check-admin-override"]) == 0
     assert "admin_override=false\n" in gh_out.read_text(encoding="utf-8")
 
+    # Label added AFTER push (absent from frozen event payload) -> still verified live.
+    event.write_text('{"pull_request": {"number": 7, "labels": []}}', encoding="utf-8")
+    gh_out.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        policy, "fetch_pr_audit_data", lambda r, n, t: ({"admin:override": "mert-ergun"}, [])
+    )
+    assert policy.main(["--check-admin-override"]) == 0
+    assert "admin_override=true\n" in gh_out.read_text(encoding="utf-8")
+
 
 def test_non_utf8_bytes_in_legacy_diff_do_not_crash_policy(
     policy: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
