@@ -243,7 +243,7 @@ def reference() -> str:
     for name in names():
         try:
             module = load(name)
-        except Exception as exc:  # a tool may have been edited by hand
+        except Exception as exc:  # a tool may have been edited by hand  # noqa: BLE001
             logger.warning("toolbox entry %s does not import: %s", name, exc)
             continue
         entries = [

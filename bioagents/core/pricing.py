@@ -73,7 +73,7 @@ def _from_litellm(model: str) -> Price | None:
         import litellm
 
         info = litellm.get_model_info(model)
-    except Exception:  # unmapped models raise; that is an answer, not an error
+    except Exception:  # unmapped models raise; that is an answer, not an error  # noqa: BLE001
         return None
     inp = info.get("input_cost_per_token")
     out = info.get("output_cost_per_token")
@@ -125,7 +125,7 @@ def _fetch_openrouter() -> dict[str, dict[str, str]] | None:
 
 
 def _openrouter_catalogue() -> dict[str, Price]:
-    global _catalogue
+    global _catalogue  # process-wide memo  # noqa: PLW0603
     if _catalogue is not None:
         return _catalogue
     raw = _read_cache()
@@ -149,7 +149,7 @@ def _openrouter_catalogue() -> dict[str, Price]:
 
 def forget_prices() -> None:
     """Drop the in-process catalogue. For tests."""
-    global _catalogue
+    global _catalogue  # process-wide memo  # noqa: PLW0603
     _catalogue = None
 
 

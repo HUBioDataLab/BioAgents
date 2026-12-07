@@ -39,15 +39,17 @@ TEXT_SUFFIXES = frozenset(
 
 
 def human_bytes(size: int) -> str:
+    scaled = float(size)
     for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024 or unit == "GB":
-            return f"{size:,.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} GB"
+        if scaled < 1024 or unit == "GB":
+            return f"{scaled:,.0f} {unit}" if unit == "B" else f"{scaled:.1f} {unit}"
+        scaled /= 1024.0
+    return f"{scaled:.1f} GB"
 
 
 def load_case(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))["results"][0]
+    case: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))["results"][0]
+    return case
 
 
 def find_artifacts(root: Path, case_id: str) -> Path | None:
@@ -83,8 +85,9 @@ def render_case(case: dict[str, Any], artifacts: Path | None, index: int) -> str
         if files:
             out.append("| file | size |")
             out.append("| --- | --- |")
-            for f in files:
-                out.append(f"| `{f.relative_to(artifacts)}` | {human_bytes(f.stat().st_size)} |")
+            out.extend(
+                f"| `{f.relative_to(artifacts)}` | {human_bytes(f.stat().st_size)} |" for f in files
+            )
             out.append(f"\nAll of them are in `files/{case['use_case_id']}/`.\n")
         else:
             out.append("_The directory exists but is empty._\n")
@@ -120,7 +123,7 @@ def scan_for_secrets(root: Path) -> list[Path]:
     return found
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="a run directory, e.g. runs/<dir>")
     parser.add_argument("--out", type=Path, required=True, help="where to write the bundle")

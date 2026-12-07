@@ -49,7 +49,7 @@ try:  # Installed as a package.
         encode,
     )
 except ImportError:  # Copied next to protocol.py inside an image.
-    from protocol import (  # type: ignore[no-redef]
+    from protocol import (  # type: ignore[no-redef,import-not-found]
         HEARTBEAT_INTERVAL_SEC,
         Frame,
         Op,
@@ -154,10 +154,10 @@ def install_routers() -> None:
     with _INSTALL_LOCK:
         if sys.stdout is not STDOUT_ROUTER:
             STDOUT_ROUTER._fallback = sys.stdout
-            sys.stdout = STDOUT_ROUTER  # type: ignore[assignment]
+            sys.stdout = STDOUT_ROUTER
         if sys.stderr is not STDERR_ROUTER:
             STDERR_ROUTER._fallback = sys.stderr
-            sys.stderr = STDERR_ROUTER  # type: ignore[assignment]
+            sys.stderr = STDERR_ROUTER
 
 
 def uninstall_routers() -> None:
@@ -207,7 +207,7 @@ class ReplSession:
                     value = self._run(code)
             except FinalAnswerException as final:
                 return {"type": Frame.RESULT, "status": Status.FINAL_ANSWER, "value": final.value}
-            except BaseException:
+            except BaseException:  # the agent's code may raise anything  # noqa: BLE001
                 return {
                     "type": Frame.RESULT,
                     "status": Status.ERROR,

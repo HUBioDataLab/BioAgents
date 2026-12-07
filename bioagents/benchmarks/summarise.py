@@ -71,8 +71,7 @@ def read_runs(root: Path) -> list[Row]:
     rows: list[Row] = []
     for path in sorted(root.glob("*/run.json")):
         payload = json.loads(path.read_text(encoding="utf-8"))
-        for result in payload.get("results", []):
-            rows.append(_row(result))
+        rows.extend(_row(result) for result in payload.get("results", []))
     return rows
 
 

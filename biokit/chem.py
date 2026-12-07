@@ -24,9 +24,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from rdkit import Chem, DataStructs, RDLogger
-from rdkit.Chem import QED, Crippen, Descriptors, Lipinski, rdFingerprintGenerator
+from rdkit import Chem, DataStructs
+from rdkit.Chem import QED, rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
+
+from biokit._rdkit import Crippen, Descriptors, Lipinski, RDLogger
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,7 +51,7 @@ def _sa_scorer() -> Any | None:
         contrib = str(Path(RDConfig.RDContribDir) / "SA_Score")
         if contrib not in sys.path:
             sys.path.append(contrib)
-        import sascorer
+        import sascorer  # type: ignore[import-not-found]  # put on sys.path above
     except ImportError:  # pragma: no cover - depends on the RDKit build
         logger.warning("SA_Score contrib not available; sa_score will be None")
         return None

@@ -38,7 +38,7 @@ TEXT_DELIVERABLE_SUFFIXES = frozenset({".json", ".csv", ".tsv"})
 INSPECT_LIMIT_BYTES = 1_048_576
 
 
-def _holds_a_result(path: Path, size: int) -> bool:
+def _holds_a_result(path: Path, size: int) -> bool:  # noqa: PLR0911
     """Whether a file that exists also contains something.
 
     ``{}`` is two bytes, so a byte floor cannot tell an empty result from a

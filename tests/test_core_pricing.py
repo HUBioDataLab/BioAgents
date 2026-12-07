@@ -93,7 +93,7 @@ def test_a_catalogue_entry_without_a_cache_rate_falls_back_to_the_input_rate(
 
 def test_an_unpriceable_model_is_none_not_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pricing, "_from_litellm", lambda model: None)
-    monkeypatch.setattr(pricing, "_read_cache", lambda: {})
+    monkeypatch.setattr(pricing, "_read_cache", dict)
     assert pricing.price_for("something/private") is None
     assert pricing.cost_usd("something/private", 1000, 1000) is None
 

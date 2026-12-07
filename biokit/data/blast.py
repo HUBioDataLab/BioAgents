@@ -117,7 +117,7 @@ NUCLEOTIDE_ALPHABET = frozenset("ACGTURYKMSWBDHVN-")
 #
 #     <!--QBlastInfoBegin
 #          RID = 1PPVAAPJ016
-#          RTOE = 27
+#          RTOE = 27  # noqa: ERA001
 #     QBlastInfoEnd
 #     -->
 #
@@ -565,7 +565,7 @@ class Blast:
                 # nothing else; advice left behind a method it has to think
                 # to call is advice it does not get, and the mistake that
                 # follows -- resubmitting -- costs a second queue wait.
-                print(current.resume_hint())
+                print(current.resume_hint())  # noqa: T201
                 return current
 
             self._sleep(delay)

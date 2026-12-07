@@ -204,7 +204,7 @@ class ReplClient:
             if frame.get("type") == Frame.RESULT:
                 return
 
-    def execute(
+    def execute(  # noqa: C901
         self,
         code: str,
         *,

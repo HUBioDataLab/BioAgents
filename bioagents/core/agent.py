@@ -430,7 +430,7 @@ class CodeAgent:
 
         return [Message("system", system), Message("user", "\n\n".join(parts))]
 
-    def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:
+    def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:  # noqa: C901
         """Work the node until it calls final_answer, or the caps are hit."""
         started = time.monotonic()
         # Wall-clock as well, because deliverables are judged by file mtime
@@ -477,7 +477,7 @@ class CodeAgent:
             cell_started = time.monotonic()
             try:
                 result = self.sandbox.execute(code, budget=self._cell_budget(remaining))
-            except Exception as exc:  # a sandbox may raise anything
+            except Exception as exc:  # a sandbox may raise anything  # noqa: BLE001
                 # Not the end of the node. The exception used to travel to
                 # the scheduler, which failed the node outright, so a cell
                 # killed on the deadline threw away everything the agent
@@ -746,7 +746,7 @@ def report_container_output(sandbox: Sandbox, node_id: str) -> None:
         return
     try:
         tail = logs(tail=CONTAINER_LOG_LINES)
-    except Exception as exc:  # never let a diagnostic fail a run
+    except Exception as exc:  # never let a diagnostic fail a run  # noqa: BLE001
         logger.debug("could not read the container's output for %s: %s", node_id, exc)
         return
     if tail and tail.strip():

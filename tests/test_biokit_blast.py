@@ -646,7 +646,7 @@ def test_a_definition_without_a_species_bracket_yields_no_organism() -> None:
 
 
 def test_query_coverage_is_measured_against_the_declared_query_length() -> None:
-    # (102 - 10 + 1) / 372
+    # Aligned 93 of 372 residues: (102 - 10 + 1) / 372.
     assert parse_hits(_REPORT)[1].query_coverage == 25.0
 
 
