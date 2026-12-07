@@ -352,44 +352,52 @@ Seven tasks, scored on deliverables that exist on disk rather than on prose
 that sounds finished. Both systems run the same model through OpenRouter
 (`z-ai/glm-5.3-flash`), so wall clock and dollars compare directly:
 
-| Task | v1 | OpenCode | v2 | OpenCode $ | v2 $ |
-| --- | --- | --- | --- | --- | --- |
-| 1. 4GV1 ligand RMSD | partial, 1787 s | complete, 502 s | incomplete, 3316 s | $0.0847 | **$0.0109** |
-| 2. AKT1 docking | partial, 3033 s | complete, 1598 s | **complete, 624 s** | $0.1447 | **≤$0.0348** |
-| 3. MPXV target selection | timeout, 3622 s | complete, 22775 s | incomplete, 3634 s | $0.2987 | **$0.0272** |
-| 4. CDK2 ESM-1b scan | complete, 3308 s | complete, 263 s | **complete, 646 s** | **$0.0397** | $0.0491 |
-| 5. Capivasertib analogues | timeout, 3609 s | complete, 3155 s | **complete, 126 s** | $0.2448 | **≤$0.0195** |
-| 6. BBBP classification | complete, 474 s | complete, 195 s | **complete, 173 s** | $0.0290 | **≤$0.0101** |
-| 7. ESOL regression | complete, 1144 s | complete, 152 s | **complete, 85 s** | $0.0242 | **≤$0.0046** |
-| **All seven** | | | | **$0.8658** | **$0.1562** |
+| Task | OpenCode | v5 | OpenCode $ | v5 $ |
+| --- | --- | --- | --- | --- |
+| 1. 4GV1 ligand RMSD | complete, 502 s | complete, 272 s | $0.0847 | **$0.0269** |
+| 2. AKT1 docking | complete, 1598 s | complete, 2350 s | **$0.1447** | $0.3181 |
+| 3. MPXV target selection | complete, 22775 s | **complete, 2565 s** | $0.2987 | **$0.0746** |
+| 4. CDK2 ESM-1b scan | complete, 263 s | complete, 361 s | **$0.0397** | $0.0572 |
+| 5. Capivasertib analogues | complete, 3155 s | **complete, 379 s** | $0.2448 | **$0.0483** |
+| 6. BBBP classification | complete, 195 s | **complete, 147 s** | $0.0290 | **$0.0241** |
+| 7. ESOL regression | complete, 152 s | **complete, 105 s** | $0.0242 | **$0.0122** |
+| **All seven** | **28,440 s** | **6,179 s** | **$0.8658** | **$0.5613** |
 
-Five complete, two incomplete, and the whole suite costs **5.5× less** than
-OpenCode — on the same model, with OpenCode's own prompt-cache discount
-applied to the 16.3M cached tokens its records show. A `≤` marks an upper
-bound: those four runs predate cost tracking, so every input token is priced
-as fresh. Tasks 1, 3 and 4 were measured on the GPU; the rest need none.
-Regenerate any of it with `bioagents-table runs/<dir>`.
+Seven of seven, for the first time: **4.6× faster and 1.5× cheaper** than
+OpenCode on the same model, with OpenCode's own prompt-cache discount applied
+to the 16.3M cached tokens its records show. Earlier revisions are in `runs/`
+— v1 finished four, v2 five for $0.1562, v4 six. v2 remains the cheapest run
+and the least complete, which is the trade the later work spent money to
+reverse. Regenerate any of it with `bioagents-table runs/<dir>`.
 
-Where it wins, it wins on both axes at once: task 5 is 25× faster and 12×
-cheaper, task 3 costs a ninth of OpenCode's. Where it loses:
+Two things that number does not say:
 
-- **Tasks 1 and 3** are an external service inside a one-hour cap. Task 1
-  waits on Boltz-2 co-folding (now real — see [GPUs](#gpus) — but it does not
-  finish in the budget); task 3 waits on an NCBI BLAST queue that cost
-  OpenCode 6.3 hours. OpenCode had no cap and reached a hosted co-folding
-  API. Both now report what they did achieve and name the files, rather
-  than dying silent with partial output on disk.
-- **Task 4** is 2.5× slower and slightly dearer. It is also the one the
-  rewrite rescued: it failed outright until agents were told how many turns
-  they had.
+- **The hardware is not matched.** OpenCode's runs were recorded on a slower
+  machine, so the margin on the tool-bound tasks — 3 and 5, where the clock
+  is mostly waiting — reads better than it is. The token and dollar columns
+  are the fair comparison; the seconds are indicative.
+- **Task 1 completed with a wrong number.** It reported a 24.0 A ligand RMSD
+  for a pose about 1 A out, because the predicted complex and the crystal
+  were measured in different coordinate frames without superposing first.
+  The harness scores deliverables, not plausibility, so it passed. `pose_rmsd`
+  now refuses that comparison outright; by a scientific standard this run is
+  six of seven, and it is recorded here as such.
 
-Science, where both finished: v2's scaffold-split ESOL RMSE is 1.957 against
-OpenCode's 1.846, its random-split RMSE 1.243 against 1.358; BBBP scaffold
-AUROC 0.845 against 0.853. Comparable, not dominant.
+Where it wins it wins on both axes: task 5 is 8× faster and 5× cheaper, task
+3 is 9× faster and a quarter of the cost — and task 3 is the one that failed
+outright a revision ago, by waiting out an NCBI BLAST queue that NCBI itself
+estimated at six hours. It now reports that failure and computes the
+conservation another way, labelled as the substitute it is. Task 2 is where
+it loses: 2.2× OpenCode's cost, and a quarter of that went to a node whose
+REPL session died and which spent eleven cells writing to it.
 
-Tokens are the clearest margin: 1.0M across the suite against OpenCode's
-18.3M, every call counted on both sides. Records of every run are kept under
-`runs/`.
+Science, on the two tasks with a ground truth: ESOL scaffold-split RMSE
+1.757 against OpenCode's 1.846, random-split 1.264 against 1.358; BBBP
+scaffold AUROC 0.917 against 0.853. Better on all three, which earlier
+revisions were not.
+
+Tokens: 3.8M across the suite against OpenCode's 18.3M, every call counted on
+both sides. Records of every run are kept under `runs/`.
 
 ## Development
 
