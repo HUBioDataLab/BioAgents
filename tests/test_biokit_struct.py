@@ -646,6 +646,29 @@ def test_centroid_and_bounding_box_refuse_molecules_without_3d_coordinates() -> 
         struct.bounding_box(flat)
 
 
+def test_centroid_averages_each_heavy_atom_axis_independently() -> None:
+    """centroid() must return the 3-D per-axis mean of heavy atoms only."""
+    # Arrange: 3 heavy atoms with distinct x/y/z scales plus an explicit H far away.
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    conf = Chem.Conformer(mol.GetNumAtoms())
+    heavy_coords = [(1.0, 10.0, 100.0), (3.0, 20.0, 200.0), (5.0, 30.0, 300.0)]
+    heavy_idx = 0
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 1:
+            conf.SetAtomPosition(atom.GetIdx(), (999.0, 999.0, 999.0))
+        else:
+            conf.SetAtomPosition(atom.GetIdx(), heavy_coords[heavy_idx])
+            heavy_idx += 1
+    mol.AddConformer(conf, assignId=True)
+
+    # Act
+    centre = struct.centroid(mol)
+
+    # Assert
+    assert centre.shape == (3,)
+    assert centre == pytest.approx([3.0, 20.0, 200.0])
+
+
 def test_contacts_ignores_non_atom_non_standard_corrupt_lines_and_keeps_nearest_atom() -> None:
     """contacts() must report one entry per standard residue using its closest
     atom, even when a later atom in the same residue is farther away."""
