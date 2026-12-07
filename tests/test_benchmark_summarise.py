@@ -89,12 +89,16 @@ def test_an_unpriced_run_is_named_not_shown_as_free() -> None:
     assert "$0.0000" not in table
 
 
-def test_an_estimate_is_marked_as_an_upper_bound() -> None:
+def test_an_estimate_is_marked_as_an_upper_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a recorded cache split every input token is priced as fresh.
 
     A bound rendered as a measurement is exactly the number that ends up
     quoted in a README and cannot be defended later.
     """
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     table = render([_row(input_tokens=1_000_000, output_tokens=0)], estimate_with=MODEL)
     assert "≤$" in table
 
@@ -105,7 +109,11 @@ def test_a_measured_cost_is_not_marked_as_an_estimate() -> None:
     assert "≤$0.0123" not in table
 
 
-def test_the_total_is_bounded_when_any_row_was_estimated() -> None:
+def test_the_total_is_bounded_when_any_row_was_estimated(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     rows = [_row(cost_usd=0.01, input_tokens=1), _row(input_tokens=1_000_000)]
     assert "≤$" in render(rows, estimate_with=MODEL).splitlines()[-1]
 
