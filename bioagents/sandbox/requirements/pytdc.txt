@@ -9,7 +9,7 @@ rdkit==2023.9.6
 transformers==4.50.3
 accelerate==0.33.0
 # datasets<2.20 still uses PyExtensionType, removed in newer PyArrow releases.
-pyarrow==17.0.0
+pyarrow==23.0.1
 fuzzywuzzy==0.18.0
 python-Levenshtein==0.27.5
 setuptools==80.9.0
