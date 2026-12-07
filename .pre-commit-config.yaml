@@ -18,6 +18,17 @@ repos:
       - id: check-docstring-first
       - id: debug-statements
 
+  # The workflows are code too: a typo in one turns a gate off silently.
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-dependabot
+
   # Ruff - Fast Python linter and formatter (replaces black, isort, flake8, etc.)
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.10

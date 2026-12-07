@@ -1,0 +1,37 @@
+# The rules a pull request meets before review: size, a test with every code
+# change, no quiet edits to the gates, a reason beside every suppression, a
+# conventional title. See scripts/ci/pr_policy.py.
+#
+# Separate from ci.yml because it reruns when a label or the title changes,
+# which must not re-run the whole test suite. Branch protection requires its
+# `policy` check as well as ci.yml's `gate`.
+name: PR policy
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.11"
+      # The policy script reads the PR's title and labels from the event, and
+      # the diff from git. It imports only the standard library, so no sync.
+      - name: Check the pull request against the policy
+        run: uv run --no-project --python 3.12 scripts/ci/pr_policy.py --base origin/${{ github.base_ref }}

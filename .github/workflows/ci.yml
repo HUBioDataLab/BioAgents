@@ -1,88 +1,154 @@
-name: CI Quality Gate
+# The merge gate.
+#
+# Branch protection requires one check from this file: `gate`. It passes only
+# when every job above it passed, so adding a job here is enough to make it
+# required, and no job can be skipped on the way to green by accident.
+#
+# Everything a job runs is also a `make` target, so a red job is reproducible
+# on a laptop with the same command (see DEVELOPMENT.md).
+name: CI
 
 on:
-  push:
-    branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_FROZEN: "1"
+  UV_VERSION: "0.10.11"
+  FORCE_COLOR: "1"
 
 jobs:
-  quality-check:
+  lint:
+    name: Lint and format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "latest"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # The CUDA torch wheels (cu130 + nvidia-* libs) are unpacked twice during
-      # `uv sync` (uv cache mount + venv copy), which overflows the ~14 GB free
-      # on a stock ubuntu-latest runner with "No space left on device".
-      # Drop the preinstalled toolchains this job never uses (~25 GB).
-      - name: Free runner disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
-            /usr/local/share/powershell /usr/share/swift
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Install dependencies
-        run: uv sync --frozen --all-groups
-
-      - name: Cache pre-commit environments
-        uses: actions/cache@v4
+          version: ${{ env.UV_VERSION }}
+      - name: The lockfile matches pyproject.toml
+        run: uv lock --check
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-          restore-keys: |
-            pre-commit-${{ runner.os }}-
+      # mypy needs the full environment and runs in the test job instead;
+      # uv-sync-check is the lock check above.
+      - name: pre-commit (ruff, ruff-format, bandit, file hygiene)
+        env:
+          SKIP: mypy,uv-sync-check
+        run: uvx --from pre-commit==4.4.0 pre-commit run --all-files --show-diff-on-failure
 
-      - name: Run pre-commit hooks (Linting)
-        run: uv run pre-commit run --all-files
-
-      # The suite is offline by default: tests needing a container, a model or
-      # the network are gated behind --runintegration, --runslow and --runlive.
-      - name: Run tests with coverage
-        run: uv run pytest --cov-report=xml
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@v4
-        with:
-          file: coverage.xml
-          fail_ci_if_error: false
-        continue-on-error: true
-
-  sandbox-image:
+  audit:
+    name: Dependency audit
     runs-on: ubuntu-latest
-    needs: quality-check
+    timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Audits the lock, not an installed environment, so it needs no 10 GB
+      # of CUDA wheels. torch comes from PyTorch's own index and cannot be
+      # audited against PyPI's advisories; it is listed as skipped.
+      - name: Known vulnerabilities in locked dependencies
+        run: |
+          uv export --all-groups --no-hashes --no-emit-project -o requirements.txt
+          uvx pip-audit==2.10.1 -r requirements.txt --disable-pip --no-deps --progress-spinner off
 
+  test:
+    name: Types, architecture, tests, coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # diff-cover compares against the base branch
+
+      # The CUDA torch wheels are unpacked twice during `uv sync` (cache and
+      # venv), which overflows the ~14 GB free on a stock runner. Drop the
+      # preinstalled toolchains this job never uses (~25 GB).
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
             /usr/local/share/powershell /usr/share/swift
           sudo docker image prune --all --force
+          df -h /
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install dependencies
+        run: uv sync --all-groups
 
+      - name: mypy (strict)
+        run: uv run mypy
+
+      - name: Architecture contracts
+        run: uv run lint-imports
+
+      # Offline by default: tests needing a container, a model or the network
+      # are gated behind --runintegration, --runlive, --runslow and --rune2e.
+      # Coverage fails below the floor in pyproject.toml.
+      - name: Tests (random order, no network, branch coverage floor)
+        run: uv run pytest --cov-report=xml --junitxml=junit.xml
+
+      # A second, independently shuffled pass. A test that passes only after
+      # some other test has run fails one of the two.
+      - name: Tests again, in another order
+        run: uv run pytest --no-cov -q
+
+      # The floor guards the whole; this guards the change. New and modified
+      # lines need 90% coverage whatever the total is.
+      - name: Coverage of the lines this PR changes
+        if: github.event_name == 'pull_request'
+        run: |
+          uv run diff-cover coverage.xml \
+            --compare-branch=origin/${{ github.base_ref }} \
+            --fail-under=90 \
+            --markdown-report=diff-cover.md
+          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            coverage.xml
+            junit.xml
+            diff-cover.md
+          if-no-files-found: ignore
+
+  sandbox-image:
+    name: Sandbox image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # This is the image agents execute code in. If it stops building, every
-      # run stops working, so it is built on every change rather than on main.
+      # run stops working, so it is built on every change. The build itself
+      # checks that biokit imports and matches the checked-in API reference.
       - name: Build the sandbox image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/coder.Dockerfile
@@ -90,3 +156,17 @@ jobs:
           tags: bioagents-sandbox:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  gate:
+    name: gate
+    if: always()
+    needs: [lint, audit, test, sandbox-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every required job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null

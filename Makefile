@@ -1,4 +1,4 @@
-.PHONY: help install dev format lint type-check security test test-cov bench sandbox-image hooks clean all
+.PHONY: help install dev format lint type-check arch security audit test test-cov policy check bench sandbox-image hooks clean all
 
 help:  ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -13,20 +13,34 @@ format:  ## Format and autofix
 	uv run ruff format .
 	uv run ruff check --fix .
 
-lint:  ## Lint
-	uv run ruff check .
+lint:  ## Lint, format check and every pre-commit hook (what CI's lint job runs)
+	uv lock --check
+	uv run pre-commit run --all-files
 
-type-check:  ## Type-check both packages
-	uv run mypy bioagents biokit
+type-check:  ## mypy, strict, over bioagents, biokit and scripts
+	uv run mypy
+
+arch:  ## Check the import-layer contracts in pyproject.toml
+	uv run lint-imports
 
 security:  ## Static security analysis
-	uv run bandit -r bioagents biokit -c pyproject.toml
+	uv run bandit -r bioagents biokit scripts -c pyproject.toml
+
+audit:  ## Known vulnerabilities in the locked dependencies
+	uv export --frozen --all-groups --no-hashes --no-emit-project -o .audit-requirements.txt
+	uv run pip-audit -r .audit-requirements.txt --disable-pip --no-deps; status=$$?; rm -f .audit-requirements.txt; exit $$status
 
 test:  ## Run the test suite
 	uv run pytest
 
 test-cov:  ## Run the suite and write an HTML coverage report
 	uv run pytest --cov-report=html
+
+BASE ?= origin/main
+policy:  ## The PR policy against BASE (make policy BASE=origin/main TITLE="fix: ...")
+	uv run python scripts/ci/pr_policy.py --base $(BASE) $(if $(TITLE),--title "$(TITLE)",)
+
+check: lint type-check arch audit test  ## Everything CI's gate requires, except the image build
 
 sandbox-image:  ## Build the image agents execute code in
 	docker build -f docker/coder.Dockerfile -t bioagents-sandbox .
@@ -42,4 +56,4 @@ clean:  ## Remove caches and coverage output
 	find . -type d -name "__pycache__" -not -path "./.venv/*" -exec rm -rf {} +
 	find . -type f -name "*.pyc" -not -path "./.venv/*" -delete
 
-all: format lint type-check security test  ## Run every check
+all: format check  ## Format, then run every check

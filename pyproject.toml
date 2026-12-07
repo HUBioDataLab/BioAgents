@@ -97,6 +97,7 @@ dev = [
     "pytest-socket>=0.8.1",
     "import-linter>=2.17",
     "pip-audit>=2.10.1",
+    "diff-cover>=12.0.0",
 ]
 
 [tool.ruff]
