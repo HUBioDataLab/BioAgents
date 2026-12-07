@@ -17,6 +17,11 @@ DEFAULT_PORT = 8000
 #: Loopback by default. The app has no authentication of its own, and a run it
 #: accepts executes code in a container with the host's API keys.
 DEFAULT_HOST = "127.0.0.1"
+#: uvicorn's websocket implementation. Left at "auto" it picks the one built
+#: on ``websockets.legacy``, which websockets deprecated in 14.0 and will
+#: remove; the day it goes, the UI's socket stops connecting. The sans-io
+#: implementation is the maintained one and speaks the same protocol.
+WS_PROTOCOL = "websockets-sansio"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         host=args.host,
         port=args.port,
         log_level=args.log_level,
+        ws=WS_PROTOCOL,
     )
     return 0
 
