@@ -389,10 +389,8 @@ def test_a_skip_is_announced() -> None:
     failed = [p for k, p in events if k == "node_failed"]
     assert failed == [{"node_id": "structure", "detail": "structure blew up"}]
     retries = [p for k, p in events if k == "node_retry"]
-    assert retries == [
-        {"node_id": "structure", "attempt": 1, "reason": "structure blew up"},
-        {"node_id": "structure", "attempt": 2, "reason": "structure blew up"},
-    ]
+    # Two attempts total -> exactly one retry, announced when attempt 2 starts.
+    assert retries == [{"node_id": "structure", "attempt": 2, "reason": "structure blew up"}]
     skipped = [p for k, p in events if k == "node_skipped"]
     assert skipped == [
         {"node_id": "dock", "reason": "blocked by structure"},

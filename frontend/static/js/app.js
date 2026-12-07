@@ -1050,7 +1050,7 @@ function addSteeringBanner(steeringText) {
                 <div class="bg-amber-900/20 border border-amber-600/30 text-amber-100 px-4 py-2.5 rounded-2xl rounded-tl-none text-sm">
                     <div class="flex items-center gap-2 mb-1">
                         <span class="text-[10px] font-bold text-amber-400 uppercase tracking-wider">Steering</span>
-                        <span class="steering-status text-[10px] text-amber-500/70 italic">sending...</span>
+                        <span data-testid="steering-status" class="steering-status text-[10px] text-amber-500/70 italic">sending...</span>
                     </div>
                     <p class="whitespace-pre-wrap text-amber-50">${escapeHtml(steeringText)}</p>
                 </div>
@@ -1143,7 +1143,7 @@ function renderAssistantMessage(message) {
     }
 
     const html = `
-        <div class="flex gap-3 animate-fadeIn">
+        <div class="flex gap-3 animate-fadeIn" data-testid="message" data-agent="${escapeHtml(message.agent || '')}">
             <div class="h-8 w-8 rounded-full ${colorClass.bg} flex-shrink-0 flex items-center justify-center border ${colorClass.border} shadow-lg">
                 <span class="material-symbols-outlined ${colorClass.text} text-[16px]">${agent.icon}</span>
             </div>
@@ -1394,7 +1394,7 @@ function renderArtifacts() {
         artifacts.forEach((artifact, idx) => {
             const globalIndex = state.artifacts.indexOf(artifact);
             html += `
-                <div class="artifact-item flex items-center gap-3 p-2.5 rounded-lg bg-surface-dark/80 border border-border-subtle-inv hover:border-primary/30 transition-all group cursor-pointer" data-index="${globalIndex}">
+                <div class="artifact-item flex items-center gap-3 p-2.5 rounded-lg bg-surface-dark/80 border border-border-subtle-inv hover:border-primary/30 transition-all group cursor-pointer" data-index="${globalIndex}" data-testid="artifact" data-name="${escapeHtml(artifact.name)}">
                     <div class="h-9 w-9 rounded-lg ${iconInfo.bg} ${iconInfo.text} flex items-center justify-center border ${iconInfo.border} flex-shrink-0">
                         <span class="material-symbols-outlined text-[18px]">${iconInfo.icon}</span>
                     </div>
@@ -1536,6 +1536,7 @@ async function loadStructureArtifact(artifact) {
 function showArtifactPreviewModal(artifact) {
     const modal = document.createElement('div');
     modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4';
+    modal.dataset.testid = 'artifact-preview';
 
     // Determine icon and color based on type
     const typeConfig = {
@@ -2906,6 +2907,8 @@ function showToast(message, type = 'info') {
     const toast = document.createElement('div');
     toast.className = `flex items-center gap-3 px-4 py-3 rounded-lg border ${colors[type]} text-sm font-medium shadow-lg backdrop-blur-sm`;
     toast.style.animation = 'slideIn 0.3s ease-out';
+    toast.dataset.testid = 'toast';
+    toast.dataset.kind = type;
     toast.innerHTML = `
         <span class="material-symbols-outlined text-[18px]">${icons[type]}</span>
         <span class="flex-1">${escapeHtml(message)}</span>

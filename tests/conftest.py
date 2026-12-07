@@ -21,6 +21,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "integration: needs a real container or a real model")
     config.addinivalue_line("markers", "live: calls an external service over the network")
     config.addinivalue_line("markers", "slow: takes long enough to notice")
+    config.addinivalue_line(
+        "markers",
+        "e2e: drives the whole system -- server, scheduler, a real sandbox container, "
+        "a browser -- with a scripted model in place of the provider",
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -39,12 +44,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--runlive", action="store_true", default=False, help="run tests that hit the network"
     )
+    parser.addoption(
+        "--rune2e",
+        action="store_true",
+        default=False,
+        help="run the end-to-end tests (needs Docker, the sandbox image and Chromium)",
+    )
 
 
 _GATES = (
     ("slow", "--runslow"),
     ("integration", "--runintegration"),
     ("live", "--runlive"),
+    ("e2e", "--rune2e"),
 )
 
 
