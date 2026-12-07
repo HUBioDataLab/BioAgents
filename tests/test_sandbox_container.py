@@ -594,3 +594,29 @@ def test_alive_returns_false_when_repl_ping_raises_repl_error(
     # Act / Assert
     assert box.alive() is False
     box.close()
+
+
+def test_host_config_clamps_nano_cpus_to_host_cpu_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Docker refuses nano_cpus above the host's core count (HTTP 400 on 2-CPU runners)."""
+    # Fewer host CPUs than requested -> clamped to host count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: 2)
+    cfg_small = SandboxConfig(
+        cpu_count=4.0, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_small["nano_cpus"] == 2_000_000_000
+
+    # More host CPUs than requested -> keeps requested cpu_count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: 8)
+    cfg_large = SandboxConfig(
+        cpu_count=4.0, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_large["nano_cpus"] == 4_000_000_000
+
+    # Unknown host CPU count -> falls back to requested cpu_count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: None)
+    cfg_unknown = SandboxConfig(
+        cpu_count=3.5, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_unknown["nano_cpus"] == 3_500_000_000
