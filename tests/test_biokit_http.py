@@ -191,7 +191,8 @@ def test_a_malformed_retry_after_falls_back_to_backoff(monkeypatch: Any) -> None
     HttpClient._sleep_before_retry(attempt=1, retry_after="soon", deadline=float("inf"))
 
     # Assert
-    assert slept and 0 < slept[0] <= 30
+    assert slept
+    assert 0 < slept[0] <= 30
 
 
 def test_backoff_never_sleeps_past_the_deadline(monkeypatch: Any) -> None:
@@ -205,7 +206,8 @@ def test_backoff_never_sleeps_past_the_deadline(monkeypatch: Any) -> None:
     )
 
     # Assert
-    assert slept and slept[0] <= 1.0
+    assert slept
+    assert slept[0] <= 1.0
 
 
 def test_an_expired_deadline_sleeps_not_at_all(monkeypatch: Any) -> None:

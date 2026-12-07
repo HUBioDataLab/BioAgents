@@ -92,6 +92,14 @@ dev = [
     "types-requests>=2.33.0.20260408",
     "types-pyyaml>=6.0.12.20260408",
     "types-docker>=7.1.0,<7.2",
+    "pytest-randomly>=5.1.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-socket>=0.8.1",
+    "import-linter>=2.17",
+    "pip-audit>=2.10.1",
+    "diff-cover>=12.0.0",
+    "mutmut>=3.10.0",
+    "pytest-playwright>=0.10.0",
 ]
 
 [tool.ruff]
@@ -114,17 +122,59 @@ select = [
     "SIM",    # flake8-simplify
     "TCH",    # flake8-type-checking
     "PTH",    # flake8-use-pathlib
-    "RUF",    # ruff-specific rules
+    "RUF",    # ruff-specific rules, RUF100 among them: a noqa that no longer
+              # suppresses anything is an error
+    # What follows is aimed at the shortcuts generated code takes: swallowing
+    # every exception, printing instead of logging, leaving commented-out
+    # code, silencing a checker wholesale, and letting one function absorb
+    # the whole feature.
+    "BLE",    # blind except: say what you catch, or say why you catch it all
+    "T20",    # print outside the CLIs
+    "ERA",    # commented-out code
+    "PGH",    # blanket `# noqa` / `# type: ignore` without a code
+    "C90",    # cyclomatic complexity
+    "PLR0911", "PLR0912", "PLR0915",  # returns, branches, statements per function
+    "PLW",    # pylint warnings (global statements, loop variable reuse, ...)
+    "PLE",    # pylint errors
+    "N",      # pep8 naming
+    "PERF",   # performance anti-patterns
+    "PIE",    # unnecessary constructs
+    "RET",    # return consistency
+    "RSE",    # raise consistency
+    "DTZ",    # naive datetimes
+    "A",      # shadowing builtins
+    "ASYNC",  # blocking calls inside async functions
+    "LOG", "G",  # logging misuse
+    "TID",    # banned and relative imports
+    "ISC",    # implicit string concatenation
+    "FURB",   # refurb
+    "PT",     # pytest style
 ]
 ignore = [
     "E501",   # line too long (handled by formatter)
     "B008",   # do not perform function calls in argument defaults
     "B905",   # zip without explicit strict parameter
+    "N818",   # exception names are chosen for what they mean, not suffixed
+    "ISC001", # conflicts with the formatter
 ]
+
+[tool.ruff.lint.mccabe]
+# Existing functions above this carry a `noqa: C901`; they are debt to pay
+# down, not precedent to follow.
+max-complexity = 10
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # unused imports in __init__.py
-"tests/**/*.py" = ["ARG", "S101"]  # allow unused args and asserts in tests
+"tests/**/*.py" = ["ARG", "S101", "PLR"]
+# Command-line entry points: printing is their interface.
+"bioagents/benchmarks/cli.py" = ["T20"]
+"bioagents/benchmarks/summarise.py" = ["T20"]
+"bioagents/core/reference.py" = ["T20"]
+"bioagents/sandbox/repl/server.py" = ["T20"]
+"scripts/**/*.py" = ["T20"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -138,16 +188,15 @@ skips = ["B101"]  # allow asserts
 
 [tool.mypy]
 python_version = "3.12"
-warn_return_any = true
+files = ["bioagents", "biokit", "scripts"]
+# Strict, which is every check mypy has short of warn_unreachable. That one is
+# left off because rdkit-stubs declare MolFromSmiles as never returning None,
+# so it reports the None check every parser needs as dead code.
+strict = true
 warn_unused_configs = true
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-check_untyped_defs = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_no_return = true
-strict_equality = true
+# These libraries ship no annotations. Calling them is not a typing error in
+# this code; anything they return is Any and is checked where it is used.
+untyped_calls_exclude = ["Bio", "rdkit", "transformers"]
 
 [[tool.mypy.overrides]]
 module = [
@@ -163,11 +212,13 @@ module = [
 ]
 ignore_missing_imports = true
 
-# NOTE: RDKit has no py.typed and builds much of its API dynamically at import time
-# (Descriptors.MolWt and friends), so a local mypy run that can see the real package
-# reports those attributes as missing. Per-module follow_imports does not suppress it.
-# The pre-commit hook runs mypy in an isolated env where RDKit is absent, so RDKit
-# symbols resolve to Any there and the gate is unaffected.
+[[tool.mypy.overrides]]
+# litellm re-exports its API from submodules without __all__.
+module = ["litellm", "litellm.*"]
+implicit_reexport = true
+
+# RDKit's dynamically built modules (Descriptors, AllChem, ...) are typed as Any
+# in biokit/_rdkit.py; its shipped stubs describe only part of them.
 
 # A pytest.ini used to sit beside this file and win, which made every setting
 # below dead text. The markers now live in tests/conftest.py, next to the
@@ -175,11 +226,118 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# The suite is the gate a change has to pass, so it is configured to refuse
+# rather than to forgive:
+#   --strict-markers/--strict-config  a typo in a marker or an option fails
+#   -p randomly                        order is shuffled every run (the seed is
+#                                      printed; rerun with -p randomly -p "randomly_seed=N")
+#                                      so a test that passes only after another one fails
+#   --disable-socket                   a unit test that reaches the network fails
+#                                      instead of quietly depending on it; loopback
+#                                      stays open for the in-process servers
+#   timeout                            a hung test fails after 60 s instead of
+#                                      hanging CI for six hours
+#   filterwarnings = error             a deprecation is fixed when it appears,
+#                                      not when the dependency removes the API
+#   xfail_strict                       an xfail that starts passing must be removed
 addopts = [
     "--strict-markers",
+    "--strict-config",
     "--tb=short",
     "-ra",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
     "--cov=bioagents",
     "--cov=biokit",
-    "--cov-report=term-missing",
+    "--cov-report=term-missing:skip-covered",
+]
+timeout = 60
+xfail_strict = true
+filterwarnings = [
+    "error",
+    # fastapi.testclient re-exports starlette's, which warns at import about
+    # its own transport. Nothing here can act on it.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+    # anyio's pytest plugin, on the last anyio that supports Python 3.12.
+    "ignore:_pytest.python.CallSpec2 has been renamed:pytest.PytestRemovedIn10Warning",
+    # pytest-base-url (pulled in by pytest-playwright) defines base_url on a plugin class.
+    "ignore:Session-scoped fixtures defined as instance methods are deprecated:pytest.PytestRemovedIn10Warning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["bioagents", "biokit"]
+
+[tool.coverage.report]
+# The floor only rises. Lower it and the PR has to say why in its description.
+fail_under = 95
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+    "@overload",
+    "\\.\\.\\.$",
+]
+
+# Architecture, enforced. `uv run lint-imports` fails the build when a change
+# reaches across a boundary, which is the first thing a large generated change
+# tends to do: import whatever is nearest instead of what belongs.
+[tool.importlinter]
+root_packages = ["bioagents", "biokit"]
+
+[[tool.importlinter.contracts]]
+name = "Entry points sit on the runtime, which sits on the sandbox"
+type = "layers"
+layers = [
+    "bioagents.server | bioagents.benchmarks",
+    "bioagents.core",
+    "bioagents.sandbox",
+]
+
+[[tool.importlinter.contracts]]
+name = "biokit stands alone: it is copied into the sandbox without bioagents"
+type = "forbidden"
+source_modules = ["biokit"]
+forbidden_modules = ["bioagents"]
+
+[[tool.importlinter.contracts]]
+name = "The in-container REPL depends on nothing of the host's"
+type = "forbidden"
+source_modules = ["bioagents.sandbox.repl.server", "bioagents.sandbox.repl.protocol"]
+forbidden_modules = ["bioagents.core", "bioagents.server", "bioagents.benchmarks", "biokit"]
+
+[tool.mutmut]
+source_paths = ["bioagents", "biokit"]
+also_copy = ["docker", "frontend", "use_cases", "pyproject.toml"]
+only_mutate = ["bioagents/core/*.py"]
+do_not_mutate = ["**/__init__.py"]
+pytest_add_cli_args = [
+    "--no-cov",
+    "-p",
+    "no:randomly",
+    # mutmut trampolines rewrite biokit signatures and duplicate mutated function
+    # bodies on disk, tripping these two static source/signature snapshot tests
+    # (both are still enforced on every normal pytest run).
+    "-k",
+    "not test_the_checked_in_reference_matches_the_live_library and not test_a_browser_run_does_not_get_the_benchmark_s_patience",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_core_agent.py",
+    "tests/test_core_blackboard.py",
+    "tests/test_core_dataflow.py",
+    "tests/test_core_env.py",
+    "tests/test_core_llm.py",
+    "tests/test_core_plan.py",
+    "tests/test_core_planner.py",
+    "tests/test_core_pricing.py",
+    "tests/test_core_reference.py",
+    "tests/test_core_required_files.py",
+    "tests/test_core_run.py",
+    "tests/test_core_scheduler.py",
+    "tests/test_core_timing.py",
+    "tests/test_core_toolbox_prompt.py",
+    "tests/test_core_verify.py",
 ]

@@ -1,74 +1,225 @@
-name: CI Quality Gate
+# The merge gate.
+#
+# Branch protection requires one check from this file: `gate`. It passes only
+# when every required job above it passed, so adding a job here is enough to
+# make it required, and no job can be skipped on the way to green by accident.
+#
+# E2E tests run on EVERY PR against the lightweight docker/e2e.Dockerfile
+# (~300 MB, builds in ~10s) so real Docker + live-server + Chromium checks stay
+# fast and strictly blocking. The full ~15 GB docker/coder.Dockerfile build runs
+# whenever Docker, sandbox requirements, environment builders, or biokit change,
+# as well as on `main` and nightly schedules.
+#
+# Authorized maintainers (@mert-ergun) may apply the `admin:override` label on
+# a PR to force-pass non-test quality gates (lint, audit, coverage floor,
+# diff-cover, mypy, architecture contracts, mutation gate, full image build).
+# Unit tests and E2E tests are NEVER overridable — a failing test always blocks
+# `gate`.
+#
+# Everything a job runs is also a `make` target, so a red job is reproducible
+# on a laptop with the same command (see DEVELOPMENT.md).
+name: CI
 
 on:
-  push:
-    branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+  push:
+    branches: [main]
+  merge_group:
+  schedule:
+    - cron: "0 3 * * *" # nightly verification of the full sandbox image and suite
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_FROZEN: "1"
+  UV_VERSION: "0.10.11"
+  FORCE_COLOR: "1"
 
 jobs:
-  quality-check:
+  check-override:
+    name: Check override and scope
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      admin_override: ${{ steps.verify.outputs.admin_override }}
+      rebuild_full_image: ${{ steps.scope.outputs.rebuild_full_image }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: "latest"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.12"
+          version: ${{ env.UV_VERSION }}
+      # Verifies via the GitHub issue-events API that `admin:override`, if
+      # present, was applied by @mert-ergun. Anyone else applying it is ignored.
+      - id: verify
+        name: Verify admin:override label actor
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          uv run --no-project --python 3.12 scripts/ci/pr_policy.py
+          --check-admin-override --maintainers mert-ergun
 
-      # The CUDA torch wheels (cu130 + nvidia-* libs) are unpacked twice during
-      # `uv sync` (uv cache mount + venv copy), which overflows the ~14 GB free
-      # on a stock ubuntu-latest runner with "No space left on device".
-      # Drop the preinstalled toolchains this job never uses (~25 GB).
-      - name: Free runner disk space
+      # Build the ~15 GB coder.Dockerfile on main/nightly/manual runs, or on PRs
+      # that touch Docker, sandbox requirements/environments, or biokit.
+      - id: scope
+        name: Decide whether the full sandbox image needs a build
         run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
-            /usr/local/share/powershell /usr/share/swift
-          sudo docker image prune --all --force
-          df -h /
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rebuild_full_image=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          if git diff --name-only "$base" HEAD | grep -Eq '^(docker/coder\.Dockerfile|bioagents/sandbox/requirements/|bioagents/sandbox/(install|python)_environments\.py|biokit/)'; then
+            echo "rebuild_full_image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild_full_image=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Install dependencies
-        run: uv sync --frozen --all-groups
-
-      - name: Cache pre-commit environments
-        uses: actions/cache@v4
+  lint:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: The lockfile matches pyproject.toml
+        run: uv lock --check
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-          restore-keys: |
-            pre-commit-${{ runner.os }}-
+      # mypy needs the full environment and runs in the tests job instead;
+      # uv-sync-check is the lock check above.
+      - name: pre-commit (ruff, ruff-format, bandit, workflow lint, file hygiene)
+        env:
+          SKIP: mypy,uv-sync-check
+        run: uvx --python 3.12 --from pre-commit==4.4.0 pre-commit run --all-files --show-diff-on-failure
+      - name: Frontend JS syntax check
+        run: |
+          for f in frontend/static/js/*.js; do
+            node --check "$f"
+          done
 
-      - name: Run pre-commit hooks (Linting)
-        run: uv run pre-commit run --all-files
-
-      # The suite is offline by default: tests needing a container, a model or
-      # the network are gated behind --runintegration, --runslow and --runlive.
-      - name: Run tests with coverage
-        run: uv run pytest --cov-report=xml
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@v4
-        with:
-          file: coverage.xml
-          fail_ci_if_error: false
-        continue-on-error: true
-
-  sandbox-image:
+  audit:
+    name: Dependency audit
     runs-on: ubuntu-latest
-    needs: quality-check
+    timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Audits the lock, not an installed environment, so it needs no 10 GB
+      # of CUDA wheels. torch comes from PyTorch's own index and cannot be
+      # audited against PyPI's advisories; it is listed as skipped.
+      - name: Known vulnerabilities in locked dependencies
+        run: |
+          uv export --all-groups --no-hashes --no-emit-project -o requirements.txt
+          uvx pip-audit==2.10.1 -r requirements.txt --disable-pip --no-deps --progress-spinner off
 
+  tests:
+    name: Tests, types, coverage, mutation
+    needs: [check-override]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # diff-cover and mutation_gate compare against the base branch
+
+      # The CUDA torch wheels are unpacked twice during `uv sync` (cache and
+      # venv), which overflows the ~14 GB free on a stock runner. Drop the
+      # preinstalled toolchains this job never uses (~25 GB).
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      # Unit tests are NEVER overridable: any test failure fails this job.
+      # Coverage floor enforcement runs in the next step so admin:override can
+      # relax the floor without ever bypassing a failing test.
+      - name: Unit tests (random order 1, no network)
+        run: uv run pytest --cov-report=xml --junitxml=junit.xml --cov-fail-under=0
+
+      # A second, independently shuffled pass. A test that passes only after
+      # some other test has run fails one of the two. Never overridable.
+      - name: Unit tests (random order 2)
+        run: uv run pytest --no-cov -q
+
+      - name: Branch coverage floor (pyproject.toml)
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run coverage report
+
+      # The floor guards the whole; this guards the change. New and modified
+      # lines need 90% coverage whatever the total is.
+      - name: Coverage of the lines this PR changes
+        if: github.event_name == 'pull_request'
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: |
+          uv run diff-cover coverage.xml \
+            --compare-branch=origin/${{ github.base_ref }} \
+            --fail-under=90 \
+            --markdown-report=diff-cover.md
+          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: mypy (strict)
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run mypy
+
+      - name: Architecture contracts
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run lint-imports
+
+      # Mutates only lines added or modified in bioagents/ and biokit/ on this
+      # PR, requiring >=85% kill rate per changed file.
+      - name: Mutation testing on changed lines
+        if: github.event_name == 'pull_request'
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: >-
+          uv run python scripts/mutation_gate.py
+          --base origin/${{ github.base_ref }}
+          --threshold 85
+          --max-children 2
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            coverage.xml
+            junit.xml
+            diff-cover.md
+          if-no-files-found: ignore
+
+  e2e:
+    name: E2E tests (Docker, server, browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
@@ -76,17 +227,98 @@ jobs:
             /usr/local/share/powershell /usr/share/swift
           sudo docker image prune --all --force
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install Python dependencies and Playwright Chromium
+        run: |
+          uv sync --all-groups
+          uv cache clean
+          uv run playwright install --with-deps chromium
 
-      # This is the image agents execute code in. If it stops building, every
-      # run stops working, so it is built on every change rather than on main.
-      - name: Build the sandbox image
-        uses: docker/build-push-action@v5
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Lightweight ~300 MB image mirroring coder.Dockerfile's REPL and layout;
+      # builds in ~10 s so real Docker + browser E2E stays fast and blocking.
+      - name: Build lightweight E2E sandbox image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/e2e.Dockerfile
+          load: true
+          push: false
+          tags: bioagents-sandbox:e2e
+          cache-from: type=gha,scope=e2e-image
+          cache-to: type=gha,mode=max,scope=e2e-image
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bioagents/e2e-cdn
+          key: e2e-cdn-${{ runner.os }}-v1
+
+      # Runs all three E2E layers (Docker pipeline, live uvicorn/WebSocket
+      # server, Playwright Chromium browser). Never overridable.
+      - name: End-to-end tests (Docker sandbox, live server, browser)
+        env:
+          BIOAGENTS_E2E_IMAGE: bioagents-sandbox:e2e
+        run: >-
+          BIOAGENTS_E2E_CDN_CACHE="$HOME/.cache/bioagents/e2e-cdn"
+          uv run pytest --rune2e tests/e2e --no-cov
+
+  sandbox-image:
+    name: Full sandbox image builds
+    needs: [check-override]
+    if: needs.check-override.outputs.rebuild_full_image == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Full scientific image (Boltz, PyTDC, RDKit, Torch) + biokit_api.txt
+      # self-certification. Runs on main, nightly, and PRs touching Docker,
+      # sandbox requirements/environments, or biokit.
+      - name: Build the full sandbox image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/coder.Dockerfile
           push: false
           tags: bioagents-sandbox:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=full-sandbox
+          cache-to: type=gha,mode=max,scope=full-sandbox
+
+  gate:
+    name: gate
+    if: always()
+    needs: [check-override, lint, audit, tests, e2e, sandbox-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify merge gate
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          ADMIN_OVERRIDE: ${{ needs.check-override.outputs.admin_override }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Tests (unit + E2E) are ALWAYS mandatory, even under admin:override.
+          echo "$RESULTS" | jq -e '.tests.result == "success" and .e2e.result == "success"' > /dev/null
+          if [ "$ADMIN_OVERRIDE" = "true" ]; then
+            echo "::warning::Verified admin:override active (@mert-ergun): non-test gate failures overridden; unit and E2E tests passed."
+            echo "## CI Gate" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :warning: **admin:override** verified for \`@mert-ergun\`: non-test checks overridden; unit and E2E tests passed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # sandbox-image may be skipped on PRs that do not touch Docker/sandbox/biokit.
+          echo "$RESULTS" | jq -e '
+            .["check-override"].result == "success"
+            and .lint.result == "success"
+            and .audit.result == "success"
+            and .tests.result == "success"
+            and .e2e.result == "success"
+            and (.["sandbox-image"].result == "success" or .["sandbox-image"].result == "skipped")
+          ' > /dev/null

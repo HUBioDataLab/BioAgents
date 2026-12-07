@@ -224,7 +224,7 @@ class Chembl:
         target_chembl_id: str,
         *,
         activity_types: str | Sequence[str] = "IC50",
-        max_value_nM: float | None = None,
+        max_value_nM: float | None = None,  # nM is the unit's spelling  # noqa: N803
         max_records: int = 1000,
         max_pages: int = 10,
     ) -> Page:
@@ -298,7 +298,7 @@ class Chembl:
         target_chembl_id: str,
         *,
         limit: int = 10,
-        max_value_nM: float = 1000.0,
+        max_value_nM: float = 1000.0,  # nM is the unit's spelling  # noqa: N803
         activity_types: str | Sequence[str] = ("IC50", "Ki", "Kd"),
     ) -> list[dict[str, Any]]:
         """Return the *limit* most potent inhibitors of a target, with SMILES.

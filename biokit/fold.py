@@ -324,7 +324,7 @@ def _predict_command(
     return command
 
 
-def cofold(
+def cofold(  # debt: split before adding to it  # noqa: C901
     protein: str | Sequence[str],
     ligand: str | Sequence[str] = (),
     *,

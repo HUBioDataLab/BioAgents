@@ -348,6 +348,12 @@ class Scheduler:
                 detail = detail or "the run budget ran out before this node finished"
                 break
             made = attempt
+            if attempt > 1:
+                # Announced when the retry starts, not when an attempt fails:
+                # emitted on failure, the last attempt announced a retry that
+                # never came, and the UI said "retrying" over a node that
+                # had already given up.
+                self._emit("node_retry", node_id=node.id, attempt=attempt, reason=detail)
             try:
                 result = self.executor(node, context, budget=funded)
             except Exception as exc:  # an executor may raise anything
@@ -391,7 +397,6 @@ class Scheduler:
             # include_own_history: the next attempt must see why this one
             # failed, or it repeats it verbatim.
             context = self.blackboard.context_for(node, self.graph, include_own_history=True)
-            self._emit("node_retry", node_id=node.id, attempt=attempt, reason=result.summary)
 
         return Outcome(
             node_id=node.id,

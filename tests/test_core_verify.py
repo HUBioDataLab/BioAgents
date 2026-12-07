@@ -8,6 +8,7 @@ therefore looks at the workspace, never at what the agent said about itself.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -40,7 +41,10 @@ def test_prose_alone_does_not_pass() -> None:
 
 def test_the_rejection_tells_the_agent_to_write_a_file(tmp_path: Path) -> None:
     verdict = verify_deliverables(_node("ranking.csv"), tmp_path)
-    assert "write the result to a file rather than describing it" in verdict.detail
+    assert verdict.detail == (
+        "node 'dock' declared 'ranking.csv' but produced nothing matching 'ranking.csv'. "
+        "The workspace is empty — write the result to a file rather than describing it."
+    )
 
 
 def test_a_produced_file_passes(tmp_path: Path) -> None:
@@ -56,19 +60,35 @@ def test_every_declared_pattern_must_match(tmp_path: Path) -> None:
     (tmp_path / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
 
     # Act
-    verdict = verify_deliverables(_node("*.pdbqt", "ranking.csv"), tmp_path)
+    verdict = verify_deliverables(_node("*.pdbqt", "ranking.csv", "plot.png"), tmp_path)
 
     # Assert
     assert not verdict
-    assert verdict.missing == ("ranking.csv",)
+    assert verdict.found == ("poses.pdbqt",)
+    assert verdict.missing == ("ranking.csv", "plot.png")
+    assert verdict.detail == (
+        "node 'dock' declared '*.pdbqt', 'ranking.csv', 'plot.png' "
+        "but produced nothing matching 'ranking.csv', 'plot.png'. "
+        "The workspace holds: poses.pdbqt"
+    )
 
 
 def test_the_rejection_lists_what_was_there_instead(tmp_path: Path) -> None:
-    # The common case is work done and written under a different name. That is
-    # a one-line fix only if the agent can see what it actually produced.
-    (tmp_path / "poses.pdbqt").write_text("ATOM\n", encoding="utf-8")
+    # The common case is work done and written under a different name. Only up to
+    # 15 non-ignored files are listed (and subdirectories are excluded).
+    (tmp_path / "subdir").mkdir()
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "junk.pyc").write_text("x", encoding="utf-8")
+    for i in range(17):
+        (tmp_path / f"f{i:02d}.txt").write_text("x", encoding="utf-8")
+
     verdict = verify_deliverables(_node("ranking.csv"), tmp_path)
-    assert "The workspace holds: poses.pdbqt" in verdict.detail
+
+    expected = ", ".join(f"f{i:02d}.txt" for i in range(15))
+    assert f". The workspace holds: {expected}" in verdict.detail
+    assert "f15.txt" not in verdict.detail
+    assert "subdir" not in verdict.detail
+    assert "junk.pyc" not in verdict.detail
 
 
 # -- empty files --------------------------------------------------------
@@ -87,7 +107,7 @@ def test_a_node_declaring_nothing_passes(tmp_path: Path) -> None:
     # Not every step leaves a file; inventing the requirement blocks real work.
     verdict = verify_deliverables(Node(id="a", role="retrieval", goal="look it up"), tmp_path)
     assert verdict
-    assert "no deliverables declared" in verdict.detail
+    assert verdict.detail == "no deliverables declared"
 
 
 def test_nested_files_are_found(tmp_path: Path) -> None:
@@ -103,9 +123,13 @@ def test_cache_directories_are_not_deliverables(tmp_path: Path) -> None:
 
 
 def test_the_verdict_lists_what_it_found(tmp_path: Path) -> None:
-    (tmp_path / "a.csv").write_text("x\n", encoding="utf-8")
-    (tmp_path / "b.csv").write_text("y\n", encoding="utf-8")
-    assert set(verify_deliverables(_node("*.csv"), tmp_path).found) == {"a.csv", "b.csv"}
+    for i in range(11):
+        (tmp_path / f"f{i:02d}.csv").write_text("x\n", encoding="utf-8")
+    verdict = verify_deliverables(_node("*.csv"), tmp_path)
+    expected = tuple(f"f{i:02d}.csv" for i in range(11))
+    assert verdict.found == expected
+    # Summary detail caps the inline list at 10 filenames.
+    assert verdict.detail == "produced 11 file(s): " + ", ".join(expected[:10])
 
 
 # -- staleness ----------------------------------------------------------
@@ -179,6 +203,14 @@ def test_the_adapter_passes_a_node_that_delivered(tmp_path: Path) -> None:
     started = time.time()
     (tmp_path / "ranking.csv").write_text("x\n", encoding="utf-8")
     assert deliverables_verifier(tmp_path)(_node("ranking.csv"), started_at=started).ok
+
+
+def test_the_adapter_rejects_a_stale_file_from_before_started_at(tmp_path: Path) -> None:
+    # Verifies the adapter forwards `since=started_at` to verify_deliverables.
+    stale = tmp_path / "ranking.csv"
+    stale.write_text("x\n", encoding="utf-8")
+    result = deliverables_verifier(tmp_path)(_node("ranking.csv"), started_at=time.time() + 60)
+    assert result.ok is False
 
 
 # -- where a file sits ---------------------------------------------------
@@ -261,12 +293,30 @@ class TestDescribingWhatIsInAFile:
 
     def test_a_csv_reports_its_shape_and_columns(self, tmp_path: Path) -> None:
         path = tmp_path / "scores.csv"
-        path.write_text("residue,wild_type,score\n145,D,-19.79\n14,T,-19.44\n")
+        path.write_text("residue, wild_type, score\r\n145,D,-19.79\r\n14,T,-19.44\r\n")
 
-        detail = describe(path)
+        assert describe(path) == "2 rows x 3 cols: residue, wild_type, score"
 
-        assert "2 rows" in detail
-        assert "residue" in detail and "score" in detail
+        # Empty CSV (blank header) describes as empty string.
+        blank = tmp_path / "blank.csv"
+        blank.write_text("\n")
+        assert describe(blank) == ""
+
+        # Exactly MAX_NAMES (12) columns omits ellipsis; 13 columns appends ", ...".
+        twelve = tmp_path / "c12.csv"
+        twelve.write_text(",".join(f"c{i}" for i in range(12)) + "\n1\n")
+        assert describe(twelve) == "1 rows x 12 cols: " + ", ".join(f"c{i}" for i in range(12))
+
+        thirteen = tmp_path / "c13.csv"
+        thirteen.write_text(",".join(f"c{i}" for i in range(13)) + "\n1\n")
+        assert describe(thirteen) == (
+            "1 rows x 13 cols: " + ", ".join(f"c{i}" for i in range(12)) + ", ..."
+        )
+
+        # TSV uses the same tabular describer.
+        tsv = tmp_path / "table.tsv"
+        tsv.write_text("col1,col2\n1,2\n")
+        assert describe(tsv) == "1 rows x 2 cols: col1, col2"
 
     def test_a_csv_with_only_a_header_says_zero_rows(self, tmp_path: Path) -> None:
         """The shape of a tool that crashed after opening its output."""
@@ -278,10 +328,23 @@ class TestDescribingWhatIsInAFile:
     def test_a_json_object_reports_its_keys(self, tmp_path: Path) -> None:
         path = tmp_path / "conf.json"
         path.write_text('{"ptm": 0.77, "iptm": 0.64}')
+        assert describe(path) == "object with keys ptm, iptm"
 
-        detail = describe(path)
+        # Exactly 12 keys omits ellipsis; 13 keys appends ", ...".
+        k12 = tmp_path / "k12.json"
+        k12.write_text("{" + ", ".join(f'"k{i}": {i}' for i in range(12)) + "}")
+        assert describe(k12) == "object with keys " + ", ".join(f"k{i}" for i in range(12))
 
-        assert "ptm" in detail and "iptm" in detail
+        k13 = tmp_path / "k13.json"
+        k13.write_text("{" + ", ".join(f'"k{i}": {i}' for i in range(13)) + "}")
+        assert (
+            describe(k13) == "object with keys " + ", ".join(f"k{i}" for i in range(12)) + ", ..."
+        )
+
+        # Scalar JSON reports its Python type name.
+        scalar = tmp_path / "val.json"
+        scalar.write_text("42")
+        assert describe(scalar) == "a single int"
 
     def test_a_json_array_reports_its_length(self, tmp_path: Path) -> None:
         path = tmp_path / "hits.json"
@@ -290,10 +353,14 @@ class TestDescribingWhatIsInAFile:
         assert "3 item" in describe(path)
 
     def test_a_fasta_reports_how_many_records(self, tmp_path: Path) -> None:
-        path = tmp_path / "seqs.fasta"
-        path.write_text(">a\nMKV\n>b\nMKT\n")
+        for ext in (".fasta", ".fa", ".faa"):
+            path = tmp_path / f"seqs{ext}"
+            path.write_text(">a\nMKV\n>b\nMKT\n")
+            assert describe(path) == "2 sequence(s)"
 
-        assert "2 sequence" in describe(path)
+        bad = tmp_path / "broken.fasta"
+        bad.write_bytes(b"\xff\xfe>a\n")
+        assert describe(bad) == ""
 
     def test_an_unreadable_file_describes_nothing_rather_than_raising(self, tmp_path: Path) -> None:
         """A description is a convenience; failing to make one is not an error."""
@@ -423,3 +490,41 @@ class TestAnEmptyContainerIsNotAResult:
         path.write_text("0", encoding="utf-8")
 
         assert find_deliverables(tmp_path, ["*rmsd*"])["*rmsd*"] == (path,)
+
+    def test_a_file_at_the_exact_inspection_limit_is_not_parsed(self, tmp_path: Path) -> None:
+        # At exactly INSPECT_LIMIT_BYTES, size alone accepts it without parsing.
+        path = tmp_path / "padded.csv"
+        path.write_bytes(b" " * INSPECT_LIMIT_BYTES)
+        assert path.stat().st_size == INSPECT_LIMIT_BYTES
+
+        assert find_deliverables(tmp_path, ["*.csv"])["*.csv"] == (path,)
+
+    def test_unreadable_utf8_in_a_text_deliverable_still_counts(self, tmp_path: Path) -> None:
+        # Corrupt bytes are evidence of work rather than an empty container.
+        path = tmp_path / "corrupt.csv"
+        path.write_bytes(b"\xff\xfe\x00data")
+
+        assert find_deliverables(tmp_path, ["*.csv"])["*.csv"] == (path,)
+
+    def test_invalid_empty_and_stale_files_do_not_hide_later_valid_files(
+        self, tmp_path: Path
+    ) -> None:
+        # Putting invalid files at the root and valid files in a subdirectory
+        # ensures rglob encounters every invalid entry before the valid ones,
+        # catching any `continue` -> `break` regression deterministically.
+        now = 1_700_000_000.0
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        for target, content, mtime in (
+            (tmp_path / "00_empty.csv", "", now),
+            (tmp_path / "01_header.csv", "a,b\n", now),
+            (tmp_path / "02_stale.csv", "a,b\n1,2\n", now - 1.5),
+            (sub / "03_boundary.csv", "a,b\n1,2\n", now - 1.0),
+            (sub / "04_fresh.csv", "a,b\n3,4\n", now),
+        ):
+            target.write_text(content, encoding="utf-8")
+            os.utime(target, (mtime, mtime))
+
+        found = find_deliverables(tmp_path, ["*.csv"], since=now)["*.csv"]
+
+        assert [p.name for p in found] == ["03_boundary.csv", "04_fresh.csv"]

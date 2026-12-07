@@ -18,6 +18,17 @@ repos:
       - id: check-docstring-first
       - id: debug-statements
 
+  # The workflows are code too: a typo in one turns a gate off silently.
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.40.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-dependabot
+
   # Ruff - Fast Python linter and formatter (replaces black, isort, flake8, etc.)
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.10
@@ -36,23 +47,18 @@ repos:
         args: ['-c', 'pyproject.toml']
         additional_dependencies: ['bandit[toml]']
 
-  # Type checking with mypy
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.19.1
+  # Type checking with mypy, in the project's own environment. The mirror hook
+  # ran in an isolated env where rdkit, numpy and every other dependency were
+  # missing and resolved to Any, so it passed code the real types reject.
+  - repo: local
     hooks:
       - id: mypy
-        additional_dependencies: [
-          types-PyYAML,
-          types-requests,
-          types-setuptools,
-          types-docker,
-        ]
-        # This hook runs mypy in its own environment, where rdkit, numpy and
-        # defusedxml are absent and resolve to Any. An ignore that is required
-        # with them installed therefore reads as unused here, so the local run
-        # and the gate would contradict each other over every one of them.
-        args: [--ignore-missing-imports, --no-warn-unused-ignores, --show-error-codes]
-        files: ^(bioagents|biokit)/
+        name: mypy (strict, project environment)
+        entry: uv run --frozen mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+        files: ^(bioagents|biokit|scripts)/
 
   # Check dependencies are synced
   - repo: local

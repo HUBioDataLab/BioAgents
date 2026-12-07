@@ -156,7 +156,7 @@ def report_torch_build(container: Any, image: str) -> None:
             return
         raw = getattr(result, "output", b"") or b""
         text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-    except Exception as exc:
+    except Exception as exc:  # a diagnostic, never a reason to fail  # noqa: BLE001
         logger.debug("could not read %s from %s: %s", TORCH_BUILD_PATH, image, exc)
         return
     logger.info("%s", describe_torch_build(text).render())
@@ -184,12 +184,12 @@ _gpu_refused = False
 
 def forget_gpu_refusal() -> None:
     """Ask again on the next sandbox. For tests, and for a host that changed."""
-    global _gpu_refused
+    global _gpu_refused  # process-wide memo  # noqa: PLW0603
     _gpu_refused = False
 
 
 def _remember_gpu_refusal() -> None:
-    global _gpu_refused
+    global _gpu_refused  # process-wide memo  # noqa: PLW0603
     _gpu_refused = True
 
 
@@ -328,6 +328,18 @@ class SandboxConfig:
             return self.user
         return f"{os.getuid()}:{os.getgid()}"
 
+    def effective_cpu_count(self) -> float:
+        """CPU limit capped to what this host actually has.
+
+        Docker rejects ``nano_cpus`` above the host's CPU count with HTTP 400
+        ("range of CPUs is from 0.01 to 2.00"), so the 4-CPU default refused to
+        start any container on a 2-CPU VM or CI runner.
+        """
+        available = os.cpu_count()
+        if available is None:
+            return self.cpu_count
+        return min(self.cpu_count, float(available))
+
     def host_config(self, host_port: int) -> dict[str, Any]:
         """Arguments for ``docker.containers.run``."""
         volumes: dict[str, dict[str, str]] = {}
@@ -350,7 +362,7 @@ class SandboxConfig:
             "working_dir": WORKSPACE_MOUNT,
             "mem_limit": self.memory_limit,
             "shm_size": self.shm_size,
-            "nano_cpus": int(self.cpu_count * 1e9),
+            "nano_cpus": int(self.effective_cpu_count() * 1e9),
             "network_mode": self.network,
             "environment": {
                 **MODEL_CACHE_ENVIRONMENT,

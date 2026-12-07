@@ -1,0 +1,20 @@
+# With "Require review from Code Owners" on in branch protection, a PR that
+# touches a path below cannot merge until one of its owners approves it.
+#
+# The gates are owned explicitly: a change to what CI enforces is a change to
+# the bar every later PR is held to, and it is the change a generated PR is
+# most likely to make in order to turn red into green.
+
+*                           @mert-ergun
+
+# What decides whether a change passes.
+/.github/                   @mert-ergun
+/.pre-commit-config.yaml    @mert-ergun
+/pyproject.toml             @mert-ergun
+/uv.lock                    @mert-ergun
+/tests/conftest.py          @mert-ergun
+/scripts/ci/                @mert-ergun
+
+# What runs the agents' code.
+/docker/                    @mert-ergun
+/bioagents/sandbox/         @mert-ergun

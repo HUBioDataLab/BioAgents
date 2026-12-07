@@ -51,8 +51,11 @@ def _graph() -> TaskGraph:
 
 def test_an_unknown_role_is_rejected_with_the_valid_ones_listed() -> None:
     # The planner gets this message back, so it has to be repairable.
-    with pytest.raises(PlanError, match="Valid roles"):
+    with pytest.raises(PlanError) as exc_info:
         Node(id="a", role="researcher", goal="find out")
+    msg = str(exc_info.value)
+    assert "unknown role 'researcher'. Valid roles: " in msg
+    assert ", ".join(sorted(ALL_ROLES)) in msg
 
 
 def test_a_near_miss_role_gets_a_suggestion() -> None:
@@ -62,7 +65,10 @@ def test_a_near_miss_role_gets_a_suggestion() -> None:
 
 @pytest.mark.parametrize("bad", ["Fetch", "1fetch", "fetch-structure", "", "a" * 70])
 def test_malformed_ids_are_rejected(bad: str) -> None:
-    with pytest.raises(PlanError, match="not valid"):
+    with pytest.raises(
+        PlanError,
+        match=r"not valid.*and underscores, starting with a letter, e\.g\. 'fetch_structure'\.",
+    ):
         Node(id=bad, role="coder", goal="x")
 
 
@@ -82,9 +88,11 @@ def test_a_duplicated_dependency_is_rejected() -> None:
 
 
 def test_a_node_with_no_budget_is_rejected() -> None:
-    # The scheduler refuses to dispatch what it cannot fund, so zero is a bug.
+    # The scheduler refuses to dispatch what it cannot fund, so zero is a bug,
+    # whereas any positive budget (even sub-second) is allowed.
     with pytest.raises(PlanError, match="non-positive budget"):
         Node(id="a", role="coder", goal="x", budget_sec=0.0)
+    assert Node(id="a", role="coder", goal="x", budget_sec=0.5).budget_sec == 0.5
 
 
 def test_a_node_must_allow_at_least_one_attempt() -> None:
@@ -106,7 +114,7 @@ def test_cheap_roles_are_the_retrieval_ones() -> None:
 
 
 def test_an_empty_plan_is_rejected() -> None:
-    with pytest.raises(PlanError, match="at least one node"):
+    with pytest.raises(PlanError, match=r"^a plan needs at least one node$"):
         TaskGraph(nodes=())
 
 
@@ -151,7 +159,7 @@ def test_a_typo_in_a_dependency_gets_a_suggestion() -> None:
 
 def test_a_cycle_is_reported_with_the_nodes_in_it() -> None:
     # "invalid graph" is not repairable; a named cycle is.
-    with pytest.raises(PlanError, match="a -> b -> a"):
+    with pytest.raises(PlanError, match=r"^the plan has a dependency cycle: a -> b -> a$"):
         TaskGraph.from_dict(
             {
                 "nodes": [
@@ -254,42 +262,76 @@ def test_asking_about_an_unknown_node_is_refused() -> None:
 def test_a_plan_round_trips_through_json() -> None:
     # Act
     graph = _graph()
-    restored = TaskGraph.from_json(json.dumps(graph.to_dict()))
+    serialized = graph.to_dict()
+    restored = TaskGraph.from_json(json.dumps(serialized))
 
     # Assert
     assert restored == graph
+    assert set(serialized["nodes"][0]) == {
+        "id",
+        "role",
+        "goal",
+        "depends_on",
+        "inputs",
+        "deliverables",
+        "acceptance",
+        "budget_sec",
+        "max_attempts",
+    }
+    assert restored.by_id["dock"].acceptance == "a ranked table with one row per ligand"
 
 
 def test_a_fenced_code_block_is_tolerated() -> None:
-    # Models wrap JSON in fences however firmly they are told not to.
-    text = "```json\n" + json.dumps(_DIAMOND) + "\n```"
-    assert len(TaskGraph.from_json(text).nodes) == 4
+    # Models wrap JSON in fences (lowercase or uppercase language tags) however
+    # firmly they are told not to.
+    for tag in ("json", "JSON"):
+        text = f"```{tag}\n" + json.dumps(_DIAMOND) + "\n```"
+        assert len(TaskGraph.from_json(text).nodes) == 4
 
 
 def test_malformed_json_says_to_reply_with_json_only() -> None:
-    with pytest.raises(PlanError, match="JSON object only"):
+    with pytest.raises(PlanError, match=r"Reply with a JSON object only, no prose around it\.$"):
         TaskGraph.from_json("Here is my plan: it has four steps.")
 
 
 def test_a_bare_list_is_rejected_with_the_expected_shape() -> None:
-    with pytest.raises(PlanError, match="JSON object"):
+    with pytest.raises(
+        PlanError, match=r"^the plan must be a JSON object, not a bare list or string$"
+    ):
         TaskGraph.from_json("[]")
 
 
 def test_a_plan_without_nodes_shows_an_example() -> None:
-    with pytest.raises(PlanError, match='"nodes"'):
+    with pytest.raises(PlanError) as exc_info:
         TaskGraph.from_dict({"goal": "x"})
+    assert str(exc_info.value) == (
+        "a plan must be an object with a non-empty 'nodes' list, e.g. "
+        '{"goal": "...", "nodes": [{"id": "fetch", "role": "retrieval", '
+        '"goal": "..."}]}'
+    )
 
 
 def test_a_node_missing_a_field_names_the_field() -> None:
-    with pytest.raises(PlanError, match="missing 'goal'"):
-        TaskGraph.from_dict({"nodes": [{"id": "a", "role": "coder"}]})
+    payload = {"id": "a", "role": "coder", "extra": "x" * 250}
+    with pytest.raises(PlanError) as exc_info:
+        TaskGraph.from_dict({"nodes": [payload]})
+    msg = str(exc_info.value)
+    assert "missing 'goal'" in msg
+    assert json.dumps(payload)[:200] in msg
+    assert json.dumps(payload)[:201] not in msg
 
 
 def test_optional_fields_take_their_defaults() -> None:
-    node = TaskGraph.from_dict({"nodes": [{"id": "a", "role": "coder", "goal": "x"}]}).nodes[0]
+    node = TaskGraph.from_dict(
+        {"nodes": [{"id": "a", "role": "coder", "goal": "  trimmed goal  "}]}
+    ).nodes[0]
+    assert node.goal == "trimmed goal"
     assert node.depends_on == ()
+    assert node.acceptance == ""
     assert node.max_attempts == DEFAULT_MAX_ATTEMPTS
+
+    custom = Node.from_dict({"id": "b", "role": "coder", "goal": "g", "max_attempts": 5})
+    assert custom.max_attempts == 5
 
 
 def test_deliverables_survive_the_round_trip() -> None:
@@ -307,6 +349,8 @@ def test_a_one_step_task_gets_a_one_node_plan() -> None:
 
     assert len(plan.nodes) == 1
     assert plan.ready(done=[])[0].id == "main"
+    assert plan.nodes[0].budget_sec == 1800.0
+    assert single_node_plan("compute the RMSD", budget_sec=42.0).nodes[0].budget_sec == 42.0
 
 
 def test_the_trivial_plan_keeps_the_user_goal() -> None:

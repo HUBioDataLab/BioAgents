@@ -49,7 +49,7 @@ def load_use_cases_from_file(path: str | Path) -> list[UseCase]:
     for item in raw:
         try:
             use_cases.append(UseCase.from_dict(item))
-        except Exception as exc:
+        except Exception as exc:  # one bad entry must not lose the rest  # noqa: BLE001
             logger.warning("Skipping invalid use case entry in %s: %s", path, exc)
 
     logger.info("Loaded %d use cases from %s", len(use_cases), path)

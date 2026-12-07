@@ -285,7 +285,8 @@ class TestSequencesForAWholeQuery:
         url, params = client.http.calls[0]  # type: ignore[attr-defined]
         assert url.endswith("/uniprotkb/stream")
         assert params["format"] == "fasta"
-        assert "size" not in params and "cursor" not in params
+        assert "size" not in params
+        assert "cursor" not in params
 
     def test_reviewed_is_the_default_and_is_in_the_query(self) -> None:
         client = self._client()

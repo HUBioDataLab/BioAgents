@@ -71,9 +71,12 @@ def test_the_clip_says_how_much_was_dropped() -> None:
 
 def test_a_short_fact_is_kept_whole() -> None:
     board = Blackboard()
-    assert board.record(_node("actives"), "  CHEMBL4282 is human AKT1  ").text == (
-        "CHEMBL4282 is human AKT1"
-    )
+    fact = board.record(_node("actives"), "  CHEMBL4282 is human AKT1  ")
+    assert fact.text == "CHEMBL4282 is human AKT1"
+    assert fact.role == "retrieval"
+    # Text whose stripped length equals the exact limit is kept without clipping.
+    exact = Blackboard(max_fact_chars=10).record(_node("actives"), "0123456789")
+    assert exact.text == "0123456789"
 
 
 def test_the_clip_limit_is_configurable() -> None:
@@ -126,8 +129,12 @@ def test_a_missing_file_is_recorded_with_zero_size(tmp_path: Path) -> None:
 def test_an_artifact_summary_is_also_bounded(tmp_path: Path) -> None:
     path = tmp_path / "f.txt"
     path.write_text("x", encoding="utf-8")
-    ref = Blackboard().record_artifact(_node("dock"), path, summary="s" * 5000)
-    assert len(ref.summary) < 1000
+    board = Blackboard()
+    # Default summary is empty; summaries up to 300 chars are kept whole, 301+ clipped.
+    assert board.record_artifact(_node("dock"), path).summary == ""
+    assert board.record_artifact(_node("dock"), path, summary="s" * 300).summary == "s" * 300
+    clipped = board.record_artifact(_node("dock"), path, summary="s" * 301)
+    assert "1 more characters not kept on the blackboard" in clipped.summary
 
 
 # -- targeting ----------------------------------------------------------
@@ -292,18 +299,43 @@ def test_the_board_serialises_for_a_run_record(tmp_path: Path) -> None:
     data = board.to_dict()
 
     # Assert
+    assert set(data["facts"][0]) == {"node_id", "role", "kind", "text", "created_at"}
     assert data["facts"][0]["node_id"] == "structure"
-    assert data["artifacts"][0]["path"] == "f.csv"
+    assert data["facts"][0]["role"] == "retrieval"
+    assert data["facts"][0]["kind"] == "result"
+    assert data["facts"][0]["text"] == "fetched"
+    assert data["artifacts"][0] == {
+        "path": "f.csv",
+        "node_id": "dock",
+        "size_bytes": 1,
+        "summary": "",
+    }
 
 
 def test_a_fact_renders_with_its_node_and_role() -> None:
-    rendered = Fact(node_id="dock", role="docking", kind="result", text="done").render()
-    assert "[dock (docking)]" in rendered
+    assert (
+        Fact(node_id="dock", role="docking", kind="result", text="done").render()
+        == "[dock (docking)] done"
+    )
+    assert (
+        Fact(node_id="dock", role="docking", kind="failure", text="boom").render()
+        == "[dock (docking)] FAILED: boom"
+    )
+    assert (
+        Fact(node_id="dock", role="docking", kind="note", text="memo").render()
+        == "[dock (docking)] note: memo"
+    )
 
 
 def test_an_artifact_renders_its_size() -> None:
-    rendered = ArtifactRef(path="x.csv", node_id="dock", size_bytes=1234).render()
-    assert "1,234 B" in rendered
+    assert (
+        ArtifactRef(path="x.csv", node_id="dock", size_bytes=1234).render()
+        == "x.csv (1,234 B, from dock)"
+    )
+    assert (
+        ArtifactRef(path="x.csv", node_id="dock", size_bytes=1234, summary="top 10").render()
+        == "x.csv (1,234 B, from dock) — top 10"
+    )
 
 
 def test_concurrent_writers_do_not_lose_facts() -> None:
@@ -434,3 +466,73 @@ def test_steering_alone_is_enough_context_to_report() -> None:
     assert board.context_for(graph.nodes[0], graph) == ""
     board.steer("Stop after the first ten.")
     assert board.context_for(graph.nodes[0], graph) != ""
+
+
+def test_upstream_deduplicates_diamond_ancestors_without_dropping_siblings() -> None:
+    # A shared ancestor appears twice in the BFS frontier; skipping the repeat
+    # must continue scanning later entries (here `extra`) rather than breaking.
+    graph = TaskGraph.from_dict(
+        {
+            "nodes": [
+                {"id": "shared", "role": "retrieval", "goal": "g"},
+                {"id": "extra", "role": "retrieval", "goal": "g"},
+                {"id": "left", "role": "coder", "goal": "g", "depends_on": ["shared"]},
+                {
+                    "id": "right",
+                    "role": "coder",
+                    "goal": "g",
+                    "depends_on": ["shared", "extra"],
+                },
+                {"id": "join", "role": "reporter", "goal": "g", "depends_on": ["left", "right"]},
+            ]
+        }
+    )
+
+    upstream = Blackboard().upstream_of(graph.by_id["join"], graph)
+
+    assert upstream == ("left", "right", "shared", "extra")
+
+
+def test_context_excludes_own_history_by_default_and_includes_it_on_retry() -> None:
+    # Arrange — dock recorded a failed attempt; a fresh call hides own history,
+    # while a retry explicitly asks for it.
+    board = Blackboard()
+    board.record_failure(_node("dock"), "ligand typing failed")
+
+    # Act / Assert
+    assert board.context_for(_node("dock"), _GRAPH) == ""
+    retry_ctx = board.context_for(_node("dock"), _GRAPH, include_own_history=True)
+    assert "ligand typing failed" in retry_ctx
+
+
+def test_context_and_digest_sections_are_clearly_formatted(tmp_path: Path) -> None:
+    # Arrange — populate steers, upstream facts, and an artifact.
+    board = Blackboard()
+    board.steer("Use 2024 release")
+    board.record(_node("structure"), "fetched 1HSG")
+    artifact = tmp_path / "1hsg.pdb"
+    artifact.write_text("ATOM", encoding="utf-8")
+    board.record_artifact(_node("structure"), artifact, workspace=tmp_path, summary="receptor")
+
+    # Act
+    context = board.context_for(_node("dock"), _GRAPH)
+    digest = board.digest()
+
+    # Assert
+    assert context == (
+        "Instructions from the operator, which override the goal:\n"
+        "- Use 2024 release\n"
+        "\n"
+        "Established by earlier steps:\n"
+        "- [structure (retrieval)] fetched 1HSG\n"
+        "\n"
+        "Files already in the workspace:\n"
+        "- 1hsg.pdb (4 B, from structure) — receptor"
+    )
+    assert digest == (
+        "Findings:\n"
+        "- [structure (retrieval)] fetched 1HSG\n"
+        "\n"
+        "Artifacts produced:\n"
+        "- 1hsg.pdb (4 B, from structure) — receptor"
+    )

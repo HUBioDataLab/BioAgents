@@ -266,3 +266,168 @@ def test_splitting_a_single_model_output_still_yields_one_block() -> None:
 
 def test_splitting_an_empty_output_yields_nothing() -> None:
     assert dock._split_models("") == []
+
+
+# -- edge cases: parsing, retries, receptor prep, and file paths --------
+
+
+def test_box_from_residues_filters_by_chain_and_ignores_non_atom_and_corrupt_lines() -> None:
+    """Real PDBs mix REMARK/HETATM lines, multiple chains, and occasional
+    corrupt coordinates; only valid ATOM lines of the requested chain count."""
+    # Arrange
+    pdb = "\n".join(
+        [
+            "REMARK header line",
+            "HETATM    1  O   HOH B   1      99.000  99.000  99.000  1.00  0.00           O",
+            "ATOM      1  CA  ALA A   5     100.000 100.000 100.000  1.00 20.00           C",
+            "ATOM      2  CA  ALA B   5      notnum   0.000   0.000  1.00 20.00           C",
+            "ATOM      3  CA  ALA B   5       2.000   4.000   6.000  1.00 20.00           C",
+            "ATOM      4  CA  ALA B   6       6.000   4.000   6.000  1.00 20.00           C",
+        ]
+    )
+
+    # Act
+    box = dock.box_from_residues(pdb, [5, 6], chain="B", padding=3.0)
+
+    # Assert: chain A (100,100,100) and corrupt line were excluded.
+    assert box.center == pytest.approx((4.0, 4.0, 6.0))
+    assert box.size == pytest.approx((10.0, 6.0, 6.0))
+
+
+def test_prepare_ligand_retries_embedding_and_raises_after_all_attempts_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Embedding can fail on one seed and succeed on the next; exhausting all
+    attempts must raise DockingError naming the SMILES."""
+    # Arrange: first call fails (-1), second succeeds via the real embedder.
+    from rdkit.Chem import AllChem
+
+    real_embed = AllChem.EmbedMolecule
+    attempts: list[int] = []
+
+    def flaky_embed(mol: Any, params: Any) -> int:
+        attempts.append(params.randomSeed)
+        if len(attempts) == 1:
+            return -1
+        return real_embed(mol, params)
+
+    monkeypatch.setattr(AllChem, "EmbedMolecule", flaky_embed)
+
+    # Act
+    text = dock.prepare_ligand("CCO", seed=100, max_attempts=3)
+
+    # Assert: retried with seed+1 and succeeded.
+    assert "ATOM" in text
+    assert attempts == [100, 101]
+
+    # Arrange: always fail embedding.
+    monkeypatch.setattr(AllChem, "EmbedMolecule", lambda *_a, **_kw: -1)
+
+    # Act / Assert
+    with pytest.raises(dock.DockingError, match="could not generate a 3-D conformer for 'CCO'"):
+        dock.prepare_ligand("CCO", max_attempts=2)
+
+
+def test_prepare_ligand_raises_when_meeko_typing_or_writing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Meeko failures must become DockingError naming the molecule instead of
+    returning empty PDBQT."""
+    # Arrange
+    import meeko
+
+    monkeypatch.setattr(meeko.MoleculePreparation, "prepare", lambda _self, _mol: [])
+    with pytest.raises(dock.DockingError, match="meeko could not type the ligand 'CCO'"):
+        dock.prepare_ligand("CCO")
+
+    # Restore prepare, fail writer
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        meeko.PDBQTWriterLegacy,
+        "write_string",
+        staticmethod(lambda _setup: ("", False, "unsupported atom")),
+    )
+    with pytest.raises(dock.DockingError, match="unsupported atom"):
+        dock.prepare_ligand("CCO")
+
+
+def test_prepare_receptor_converts_valid_pdb_and_reports_meeko_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """prepare_receptor strips HETATM lines, converts via meeko, wraps meeko
+    exceptions as DockingError, and refuses empty output."""
+    # Arrange
+    import meeko
+
+    captured_pdb: list[str] = []
+
+    def fake_from_pdb(
+        pdb_string: str,
+        _templates: Any,
+        _prep: Any,
+        *,
+        allow_bad_res: bool = True,
+    ) -> object:
+        captured_pdb.append(pdb_string)
+        assert allow_bad_res is False
+        return object()
+
+    monkeypatch.setattr(meeko.Polymer, "from_pdb_string", staticmethod(fake_from_pdb))
+    monkeypatch.setattr(
+        meeko.PDBQTWriterLegacy,
+        "write_string_from_polymer",
+        staticmethod(lambda _poly: ("ATOM      1  CA  ALA A   1\n", True, "")),
+    )
+
+    # Act: HETATM should be stripped before reaching meeko.
+    pdb_with_water = (
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\n"
+        "HETATM    2  O   HOH A 201       5.000   5.000   5.000  1.00  0.00           O\n"
+    )
+    pdbqt = dock.prepare_receptor(pdb_with_water, allow_bad_residues=False)
+
+    # Assert
+    assert "ATOM" in pdbqt
+    assert "HOH" not in captured_pdb[0]
+
+    # Empty output from meeko must raise DockingError.
+    monkeypatch.setattr(
+        meeko.PDBQTWriterLegacy,
+        "write_string_from_polymer",
+        staticmethod(lambda _poly: "   \n"),
+    )
+    with pytest.raises(dock.DockingError, match="empty receptor PDBQT"):
+        dock.prepare_receptor(pdb_with_water, allow_bad_residues=False)
+
+    # Meeko exception must be wrapped as DockingError.
+    def boom(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("missing template")
+
+    monkeypatch.setattr(meeko.Polymer, "from_pdb_string", staticmethod(boom))
+    with pytest.raises(dock.DockingError, match="missing template"):
+        dock.prepare_receptor(pdb_with_water)
+
+
+def test_dock_accepts_a_receptor_file_path_directly(tmp_path: Any) -> None:
+    """When given a Path rather than inline PDBQT text, dock() passes that path
+    straight to Vina without rewriting it."""
+    # Arrange
+    rec_path = tmp_path / "receptor.pdbqt"
+    rec_path.write_text("ATOM      1  CA  ALA A   1\n", encoding="utf-8")
+
+    # Act
+    results = dock.dock(rec_path, ["CCO"], _box())
+
+    # Assert
+    assert len(results) == 1
+    assert results[0].ok is True
+    assert _FakeVina.instances[0].receptors == [str(rec_path)]
+
+
+def test_split_models_skips_empty_model_blocks() -> None:
+    """An empty MODEL/ENDMDL pair must not produce a blank pose block."""
+    # Act
+    blocks = dock._split_models("MODEL 1\nENDMDL\nMODEL 2\nATOM pose\nENDMDL\n")
+
+    # Assert
+    assert blocks == ["ATOM pose\n"]

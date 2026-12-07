@@ -233,7 +233,7 @@ def _finish(
     if settings.judge:
         try:
             score, reasoning, breakdown = judge_run_result(use_case, result, LitellmChat())
-        except Exception as exc:  # a judge outage must not void the run itself
+        except Exception as exc:  # a judge outage must not void the run itself  # noqa: BLE001
             logger.warning("judge unavailable (%s); scoring heuristically", exc)
             score, reasoning, breakdown = heuristic_score(use_case, result)
         result.judge_score, result.judge_reasoning = score, reasoning

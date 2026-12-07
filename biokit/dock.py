@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import AllChem
 
+from biokit._rdkit import AllChem
 from biokit.struct import StructureError, bounding_box, read_ligand
 
 if TYPE_CHECKING:

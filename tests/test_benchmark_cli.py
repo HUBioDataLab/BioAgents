@@ -214,7 +214,7 @@ class TestTeeStdout:
     def test_output_is_mirrored_into_the_file(self, tmp_path: Path) -> None:
         log = tmp_path / "console.log"
         with cli.tee_stdout(log):
-            print("hello")
+            print("hello")  # the thing under test  # noqa: T201
         assert "hello" in log.read_text(encoding="utf-8")
 
     def test_a_handler_bound_in_one_case_writes_into_the_next(self, tmp_path: Path) -> None:

@@ -442,6 +442,67 @@ class CodeAgent:
 
         return [Message("system", system), Message("user", "\n\n".join(parts))]
 
+    def _ask_model(
+        self,
+        node: Node,
+        messages: list[Message],
+        *,
+        step: int,
+        model: str,
+        remaining: float,
+    ) -> str:
+        """Query the model for the next turn, announcing wait/waited around the call."""
+        # A node that is waiting on the model looks identical, from
+        # outside, to a node that has died: the last run sat for 11.6
+        # minutes at 0.01% CPU and the UI showed nothing either way.
+        # Say that the wait has started, and how long the last one took.
+        self._emit("waiting", node_id=node.id, step=step, model=model)
+        reply = self.chat(messages, model=model, timeout=min(remaining, 180.0))
+        self.usage.add(reply)
+        self._emit("waited", node_id=node.id, step=step, elapsed_sec=round(reply.elapsed_sec, 1))
+        messages.append(Message("assistant", reply.text))
+        return reply.text
+
+    def _step_closing(
+        self,
+        node: Node,
+        *,
+        step: int,
+        started_wall: float,
+        nudged: bool,
+        repeated: Resend,
+    ) -> tuple[str, bool]:
+        """Build any deliverable nudge or repetition warning appended to an observation."""
+        closing = ""
+        if not nudged and self._deliverables_exist(node, started_at=started_wall):
+            nudged = True
+            closing = (
+                "\n\n[/workspace now holds every file you were asked for. If they "
+                "are right, call final_answer(...) with what they say. Keep going "
+                "only to finish something the task asked for and these do not "
+                "cover — not to cross-check a source that has not failed.]"
+            )
+        if repeated:
+            # Logged as well as said, so that "did the detector fire?"
+            # is answerable from the run log rather than only by
+            # replaying the record afterwards.
+            logger.info(
+                "node %s step %d repeated %d characters (%.0f%%) of the previous cell",
+                node.id,
+                step,
+                repeated.characters,
+                repeated.ratio * 100,
+            )
+            closing += (
+                f"\n\n[That cell repeated roughly "
+                f"{round(repeated.characters, -2):,} characters of your last one "
+                f"({repeated.ratio:.0%} of it). The "
+                "namespace kept everything the previous cell bound before it "
+                "stopped, and /workspace kept its files, so send only what "
+                "changes — not a corrected copy of work that already ran.]"
+            )
+        return closing, nudged
+
     def run(self, node: Node, context: str = "", *, budget: float = 900.0) -> AgentResult:
         """Work the node until it calls final_answer, or the caps are hit."""
         started = time.monotonic()
@@ -460,22 +521,14 @@ class CodeAgent:
             if remaining <= 0:
                 return self._stopped(node, "ran out of time", step - 1, started, transcript)
 
-            # A node that is waiting on the model looks identical, from
-            # outside, to a node that has died: the last run sat for 11.6
-            # minutes at 0.01% CPU and the UI showed nothing either way.
-            # Say that the wait has started, and how long the last one took.
-            self._emit("waiting", node_id=node.id, step=step, model=model)
-            reply = self.chat(messages, model=model, timeout=min(remaining, 180.0))
-            self.usage.add(reply)
-            self._emit(
-                "waited", node_id=node.id, step=step, elapsed_sec=round(reply.elapsed_sec, 1)
+            reply_text = self._ask_model(
+                node, messages, step=step, model=model, remaining=remaining
             )
-            messages.append(Message("assistant", reply.text))
 
-            code = extract_code(reply.text)
+            code = extract_code(reply_text)
             if code is None:
                 # Not a failure yet: say what was expected and let it retry.
-                self._emit("thought", node_id=node.id, text=clip(reply.text, 500))
+                self._emit("thought", node_id=node.id, text=clip(reply_text, 500))
                 messages.append(
                     Message(
                         "user",
@@ -488,7 +541,7 @@ class CodeAgent:
             # Before the code, because it explains the code. Emitted on every
             # turn: it used to be sent only when the reply had no code block,
             # so the reasoning panel saw a model's mistakes and never its work.
-            reasoning = prose_of(reply.text)
+            reasoning = prose_of(reply_text)
             if reasoning:
                 self._emit("thought", node_id=node.id, step=step, text=clip(reasoning, 2000))
 
@@ -504,7 +557,7 @@ class CodeAgent:
             cell_started = time.monotonic()
             try:
                 result = self.sandbox.execute(code, budget=self._cell_budget(remaining))
-            except Exception as exc:  # a sandbox may raise anything
+            except Exception as exc:  # a sandbox may raise anything  # noqa: BLE001
                 # Not the end of the node. The exception used to travel to
                 # the scheduler, which failed the node outright, so a cell
                 # killed on the deadline threw away everything the agent
@@ -557,34 +610,9 @@ class CodeAgent:
                     transcript=tuple(transcript),
                 )
 
-            closing = ""
-            if not nudged and self._deliverables_exist(node, started_at=started_wall):
-                nudged = True
-                closing = (
-                    "\n\n[/workspace now holds every file you were asked for. If they "
-                    "are right, call final_answer(...) with what they say. Keep going "
-                    "only to finish something the task asked for and these do not "
-                    "cover — not to cross-check a source that has not failed.]"
-                )
-            if repeated:
-                # Logged as well as said, so that "did the detector fire?"
-                # is answerable from the run log rather than only by
-                # replaying the record afterwards.
-                logger.info(
-                    "node %s step %d repeated %d characters (%.0f%%) of the previous cell",
-                    node.id,
-                    step,
-                    repeated.characters,
-                    repeated.ratio * 100,
-                )
-                closing += (
-                    f"\n\n[That cell repeated roughly "
-                    f"{round(repeated.characters, -2):,} characters of your last one "
-                    f"({repeated.ratio:.0%} of it). The "
-                    "namespace kept everything the previous cell bound before it "
-                    "stopped, and /workspace kept its files, so send only what "
-                    "changes — not a corrected copy of work that already ran.]"
-                )
+            closing, nudged = self._step_closing(
+                node, step=step, started_wall=started_wall, nudged=nudged, repeated=repeated
+            )
             messages.append(Message("user", observation + closing + self._steps_left(step)))
 
         # Spend one last turn asking for nothing but a final answer. Without
@@ -773,7 +801,7 @@ def report_container_output(sandbox: Sandbox, node_id: str) -> None:
         return
     try:
         tail = logs(tail=CONTAINER_LOG_LINES)
-    except Exception as exc:  # never let a diagnostic fail a run
+    except Exception as exc:  # never let a diagnostic fail a run  # noqa: BLE001
         logger.debug("could not read the container's output for %s: %s", node_id, exc)
         return
     if tail and tail.strip():

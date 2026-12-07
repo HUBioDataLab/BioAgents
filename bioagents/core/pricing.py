@@ -68,16 +68,24 @@ class Price:
         )
 
 
+#: OpenRouter's suffix for a variant that is genuinely free of charge.
+FREE_SUFFIX = ":free"
+
+
 def _from_litellm(model: str) -> Price | None:
     try:
         import litellm
 
         info = litellm.get_model_info(model)
-    except Exception:  # unmapped models raise; that is an answer, not an error
+    except Exception:  # unmapped models raise; that is an answer, not an error  # noqa: BLE001
         return None
     inp = info.get("input_cost_per_token")
     out = info.get("output_cost_per_token")
     if not isinstance(inp, int | float) or not isinstance(out, int | float):
+        return None
+    if inp == 0 and out == 0 and not model.endswith(FREE_SUFFIX):
+        # litellm lists paid models it has no rate for at 0/0. Taken at face
+        # value that bills a run at $0.00, which reads as a measurement.
         return None
     cached = info.get("cache_read_input_token_cost")
     return Price(
@@ -125,7 +133,7 @@ def _fetch_openrouter() -> dict[str, dict[str, str]] | None:
 
 
 def _openrouter_catalogue() -> dict[str, Price]:
-    global _catalogue
+    global _catalogue  # process-wide memo  # noqa: PLW0603
     if _catalogue is not None:
         return _catalogue
     raw = _read_cache()
@@ -149,7 +157,7 @@ def _openrouter_catalogue() -> dict[str, Price]:
 
 def forget_prices() -> None:
     """Drop the in-process catalogue. For tests."""
-    global _catalogue
+    global _catalogue  # process-wide memo  # noqa: PLW0603
     _catalogue = None
 
 

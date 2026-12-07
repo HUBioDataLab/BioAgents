@@ -80,6 +80,14 @@ def test_a_run_recorded_before_cost_tracking_still_reads(tmp_path: Path) -> None
     assert row.cached_tokens == 0
 
 
+def test_a_run_json_without_results_key_yields_no_rows(tmp_path: Path) -> None:
+    """An incomplete run.json missing 'results' must not crash read_runs."""
+    directory = tmp_path / "empty_case"
+    directory.mkdir()
+    (directory / "run.json").write_text('{"run_id": "x"}', encoding="utf-8")
+    assert read_runs(tmp_path) == []
+
+
 # -- what the table may and may not claim --------------------------------
 
 
@@ -89,12 +97,16 @@ def test_an_unpriced_run_is_named_not_shown_as_free() -> None:
     assert "$0.0000" not in table
 
 
-def test_an_estimate_is_marked_as_an_upper_bound() -> None:
+def test_an_estimate_is_marked_as_an_upper_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a recorded cache split every input token is priced as fresh.
 
     A bound rendered as a measurement is exactly the number that ends up
     quoted in a README and cannot be defended later.
     """
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     table = render([_row(input_tokens=1_000_000, output_tokens=0)], estimate_with=MODEL)
     assert "≤$" in table
 
@@ -105,7 +117,11 @@ def test_a_measured_cost_is_not_marked_as_an_estimate() -> None:
     assert "≤$0.0123" not in table
 
 
-def test_the_total_is_bounded_when_any_row_was_estimated() -> None:
+def test_the_total_is_bounded_when_any_row_was_estimated(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     rows = [_row(cost_usd=0.01, input_tokens=1), _row(input_tokens=1_000_000)]
     assert "≤$" in render(rows, estimate_with=MODEL).splitlines()[-1]
 
@@ -120,12 +136,17 @@ def test_the_total_is_exact_when_every_row_was_measured() -> None:
 # -- the estimate itself -------------------------------------------------
 
 
-def test_the_estimate_uses_the_models_published_rates() -> None:
+def test_the_estimate_uses_the_models_published_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rates are supplied here rather than read from whichever litellm is
+    # installed: its table changes between releases, and a test that reads it
+    # tests the release, not the arithmetic.
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     cost = estimate_cost(_row(input_tokens=1_000_000, output_tokens=1_000_000), MODEL)
-    assert cost is not None
-    # $0.15/M in + $0.50/M out at the time of writing; the point is that both
-    # rates are applied, not one blended one.
-    assert cost == pytest.approx(0.65, rel=0.2)
+    # $0.15/M in + $0.50/M out: both rates applied, not one blended one.
+    assert cost == pytest.approx(0.65)
 
 
 def test_an_unknown_model_cannot_be_estimated() -> None:

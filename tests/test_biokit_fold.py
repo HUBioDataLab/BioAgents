@@ -384,3 +384,127 @@ class TestWhatATimeoutSays:
 
         with pytest.raises(fold.FoldError, match="60s"):
             fold.cofold(SEQUENCE, out_dir=tmp_path, timeout_sec=60.0)
+
+
+# -- probing, capability reporting, and cache/confidence edges ----------
+
+
+def test_prediction_as_dict_serialises_paths_and_copies_confidence(tmp_path: Path) -> None:
+    """as_dict must stringify Path fields and isolate the returned confidence dict."""
+    # Arrange
+    pred = fold.Prediction(
+        structure=tmp_path / "complex.pdb",
+        confidence={"ptm": 0.8, "iptm": 0.7},
+        out_dir=tmp_path,
+    )
+
+    # Act
+    payload = pred.as_dict()
+    payload["confidence"]["ptm"] = 0.0
+
+    # Assert
+    assert payload["structure"] == str(tmp_path / "complex.pdb")
+    assert payload["out_dir"] == str(tmp_path)
+    assert pred.ptm == pytest.approx(0.8)
+
+
+def test_confidence_returns_empty_dict_when_no_json_was_written(tmp_path: Path) -> None:
+    """Missing confidence JSON should yield an empty mapping rather than raising."""
+    # Act / Assert
+    assert fold._confidence(tmp_path, "missing") == {}
+
+
+def test_unwritable_weight_cache_raises_fold_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_a_gpu: None
+) -> None:
+    """If BOLTZ_CACHE cannot be created (e.g. points to a file), fail before
+    invoking Boltz with a message naming the cache path."""
+    # Arrange
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("file", encoding="utf-8")
+    monkeypatch.setenv("BOLTZ_CACHE", str(blocker))
+
+    # Act / Assert
+    with pytest.raises(fold.FoldError, match="not writable"):
+        fold.cofold(SEQUENCE, out_dir=tmp_path / "out")
+
+
+def test_gpu_visible_handles_true_false_and_probe_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_gpu_visible parses the probe output and returns False when the probe
+    cannot run or times out."""
+    # Arrange: fake boltz python executable inside tmp_path.
+    boltz_py = tmp_path / "boltz" / "bin" / "python"
+    boltz_py.parent.mkdir(parents=True)
+    boltz_py.write_text("", encoding="utf-8")
+    monkeypatch.setattr(fold, "VENV_ROOT", tmp_path)
+
+    # Act / Assert: True
+    monkeypatch.setattr(
+        fold.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="True\n", stderr=""),
+    )
+    assert fold._gpu_visible() is True
+
+    # Act / Assert: False
+    monkeypatch.setattr(
+        fold.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="False\n", stderr=""),
+    )
+    assert fold._gpu_visible() is False
+
+    # Act / Assert: TimeoutExpired -> False
+    def raise_timeout(*_a: Any, **_kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="python", timeout=120)
+
+    monkeypatch.setattr(fold.subprocess, "run", raise_timeout)
+    assert fold._gpu_visible() is False
+
+
+def test_available_reports_version_failure_cpu_only_and_gpu_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """available() must distinguish broken Boltz install, CPU-only host, and
+    a fully usable GPU sandbox."""
+    # Arrange
+    boltz_py = tmp_path / "boltz" / "bin" / "python"
+    boltz_py.parent.mkdir(parents=True)
+    boltz_py.write_text("", encoding="utf-8")
+    monkeypatch.setattr(fold, "VENV_ROOT", tmp_path)
+
+    # Case 1: boltz metadata probe fails
+    monkeypatch.setattr(
+        fold.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout="", stderr="PackageNotFoundError"),
+    )
+    broken = fold.available()
+    assert broken.boltz is False
+    assert broken.gpu is False
+    assert "PackageNotFoundError" in broken.detail
+
+    # Case 2: boltz installed, no GPU
+    monkeypatch.setattr(
+        fold.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="2.2.1\n", stderr=""),
+    )
+    monkeypatch.setattr(fold, "_gpu_visible", lambda: False)
+    cpu_only = fold.available()
+    assert cpu_only.boltz is True
+    assert cpu_only.gpu is False
+    assert cpu_only.usable is False
+    assert cpu_only.version == "2.2.1"
+    assert "No CUDA device" in cpu_only.detail
+
+    # Case 3: boltz installed + GPU visible
+    monkeypatch.setattr(fold, "_gpu_visible", lambda: True)
+    ready = fold.available()
+    assert ready.boltz is True
+    assert ready.gpu is True
+    assert ready.usable is True
+    assert ready.version == "2.2.1"
+    assert ready.detail == ""

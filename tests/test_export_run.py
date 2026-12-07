@@ -20,7 +20,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "export_run.py"
 
 def _module() -> Any:
     spec = importlib.util.spec_from_file_location("export_run", SCRIPT)
-    assert spec and spec.loader
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["export_run"] = module
     spec.loader.exec_module(module)

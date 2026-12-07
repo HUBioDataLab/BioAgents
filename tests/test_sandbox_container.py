@@ -387,9 +387,13 @@ def test_the_context_manager_cleans_up_on_an_exception(
     _install(monkeypatch, fake_container)
 
     # Act
-    with pytest.raises(ZeroDivisionError), Sandbox() as box:
-        assert box.alive()
-        raise ZeroDivisionError
+    def _enter_and_fail() -> None:
+        with Sandbox() as box:
+            assert box.alive()
+            raise ZeroDivisionError
+
+    with pytest.raises(ZeroDivisionError):
+        _enter_and_fail()
 
     # Assert
     assert fake_container.removed is True
@@ -494,3 +498,125 @@ class TestSharedMemory:
 def _bytes(size: str) -> int:
     units = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
     return int(size[:-1]) * units[size[-1].lower()]
+
+
+# -- session isolation, logs, ping failure, and non-GPU Docker errors ---
+
+
+def test_describe_torch_build_ignores_lines_without_equals() -> None:
+    """Blank or comment lines in /etc/bioagents-torch-build must not break parsing."""
+    # Act
+    build = mod.describe_torch_build("# header\n\nversion=2.6.0\ncuda=12.4\narch=sm_80;sm_90\n")
+
+    # Assert
+    assert build.version == "2.6.0"
+    assert build.cuda == "12.4"
+    assert build.architectures == ("sm_80", "sm_90")
+
+
+def test_non_gpu_docker_errors_are_wrapped_as_sandbox_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Docker start error unrelated to GPUs must not be mistaken for a
+    missing-GPU refusal, whether GPUs are auto or off."""
+    # Arrange: auto mode with a non-GPU DockerException
+    mod.forget_gpu_refusal()
+    _install(monkeypatch, _FakeContainer([]), error=RuntimeError("port already allocated"))
+    monkeypatch.setenv("BIOAGENTS_GPUS", "auto")
+
+    # Act / Assert
+    with pytest.raises(SandboxError, match="could not start the sandbox container"):
+        Sandbox().start()
+
+    # Arrange: off mode with any DockerException
+    monkeypatch.setenv("BIOAGENTS_GPUS", "off")
+    with pytest.raises(SandboxError, match="port already allocated"):
+        Sandbox().start()
+
+
+def test_logs_returns_empty_before_start_and_when_docker_logs_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Diagnosing a broken container must never raise out of logs()."""
+    # Arrange / Act / Assert: before start
+    box = Sandbox()
+    assert box.logs() == ""
+
+    # Arrange: container.logs raises
+    class _UnreadableLogsContainer(_FakeContainer):
+        def logs(self, tail: int = 100) -> bytes:
+            raise OSError("container gone")
+
+    box.container = _UnreadableLogsContainer([])
+    assert box.logs() == ""
+
+
+def test_session_requires_a_running_sandbox_and_closes_its_own_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each node gets an isolated ReplClient via session(), which closes on exit."""
+    # Act / Assert: calling session() before start() fails loudly
+    unstarted = Sandbox()
+    with pytest.raises(SandboxError, match="not running"), unstarted.session():
+        pass
+
+    # Arrange: started sandbox
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+
+    # Act
+    with box.session() as client:
+        assert client is not box.repl
+        assert client.connected is True
+        assert client.closed is False
+
+    # Assert: session client was closed on exit, main repl stays open
+    assert client.closed is True
+    assert box.repl is not None
+    assert box.repl.closed is False
+    box.close()
+
+
+def test_alive_returns_false_when_repl_ping_raises_repl_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead REPL connection raising ReplError must report alive() == False."""
+    from bioagents.sandbox.repl.client import ReplError
+
+    # Arrange
+    _install(monkeypatch, _FakeContainer(["REPL_READY"]))
+    box = Sandbox()
+    box.start()
+    assert box.repl is not None
+    monkeypatch.setattr(box.repl, "ping", lambda: (_ for _ in ()).throw(ReplError("closed")))
+
+    # Act / Assert
+    assert box.alive() is False
+    box.close()
+
+
+def test_host_config_clamps_nano_cpus_to_host_cpu_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Docker refuses nano_cpus above the host's core count (HTTP 400 on 2-CPU runners)."""
+    # Fewer host CPUs than requested -> clamped to host count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: 2)
+    cfg_small = SandboxConfig(
+        cpu_count=4.0, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_small["nano_cpus"] == 2_000_000_000
+
+    # More host CPUs than requested -> keeps requested cpu_count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: 8)
+    cfg_large = SandboxConfig(
+        cpu_count=4.0, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_large["nano_cpus"] == 4_000_000_000
+
+    # Unknown host CPU count -> falls back to requested cpu_count.
+    monkeypatch.setattr(mod.os, "cpu_count", lambda: None)
+    cfg_unknown = SandboxConfig(
+        cpu_count=3.5, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
+    ).host_config(10000)
+    assert cfg_unknown["nano_cpus"] == 3_500_000_000

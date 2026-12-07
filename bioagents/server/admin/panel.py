@@ -112,18 +112,18 @@ class RunRecorder:
                     for outcome in result.report.outcomes
                 ],
             )
-        except Exception:  # never let bookkeeping sink a finished run
+        except Exception:  # never let bookkeeping sink a finished run  # noqa: BLE001
             logger.warning("could not record run %s", self.run_id, exc_info=True)
 
     def crashed(self, error: str) -> None:
         """Record a run that raised."""
         try:
             self.store.crash_run(self.run_id, error)
-        except Exception:
+        except Exception:  # bookkeeping must not mask the crash  # noqa: BLE001
             logger.warning("could not record crash of run %s", self.run_id, exc_info=True)
 
 
-def build_router(panel: AdminPanel) -> APIRouter:
+def build_router(panel: AdminPanel) -> APIRouter:  # debt: split before adding to it  # noqa: C901
     """The ``/api/admin`` routes, all but two of them behind the password."""
     router = APIRouter(prefix="/api/admin")
 

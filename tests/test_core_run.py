@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -17,7 +18,7 @@ import pytest
 from bioagents.core.blackboard import Blackboard
 from bioagents.core.llm import Message, Reply, Usage
 from bioagents.core.plan import TaskGraph
-from bioagents.core.run import RunConfig, run_task
+from bioagents.core.run import RunConfig, requirements_block, run_task
 from bioagents.sandbox.repl.client import ExecResult
 from bioagents.sandbox.repl.protocol import Status
 
@@ -290,32 +291,64 @@ def test_the_synthesizer_is_told_which_nodes_did_not_finish(
 
 def test_events_let_a_ui_follow_the_run(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
     # Arrange
-    seen: list[str] = []
+    seen: list[tuple[str, dict[str, Any]]] = []
 
     # Act
-    run_task(
+    result = run_task(
         "task",
         RunConfig(workspace=tmp_path),
         chat=ScriptedChat(plan=_plan_json()),
-        on_event=lambda kind, payload: seen.append(kind),
+        on_event=lambda kind, payload: seen.append((kind, payload)),
     )
 
-    # Assert — the run brackets itself, and the scheduler fills the middle.
-    assert seen[0] == "plan_ready"
-    assert seen[-1] == "answer"
-    assert "node_started" in seen
+    # Assert — the run brackets itself, and scheduler + agent fill the middle.
+    kinds = [kind for kind, _ in seen]
+    assert kinds[0] == "plan_ready"
+    assert seen[0][1] == {"plan": result.graph.to_dict(), "summary": result.graph.summary()}
+    assert kinds[-1] == "answer"
+    assert seen[-1][1] == {"text": result.answer}
+    assert "node_started" in kinds
+    assert "code" in kinds
+    assert "output" in kinds
 
 
 def test_the_result_serialises_for_a_run_log(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
     # Act
-    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+    result = run_task(
+        "my task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json())
+    )
     payload = result.to_dict()
 
     # Assert
-    assert json.loads(json.dumps(payload))["ok"] is True
-    assert payload["plan"]["nodes"][0]["id"] == "dock"
-    assert payload["usage"]["calls"] == 3
-    assert payload["blackboard"]["facts"]
+    round_tripped = json.loads(json.dumps(payload))
+    assert set(round_tripped) == {
+        "task",
+        "answer",
+        "ok",
+        "elapsed_sec",
+        "workspace",
+        "plan",
+        "report",
+        "usage",
+        "time",
+        "blackboard",
+    }
+    assert round_tripped["task"] == "my task"
+    assert round_tripped["answer"] == result.answer
+    assert round_tripped["ok"] is True
+    assert round_tripped["elapsed_sec"] == pytest.approx(result.elapsed_sec)
+    assert round_tripped["workspace"] == str(tmp_path.resolve())
+    assert round_tripped["plan"]["nodes"][0]["id"] == "dock"
+    assert round_tripped["report"] == result.report.to_dict()
+    assert round_tripped["usage"] == {
+        "calls": 3,
+        "prompt_tokens": 30,
+        "completion_tokens": 12,
+        "cached_tokens": 0,
+        "by_model": {"gpt-5.1": 28, "gpt-5.1-mini": 14},
+    }
+    assert round_tripped["blackboard"]["facts"]
+    assert round_tripped["blackboard"]["artifacts"][0]["path"] == "scores.csv"
 
 
 def test_the_summary_names_the_workspace(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
@@ -331,8 +364,9 @@ def test_elapsed_time_is_recorded(tmp_path: Path, sandboxes: list[FakeSandbox]) 
     # Act
     result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
 
-    # Assert
-    assert result.elapsed_sec >= 0.0
+    # Assert — bounded above so adding instead of subtracting monotonic timestamps fails.
+    assert 0.0 <= result.elapsed_sec < 60.0
+    assert result.task == "task"
 
 
 def test_a_shared_usage_counter_sees_every_tier(
@@ -457,3 +491,145 @@ class TestARunSomeoneIsWatching:
 
         assert config.workspace == tmp_path
         assert config.image == "some-image"
+
+
+def test_requirements_block_formats_deduplicated_patterns() -> None:
+    assert requirements_block(["*.csv", "plot.png", "*.csv"]) == (
+        "\n\nThis run is judged on the files it leaves in /workspace. It must "
+        "produce at least one file matching each of these patterns: "
+        "*.csv, plot.png. Declare them as deliverables on whichever node produces them."
+    )
+
+
+def test_run_task_wires_default_chat_gpus_budgets_and_logs_summary(
+    tmp_path: Path,
+    sandboxes: list[FakeSandbox],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange — chat=None constructs LitellmChat; deliverables reach the planner;
+    # gpus, budget_sec, max_workers, and max_steps are forwarded; plan/time/usage are logged.
+    scripted = ScriptedChat(plan=_plan_json())
+    monkeypatch.setattr("bioagents.core.run.LitellmChat", lambda: scripted)
+
+    captured_scheduler_kwargs: dict[str, Any] = {}
+    captured_executor_kwargs: dict[str, Any] = {}
+    real_scheduler = __import__("bioagents.core.run", fromlist=["Scheduler"]).Scheduler
+    real_code_executor = __import__("bioagents.core.run", fromlist=["code_executor"]).code_executor
+
+    def spy_scheduler(*args: Any, **kwargs: Any) -> Any:
+        captured_scheduler_kwargs.update(kwargs)
+        return real_scheduler(*args, **kwargs)
+
+    def spy_code_executor(*args: Any, **kwargs: Any) -> Any:
+        captured_executor_kwargs.update(kwargs)
+        return real_code_executor(*args, **kwargs)
+
+    monkeypatch.setattr("bioagents.core.run.Scheduler", spy_scheduler)
+    monkeypatch.setattr("bioagents.core.run.code_executor", spy_code_executor)
+
+    cfg = RunConfig(
+        workspace=tmp_path,
+        gpus="on",
+        budget_sec=120.0,
+        max_workers=2,
+        max_steps=5,
+        deliverables=("scores.csv",),
+    )
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="bioagents.core.run"):
+        result = run_task("dock ligands", cfg)
+
+    # Assert — planner saw requirements, synthesizer saw the raw task.
+    planner_prompt = scripted.calls[0][1][-1].content
+    assert "dock ligands" in planner_prompt
+    assert "scores.csv" in planner_prompt
+    synth_prompt = scripted.calls[-1][1][-1].content
+    assert "Task: dock ligands" in synth_prompt
+
+    # Config wiring.
+    assert sandboxes[0].config.gpus == "on"
+    assert captured_scheduler_kwargs["budget_sec"] == 120.0
+    assert captured_scheduler_kwargs["max_workers"] == 2
+    assert captured_scheduler_kwargs["workspace"] == tmp_path.resolve()
+    assert captured_executor_kwargs["max_steps"] == 5
+
+    # Structured run summary logs.
+    assert f"plan: {result.graph.summary()}" in caplog.messages
+    assert any(
+        msg.startswith("time: ")
+        and " wall = " in msg
+        and " model (" in msg
+        and " sandbox (" in msg
+        and " other" in msg
+        for msg in caplog.messages
+    )
+    assert f"usage: {result.usage.summary()}" in caplog.messages
+
+    # Non-zero model and sandbox shares are formatted as percentages (share * 100).
+    class _TimedChat(ScriptedChat):
+        def __call__(
+            self, messages: Sequence[Message], *, model: str, timeout: float = 180.0
+        ) -> Reply:
+            r = super().__call__(messages, model=model, timeout=timeout)
+            return Reply(
+                text=r.text,
+                model=r.model,
+                prompt_tokens=r.prompt_tokens,
+                completion_tokens=r.completion_tokens,
+                elapsed_sec=0.5,
+            )
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="bioagents.core.run"):
+        timed_result = run_task(
+            "timed",
+            RunConfig(workspace=tmp_path),
+            chat=_TimedChat(plan=_plan_json()),
+        )
+    split = timed_result.usage.breakdown(timed_result.elapsed_sec)
+    assert (
+        f"time: {split['wall_sec']:.0f}s wall = {split['model_sec']:.0f}s model "
+        f"({split['model_share'] * 100:.0f}%) + {split['sandbox_sec']:.0f}s sandbox "
+        f"({split['sandbox_share'] * 100:.0f}%) + {split['other_sec']:.0f}s other"
+    ) in caplog.messages
+
+
+def test_run_task_forwards_budget_to_planner(tmp_path: Path, sandboxes: list[FakeSandbox]) -> None:
+    # A plan whose critical path exceeds RunConfig.budget_sec is rejected by
+    # plan_run before execution starts.
+    too_long = json.dumps(
+        {
+            "goal": "g",
+            "nodes": [
+                {
+                    "id": "a",
+                    "role": "coder",
+                    "goal": "g",
+                    "budget_sec": 500,
+                    "deliverables": ["*.csv"],
+                }
+            ],
+        }
+    )
+    fits = _plan_json()  # budget_sec = 60
+
+    class TwoStepPlanChat(ScriptedChat):
+        def __init__(self) -> None:
+            super().__init__(plan=fits)
+            self._plans = [too_long, fits]
+
+        def __call__(
+            self, messages: Sequence[Message], *, model: str, timeout: float = 180.0
+        ) -> Reply:
+            if "You plan computational biology work" in messages[0].content:
+                self.plan = self._plans.pop(0)
+            return super().__call__(messages, model=model, timeout=timeout)
+
+    chat = TwoStepPlanChat()
+    result = run_task("task", RunConfig(workspace=tmp_path, budget_sec=200.0), chat=chat)
+
+    assert result.ok
+    assert result.graph.critical_path_sec == 60.0
+    assert result.usage.calls == 4  # 2 plan attempts + 1 execute + 1 report

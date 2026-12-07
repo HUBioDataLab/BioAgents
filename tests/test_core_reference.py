@@ -117,7 +117,8 @@ class TestAClassListsItsMethods:
         text = build_api_reference()
 
         line = next(line for line in text.splitlines() if "ClinVar.gene(" in line)
-        assert "symbol" in line and "max_records" in line
+        assert "symbol" in line
+        assert "max_records" in line
 
     def test_a_method_carries_its_summary_line(self) -> None:
         text = build_api_reference()
@@ -192,3 +193,82 @@ class TestThePlannerIsToldWhatExists:
 
         line = next(ln for ln in capability_digest().splitlines() if "biokit.dock" in ln)
         assert "SMILES" in line
+
+
+class TestReferenceGenerationEdgeCases:
+    """Edge cases in introspecting modules and regenerating the checked-in file."""
+
+    def test_unannotated_property_omits_return_arrow(self) -> None:
+        from bioagents.core.reference import _members
+
+        # Arrange — a class with a property whose getter has no return annotation.
+        class Sample:
+            @property
+            def plain(self):
+                """An unannotated property."""
+                return 1
+
+        # Act
+        lines = _members(Sample, "Sample")
+
+        # Assert
+        assert lines[0] == "    Sample.plain  (property)"
+        assert lines[1] == "        An unannotated property."
+
+    def test_non_callable_module_attribute_does_not_truncate_later_entries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A constant or instance defined in a module sorts alphabetically; skipping
+        # it must not stop the loop from documenting later functions.
+        import types
+
+        from bioagents.core import reference
+
+        # Arrange
+        fake_module = types.ModuleType("biokit._fake_mod")
+
+        class _Marker:
+            pass
+
+        marker = _Marker()
+        marker.__module__ = "biokit._fake_mod"
+
+        def zebra_func(x: int) -> int:
+            """Runs after the non-callable attribute."""
+            return x
+
+        zebra_func.__module__ = "biokit._fake_mod"
+        fake_module.aaa_marker = marker  # type: ignore[attr-defined]  # test double
+        fake_module.zebra_func = zebra_func  # type: ignore[attr-defined]  # test double
+
+        monkeypatch.setattr(reference.importlib, "import_module", lambda name: fake_module)
+
+        # Act
+        lines = reference._entries("biokit._fake_mod")
+
+        # Assert
+        assert any("biokit._fake_mod.zebra_func(" in ln for ln in lines)
+
+    def test_main_writes_the_reference_and_reports_byte_count(
+        self,
+        tmp_path: pytest.TempPathFactory,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from pathlib import Path
+
+        from bioagents.core import reference
+
+        # Arrange
+        out_path = Path(str(tmp_path)) / "biokit_api.txt"
+        monkeypatch.setattr(reference, "REFERENCE_PATH", out_path)
+        monkeypatch.setattr(reference, "build_api_reference", lambda: "header\nbody\n")
+
+        # Act
+        rc = reference.main()
+
+        # Assert
+        assert rc == 0
+        assert out_path.read_text(encoding="utf-8") == "header\nbody\n"
+        captured = capsys.readouterr().out
+        assert f"wrote {out_path} ({len('header\nbody\n'):,} bytes)" in captured

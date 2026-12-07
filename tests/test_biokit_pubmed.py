@@ -586,3 +586,86 @@ def test_an_api_key_raises_the_spacing_to_ncbis_ten_per_second_limit(
     # Assert
     assert limiter.min_interval == RATE_LIMIT_WITH_KEY
     assert limiter.min_interval >= 1 / 10
+
+
+# -- additional edge cases ----------------------------------------------
+
+
+def test_search_rejects_non_positive_max_records() -> None:
+    """A zero or negative record cap is a caller mistake and must fail fast."""
+    client, _ = _pubmed()
+    with pytest.raises(ValueError, match="max_records must be positive"):
+        client.search("cancer", max_records=0)
+
+
+def test_summaries_skips_non_dict_entries_in_result_table() -> None:
+    """If NCBI's result dict omits or corrupts one UID entry, valid siblings
+    still come back."""
+    # Arrange
+    payload = {
+        "result": {
+            "uids": ["31915379", "99999999"],
+            "31915379": _summary_record("31915379"),
+            "99999999": "not-a-record",
+        }
+    }
+    client, _ = _pubmed(esummary=payload)
+
+    # Act
+    articles = client.summaries(["31915379", "99999999"])
+
+    # Assert
+    assert [a.pmid for a in articles] == ["31915379"]
+
+
+def test_xml_parser_handles_missing_pmid_missing_article_elocation_doi_and_blank_fields() -> None:
+    """Real PubMed XML includes stub citations, ELocationID DOIs, blank abstract
+    sections, unnamed authors, and records without titles or dates."""
+    # Arrange
+    xml = """\
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>   </PMID>
+    </MedlineCitation>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>1001</PMID>
+    </MedlineCitation>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>1002</PMID>
+      <Article>
+        <Journal>
+          <Title>Stub Journal</Title>
+        </Journal>
+        <Abstract>
+          <AbstractText Label="EMPTY">   </AbstractText>
+          <AbstractText>Kept text.</AbstractText>
+        </Abstract>
+        <AuthorList>
+          <Author><ForeName>Orphan</ForeName></Author>
+          <Author><LastName>Curie</LastName><ForeName>Marie</ForeName></Author>
+        </AuthorList>
+        <ELocationID EIdType="pii">S1234</ELocationID>
+        <ELocationID EIdType="doi">10.5555/eloc.2026</ELocationID>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>
+"""
+
+    # Act
+    articles = parse_articles(xml)
+
+    # Assert
+    assert [a.pmid for a in articles] == ["1001", "1002"]
+    assert articles[0] == Article(pmid="1001")
+    second = articles[1]
+    assert second.title == ""
+    assert second.year is None
+    assert second.abstract == "Kept text."
+    assert second.authors == ("Marie Curie",)
+    assert second.doi == "10.5555/eloc.2026"

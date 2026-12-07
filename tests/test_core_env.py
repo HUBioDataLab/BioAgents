@@ -7,12 +7,13 @@ on the machine where the shell happens to be set up and nowhere else.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
 import pytest
 
-from bioagents.core.env import find_env_file, load_env
+from bioagents.core.env import find_env_file, load_env, load_env_and_log
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -197,3 +198,38 @@ def test_the_benchmark_loads_the_env(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit):
         main([])
     assert called == ["load"]
+
+
+def test_load_env_and_log_announces_the_loaded_file_without_leaking_values(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The log must tell the operator which .env was read, and never echo the
+    # secret values stored inside it.
+    # Arrange
+    target = tmp_path / ".env"
+    target.write_text("BIOAGENTS_TEST_KEY=top-secret-value\n", encoding="utf-8")
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="bioagents.core.env"):
+        loaded = load_env_and_log(target)
+
+    # Assert
+    assert loaded == target
+    assert os.environ["BIOAGENTS_TEST_KEY"] == "top-secret-value"
+    assert caplog.messages == [f"read configuration from {target}"]
+    assert "top-secret-value" not in caplog.text
+
+
+def test_load_env_and_log_stays_silent_when_no_file_exists(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    missing = tmp_path / "missing.env"
+
+    # Act
+    with caplog.at_level(logging.INFO, logger="bioagents.core.env"):
+        loaded = load_env_and_log(missing)
+
+    # Assert
+    assert loaded is None
+    assert caplog.messages == []

@@ -196,7 +196,8 @@ class TestReadingASummary:
 
         line = client.records(["5"])[0].render()
 
-        assert "R214Q" in line and "Pathogenic" in line
+        assert "R214Q" in line
+        assert "Pathogenic" in line
 
 
 # -- asking the question an agent actually has --------------------------
@@ -346,3 +347,77 @@ class TestHowItIdentifiesItself:
         monkeypatch.delenv("NCBI_API_KEY", raising=False)
 
         assert set(ClinVar().http.allowed_hosts) == {HOST}
+
+    def test_api_key_is_attached_to_outbound_requests(self) -> None:
+        """Supplying an explicit api_key must send it on every E-utilities request."""
+        # Arrange
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+        client._api_key = "secret-key"
+
+        # Act
+        client.gene("CDK2")
+
+        # Assert
+        assert all(params.get("api_key") == "secret-key" for _, params in transport.calls)
+
+
+def test_search_rejects_non_positive_max_records() -> None:
+    """Zero or negative max_records must fail before issuing any HTTP request."""
+    client, transport = _clinvar()
+    with pytest.raises(ValueError, match="max_records must be positive"):
+        client.search("CDK2[gene]", max_records=0)
+    assert transport.calls == []
+
+
+def test_search_tolerates_unparseable_total_count() -> None:
+    """If ClinVar omits or returns a non-numeric count, search returns the IDs
+    with total=None instead of crashing on int()."""
+    # Arrange
+    client, _ = _clinvar(esearch={"esearchresult": {"count": "not-a-number", "idlist": ["1", "2"]}})
+
+    # Act
+    page = client.search("CDK2[gene]")
+
+    # Assert
+    assert page.records == ["1", "2"]
+    assert page.total is None
+    assert page.truncated is False
+
+
+def test_records_skips_non_dict_summary_entries() -> None:
+    """A malformed entry for one UID must not drop valid sibling variants."""
+    # Arrange
+    esummary = {
+        "result": {
+            "uids": ["1", "2"],
+            "1": _summary("1"),
+            "2": "corrupt",
+        }
+    }
+    client, _ = _clinvar(esummary=esummary)
+
+    # Act
+    variants = client.records(["1", "2"])
+
+    # Assert
+    assert [v.variation_id for v in variants] == ["1"]
+
+
+def test_gene_logs_truncation_notice_when_hit_cap_is_reached(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When a gene has more variants than max_records, gene() logs the
+    truncation summary so callers can see the set is partial."""
+    # Arrange
+    client, _ = _clinvar(
+        esearch=_esearch(["1", "2"], total=5000),
+        esummary=_esummary(_summary("1"), _summary("2")),
+    )
+
+    # Act
+    with caplog.at_level("INFO", logger="biokit.data.variants"):
+        variants = client.gene("TP53", max_records=2)
+
+    # Assert
+    assert len(variants) == 2
+    assert "ClinVar TP53:" in caplog.text

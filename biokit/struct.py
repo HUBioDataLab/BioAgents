@@ -33,7 +33,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import AllChem, rdMolAlign
+from rdkit.Chem import rdMolAlign
+
+from biokit._rdkit import AllChem
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -449,8 +451,10 @@ def _aligned_pairs(left: str, right: str) -> list[tuple[int, int]]:
     alignment = next(iter(aligner.align(left, right)))
     pairs: list[tuple[int, int]] = []
     for left_block, right_block in zip(alignment.aligned[0], alignment.aligned[1], strict=True):
-        for offset in range(left_block[1] - left_block[0]):
-            pairs.append((left_block[0] + offset, right_block[0] + offset))
+        pairs.extend(
+            (left_block[0] + offset, right_block[0] + offset)
+            for offset in range(left_block[1] - left_block[0])
+        )
     return pairs
 
 
@@ -546,7 +550,8 @@ def _superposed_distances(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     u, _, vt = np.linalg.svd(b_centred.T @ a_centred)
     flip = np.sign(np.linalg.det(vt.T @ u.T))
     rotation = vt.T @ np.diag([1.0, 1.0, flip]) @ u.T
-    return np.linalg.norm(a_centred - (rotation @ b_centred.T).T, axis=1)
+    distances: np.ndarray = np.linalg.norm(a_centred - (rotation @ b_centred.T).T, axis=1)
+    return distances
 
 
 def _spans(numbers: list[int], distances: list[float]) -> tuple[Span, ...]:

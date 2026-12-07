@@ -9,6 +9,7 @@ prompt stays byte-identical so a provider can cache it.
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -16,14 +17,22 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from bioagents.core.agent import (
+    CONTAINER_LOG_LINES,
     MAX_OBSERVATION_CHARS,
     REPORTING_RESERVE_SEC,
+    RESEND_MIN_DUPLICATED_CHARS,
+    RESEND_MIN_RATIO,
     ROLE_NOTES,
     SYSTEM_PROMPT,
+    WORKING_FLOOR_SEC,
     CodeAgent,
+    Resend,
+    _resemblance,
     clip,
     code_executor,
     extract_code,
+    report_container_output,
+    system_prompt,
 )
 from bioagents.core.llm import Message, Reply, Usage
 from bioagents.core.plan import ALL_ROLES, ROLES, Node
@@ -704,7 +713,7 @@ class TestTheReportingReserveIsNotSpentOnCells:
 
         agent = self._agent()
         for remaining in (105.0, 150.0, 300.0, 600.0, 3600.0):
-            budget = CodeAgent._cell_budget(agent, remaining)  # type: ignore[arg-type]
+            budget = CodeAgent._cell_budget(agent, remaining)  # type: ignore[arg-type]  # test double
             assert remaining - budget >= REPORTING_RESERVE_SEC, remaining
 
     def test_there_is_a_floor_below_which_no_cell_is_worth_issuing(self) -> None:
@@ -845,7 +854,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" in third.lower()
         assert "namespace" in third.lower()
 
@@ -859,7 +868,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in third.lower()
 
     def test_the_first_cell_is_never_a_copy(self) -> None:
@@ -867,7 +876,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        second = agent.chat.seen[1][-1].content  # type: ignore[attr-defined]
+        second = agent.chat.seen[1][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in second.lower()
 
     def test_a_small_cell_is_left_alone(self) -> None:
@@ -876,7 +885,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in third.lower()
 
     def test_it_says_how_much_was_repeated(self) -> None:
@@ -887,7 +896,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         # Both units: the proportion says it is a copy, the character count
         # says what that cost.
         assert "%" in third
@@ -906,7 +915,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "characters" in third
 
     def test_a_small_cell_resent_whole_is_still_left_alone(self) -> None:
@@ -916,7 +925,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "characters of your last" not in third
 
     def test_a_resend_is_logged_as_well_as_told(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -964,7 +973,7 @@ class TestADeadInterpreterIsNotACodeMistake:
     @staticmethod
     def _dead() -> Exception:
         error = RuntimeError("Sandbox REPL closed the connection")
-        error.interpreter_lost = True  # type: ignore[attr-defined]
+        error.interpreter_lost = True  # type: ignore[attr-defined]  # test double
         return error
 
     def _agent_meeting(self, error: Exception) -> tuple[Any, Any]:
@@ -1002,7 +1011,7 @@ class TestADeadInterpreterIsNotACodeMistake:
     def test_a_cell_over_its_budget_is_still_the_agent_s_to_handle(self) -> None:
         # The interpreter is alive; "take a cheaper route" is right here.
         over = RuntimeError("Cell exceeded its 1800s budget while still alive")
-        over.interpreter_lost = False  # type: ignore[attr-defined]
+        over.interpreter_lost = False  # type: ignore[attr-defined]  # test double
 
         result, sandbox = self._agent_meeting(over)
 
@@ -1042,7 +1051,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
 
             def execute(self, code: str, **kwargs: Any) -> _Exec:
                 error = RuntimeError("Sandbox REPL closed the connection")
-                error.interpreter_lost = True  # type: ignore[attr-defined]
+                error.interpreter_lost = True  # type: ignore[attr-defined]  # test double
                 raise error
 
             def logs(self, tail: int = 40) -> str:
@@ -1079,11 +1088,12 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
             code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(_node(), "", budget=600.0)
 
         assert sandbox.asked == 1
+        assert "node dock lost its interpreter" in caplog.text
         assert "MemoryError" in caplog.text
 
     def test_a_node_that_ended_well_is_not_interrogated(self) -> None:
         sandbox = self._dies()
-        sandbox.execute = lambda code, **kw: _Exec(status="final_answer", value=1)  # type: ignore[method-assign]
+        sandbox.execute = lambda code, **kw: _Exec(status="final_answer", value=1)  # type: ignore[method-assign]  # test double
 
         code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)(
             _node(), "", budget=600.0
@@ -1097,7 +1107,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
             pass
 
         sandbox = _Mute([])
-        sandbox.execute = lambda code, **kw: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        sandbox.execute = lambda code, **kw: (_ for _ in ()).throw(  # type: ignore[method-assign]  # test double
             type("E", (RuntimeError,), {"interpreter_lost": True})("gone")
         )
 
@@ -1109,10 +1119,477 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
 
     def test_a_container_that_will_not_answer_does_not_fail_the_node(self) -> None:
         sandbox = self._dies()
-        sandbox.logs = lambda tail=40: (_ for _ in ()).throw(OSError("docker is gone"))  # type: ignore[method-assign]
+        sandbox.logs = lambda tail=40: (_ for _ in ()).throw(OSError("docker is gone"))  # type: ignore[method-assign]  # test double
 
         outcome = code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(
             _node(), "", budget=600.0
         )
 
         assert not outcome.ok
+
+
+class TestAgentDetailsAndEdgeCases:
+    """Precise behavioral checks for prompt assembly, clipping, events, budgets, and salvage."""
+
+    def test_system_prompt_prepends_published_tools_header(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("bioagents.core.agent.toolbox.reference", lambda: "my_tool()")
+        assert system_prompt() == (
+            SYSTEM_PROMPT
+            + "\n\n# Tools agents published earlier, already tested. Prefer them to\n"
+            + "# writing the same thing again.\n"
+            + "my_tool()"
+        )
+
+    def test_resend_thresholds_and_autojunk_disabled_on_repetitive_code(self) -> None:
+        # Exact boundary is truthy; just below either threshold is falsy.
+        assert bool(Resend(ratio=RESEND_MIN_RATIO, characters=RESEND_MIN_DUPLICATED_CHARS)) is True
+        assert (
+            bool(Resend(ratio=RESEND_MIN_RATIO - 0.01, characters=RESEND_MIN_DUPLICATED_CHARS))
+            is False
+        )
+        assert (
+            bool(Resend(ratio=RESEND_MIN_RATIO, characters=RESEND_MIN_DUPLICATED_CHARS - 1))
+            is False
+        )
+
+        # >200 lines where half are a repeated line interleaved with differing lines:
+        # with autojunk=True difflib marks the repeated line as junk (ratio ~0.005);
+        # with autojunk=False the true 50% overlap is preserved.
+        prev = "".join(f"a_{i}\n" if i % 2 else "x += 1\n" for i in range(210))
+        curr = "".join(f"b_{i}\n" if i % 2 else "x += 1\n" for i in range(210))
+        assert _resemblance(prev, curr).ratio == pytest.approx(0.5)
+
+    def test_clip_exact_boundaries_and_balanced_head_tail(self) -> None:
+        assert clip("") == ""
+        assert clip("0123456789", limit=10) == "0123456789"
+        assert clip("0123456789ABCDEF", limit=10) == "01234\n... [6 characters omitted] ...\nBCDEF"
+
+    def test_instructions_format_roles_deliverables_and_sections(self) -> None:
+        agent = CodeAgent(_Chat([]), _Sandbox([]))
+        msgs = agent.instructions(
+            _node(role="coder", deliverables=("a.csv", "b.png"), acceptance="table has 10 rows"),
+            "upstream fact",
+        )
+        assert [m.role for m in msgs] == ["system", "user"]
+        assert msgs[1].content == (
+            "Task: dock the ligands\n\n"
+            "You must leave these files in /workspace: a.csv, b.png. "
+            "The run is checked against the files, not against your summary.\n\n"
+            "It is done when: table has 10 rows\n\n"
+            "upstream fact"
+        )
+
+    def test_events_payloads_broken_listener_and_chat_timeout(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Track chat timeouts and sandbox budgets as well as emitted event payloads.
+        timeouts: list[float] = []
+        cell_budgets: list[float] = []
+
+        class _SpyChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                timeouts.append(timeout)
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        class _SpySandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                cell_budgets.append(kwargs["budget"])
+                return super().execute(code, **kwargs)
+
+        events: list[tuple[str, dict[str, Any]]] = []
+        usage = Usage()
+        chat = _SpyChat(["just thinking", "```python\nfinal_answer(None)\n```"])
+        sandbox = _SpySandbox([_Exec(status="final_answer", value=None, stdout="from stdout")])
+        agent = CodeAgent(
+            chat, sandbox, usage=usage, max_steps=4, on_event=lambda k, p: events.append((k, p))
+        )
+
+        outcome = agent.run(_node(role="coder"))
+
+        assert outcome.ok is True
+        assert outcome.summary == "from stdout"
+        assert 0.0 <= outcome.elapsed_sec < 60.0
+        assert 0.0 <= usage.sandbox_sec < 60.0
+        # Default budget is 900.0 -> chat timeout capped at 180.0, cell budget == 900 - reserve.
+        assert timeouts == [180.0, 180.0]
+        assert cell_budgets[0] == pytest.approx(900.0 - REPORTING_RESERVE_SEC, abs=0.2)
+        assert sandbox.ran == ["final_answer(None)"]
+
+        # Smaller budget (<180s) caps chat timeout to remaining budget instead of 180s default.
+        short_timeouts: list[float] = []
+
+        class _ShortChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                short_timeouts.append(timeout)
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        CodeAgent(
+            _ShortChat(["```python\nfinal_answer(1)\n```"]),
+            _Sandbox([_Exec(status="final_answer", value=1)]),
+        ).run(_node(), budget=100.0)
+        assert short_timeouts[0] == pytest.approx(100.0, abs=1.0)
+        # First reply had no code: assistant message preserved, exact nudge sent, thought emitted.
+        assert chat.seen[1][1].content == "Task: dock the ligands"
+        assert chat.seen[1][2] == Message("assistant", "just thinking")
+        assert chat.seen[1][3] == Message(
+            "user",
+            "That reply had no code block. Reply with exactly one fenced "
+            "Python block, and call final_answer(...) when the task is done.",
+        )
+        assert events == [
+            ("waiting", {"node_id": "dock", "step": 1, "model": "gpt-5.1"}),
+            ("waited", {"node_id": "dock", "step": 1, "elapsed_sec": 0.0}),
+            ("thought", {"node_id": "dock", "text": "just thinking"}),
+            ("waiting", {"node_id": "dock", "step": 2, "model": "gpt-5.1"}),
+            ("waited", {"node_id": "dock", "step": 2, "elapsed_sec": 0.0}),
+            ("code", {"node_id": "dock", "step": 2, "code": "final_answer(None)"}),
+            ("output", {"node_id": "dock", "step": 2, "text": "from stdout"}),
+        ]
+
+        # Final answer value longer than 1500 chars is clipped to 1500.
+        long_val = "v" * 1501
+        long_outcome = CodeAgent(
+            _Chat(["```python\nfinal_answer('v'*1501)\n```"]),
+            _Sandbox([_Exec(status="final_answer", value=long_val)]),
+        ).run(_node())
+        assert "1 characters omitted" in long_outcome.summary
+
+        # A failing event listener logs its error without breaking the run.
+        def broken(kind: str, payload: dict[str, Any]) -> None:
+            raise RuntimeError("socket closed")
+
+        with caplog.at_level(logging.ERROR, logger="bioagents.core.agent"):
+            res = CodeAgent(
+                _Chat(["```python\nfinal_answer(1)\n```"]),
+                _Sandbox([_Exec(status="final_answer", value=1)]),
+                on_event=broken,
+            ).run(_node())
+        assert res.ok is True
+        assert any("event listener failed for 'code'" in msg for msg in caplog.messages)
+
+    def test_budget_boundaries_zero_subsecond_and_exact_working_floor(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Budget == 0 stops immediately before any model call with steps=0.
+        with caplog.at_level(logging.INFO, logger="bioagents.core.agent"):
+            zero = CodeAgent(_Chat([]), _Sandbox([])).run(_node(), budget=0.0)
+        assert zero.ok is False
+        assert zero.interpreter_lost is False
+        assert zero.steps == 0
+        assert 0.0 <= zero.elapsed_sec < 60.0
+        assert zero.summary == "node 'dock' ran out of time without calling final_answer"
+        assert "node dock stopped: ran out of time" in caplog.messages
+
+        # Sub-second budget (0.5s): enters loop, gets code, then hits WORKING_FLOOR_SEC.
+        sub = CodeAgent(_Chat(["```python\nx = 1\n```"]), _Sandbox([])).run(_node(), budget=0.5)
+        assert sub.ok is False
+        assert sub.steps == 1
+        assert sub.transcript == ("x = 1",)
+        assert sub.summary == "node 'dock' ran out of time without calling final_answer"
+
+        # Exactly WORKING_FLOOR_SEC remaining (pinned clock) executes the cell.
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: 100.0)
+        sandbox = _Sandbox([_Exec(status="final_answer", value="done")])
+        exact = CodeAgent(_Chat(["```python\nfinal_answer('done')\n```"]), sandbox).run(
+            _node(), budget=WORKING_FLOOR_SEC
+        )
+        assert exact.ok is True
+        assert sandbox.ran == ["final_answer('done')"]
+
+    def test_cell_exception_logs_emits_clips_and_reports_interpreter_loss(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Non-fatal cell exception: clipped at 1000 chars in user prompt, sandbox_sec tracked,
+        # warning logged, output event emitted.
+        long_err = "E" * 1001
+
+        class _FlakySandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.ran.append(code)
+                if len(self.ran) == 1:
+                    raise RuntimeError(long_err)
+                return _Exec(status="final_answer", value="recovered")
+
+        events: list[tuple[str, dict[str, Any]]] = []
+        usage = Usage()
+        chat = _Chat(["```python\nstep1()\n```", "```python\nfinal_answer('recovered')\n```"])
+        agent = CodeAgent(
+            chat,
+            _FlakySandbox([]),
+            usage=usage,
+            max_steps=4,
+            on_event=lambda k, p: events.append((k, p)),
+        )
+
+        with caplog.at_level(logging.WARNING, logger="bioagents.core.agent"):
+            outcome = agent.run(_node())
+
+        assert outcome.ok is True
+        assert 0.0 <= usage.sandbox_sec < 60.0
+        assert any(f"cell failed for node dock: {long_err}" in msg for msg in caplog.messages)
+        assert events[3] == ("output", {"node_id": "dock", "step": 1, "text": long_err})
+        user_feedback = chat.seen[1][-1]
+        assert user_feedback.role == "user"
+        assert user_feedback.content == (
+            f"The cell failed: {clip(long_err, 1000)}\n\nAnything it wrote to "
+            "/workspace before it stopped is still there. Do not retry the same "
+            "thing: either take a cheaper route or report what you have with "
+            "final_answer(...).\n\n[turn 1 of 4]"
+        )
+
+        # Fatal interpreter loss reports exact step and reason.
+        class _LostSandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                err = RuntimeError("broken pipe")
+                err.interpreter_lost = (
+                    True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
+                )
+                raise err
+
+        lost = CodeAgent(_Chat(["```python\nwork()\n```"]), _LostSandbox([])).run(_node())
+        assert lost.ok is False
+        assert lost.interpreter_lost is True
+        assert lost.steps == 1
+        assert (
+            lost.summary == "node 'dock' lost the sandbox interpreter without calling final_answer"
+        )
+
+    def test_deliverable_nudge_and_resend_notice_combine_without_overwriting(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Both deliverables-exist nudge and resend warning fire on step 2, so `+=`
+        # keeps both notices in the same user turn.
+        big_cell = "\n".join(f"line_{i:03d} = {i} * 1234567890" for i in range(160))
+        assert len(big_cell) >= RESEND_MIN_DUPLICATED_CHARS
+        node = _node(deliverables=("out.csv",))
+
+        class _WriterSandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.ran.append(code)
+                if len(self.ran) == 2:
+                    (tmp_path / "out.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+                    return _Exec(stdout="wrote")
+                if len(self.ran) == 3:
+                    return _Exec(status="final_answer", value="ok")
+                return _Exec(stdout="prep")
+
+        chat = _Chat(
+            [
+                f"```python\n{big_cell}\n```",
+                f"```python\n{big_cell}\n```",
+                "```python\nfinal_answer('ok')\n```",
+            ]
+        )
+        agent = CodeAgent(chat, _WriterSandbox([]), max_steps=5, workspace=tmp_path)
+
+        with caplog.at_level(logging.INFO, logger="bioagents.core.agent"):
+            outcome = agent.run(node)
+
+        assert outcome.ok is True
+        step1_msg = chat.seen[1][-1].content
+        assert step1_msg == "prep\n\n[turn 1 of 5]"
+        step2_msg = chat.seen[2][-1].content
+        expected_chars = round(len(big_cell), -2)
+        assert (
+            "\n\n[/workspace now holds every file you were asked for. If they "
+            "are right, call final_answer(...) with what they say. Keep going "
+            "only to finish something the task asked for and these do not "
+            "cover — not to cross-check a source that has not failed.]"
+        ) in step2_msg
+        assert (
+            f"\n\n[That cell repeated roughly {expected_chars:,} characters of your last one "
+            "(100% of it). The namespace kept everything the previous cell bound before it "
+            "stopped, and /workspace kept its files, so send only what changes — not a "
+            "corrected copy of work that already ran.]"
+        ) in step2_msg
+        assert (
+            f"node dock step 2 repeated {len(big_cell)} characters (100%) of the previous cell"
+            in caplog.messages
+        )
+
+    def test_steps_left_closing_warning_and_last_call_paths(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Verify _steps_left at exact closing boundary and at step == max_steps.
+        agent = CodeAgent(_Chat([]), _Sandbox([]), max_steps=3)
+        assert agent._steps_left(2) == (
+            "\n\n[1 turn left. Stop working now: "
+            "write what you have to /workspace and call final_answer(...) with a "
+            "summary of it. A node that runs out of turns reports nothing.]"
+        )
+        assert agent._steps_left(3) == ""
+
+        # _last_call succeeds on sub-second remaining budget (0.5s), emits thought,
+        # logs salvage, clips summary at 1500 chars, and passes timeout <= 120.0.
+        timeouts: list[float] = []
+        long_salvage = "S" * 1501
+
+        class _SalvageChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                timeouts.append(timeout)
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        events: list[tuple[str, dict[str, Any]]] = []
+        chat = _SalvageChat([long_salvage])
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: 100.0)
+        salvage_agent = CodeAgent(
+            chat,
+            _Sandbox([_Exec(stdout="working")]),
+            max_steps=1,
+            on_event=lambda k, p: events.append((k, p)),
+        )
+        with caplog.at_level(logging.INFO, logger="bioagents.core.agent"):
+            salvaged = salvage_agent._last_call(
+                _node(), [Message("system", "s")], "m", deadline=100.5, started=99.0
+            )
+        assert salvaged is not None
+        assert salvaged.ok is False
+        assert salvaged.summary == clip(long_salvage, 1500)
+        assert salvaged.elapsed_sec == pytest.approx(1.0)
+        assert salvaged.transcript == ()
+        assert timeouts == [pytest.approx(0.5)]
+        # With >120s remaining, _last_call caps chat timeout at 120.0s.
+        timeouts.clear()
+        salvage_agent._last_call(
+            _node(), [Message("system", "s")], "m", deadline=600.0, started=99.0
+        )
+        assert timeouts == [pytest.approx(120.0)]
+        assert chat.seen[0][-1] == Message(
+            "user",
+            "You are out of turns. Reply with prose, not code: summarise what you "
+            "achieved, name the files you left in /workspace, and say plainly what "
+            "is missing. This is the only thing that will be reported.",
+        )
+        assert ("thought", {"node_id": "dock", "text": clip(long_salvage, 500)}) in events
+        assert "node dock ran out of steps; salvaged a summary" in caplog.messages
+
+        # _last_call returns None when remaining == 0.0 (no chat call made).
+        no_time_chat = _Chat(["should not be called"])
+        assert (
+            CodeAgent(no_time_chat, _Sandbox([]), max_steps=1)._last_call(
+                _node(), [], "m", deadline=100.0, started=99.0
+            )
+            is None
+        )
+        assert no_time_chat.seen == []
+
+        # _last_call returns None when chat returns empty/None text, falling back to _stopped.
+        class _EmptyReplyChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                if len(self.seen) == 0:
+                    return super().__call__(messages, model=model, timeout=timeout)
+                return Reply(text="", model=model)
+
+        stopped = CodeAgent(
+            _EmptyReplyChat(["```python\nx = 1\n```"]),
+            _Sandbox([_Exec(stdout="ok")]),
+            max_steps=1,
+        ).run(_node())
+        assert stopped.ok is False
+        assert stopped.steps == 1
+        assert stopped.transcript == ("x = 1",)
+        assert stopped.summary == "node 'dock' used all 1 steps without calling final_answer"
+
+        # _last_call catches chat exception and logs error with node id.
+        class _FailLastChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                if len(self.seen) == 0:
+                    return super().__call__(messages, model=model, timeout=timeout)
+                raise RuntimeError("api down")
+
+        with caplog.at_level(logging.ERROR, logger="bioagents.core.agent"):
+            fallback = CodeAgent(
+                _FailLastChat(["```python\nx = 1\n```"]),
+                _Sandbox([_Exec(stdout="ok")]),
+                max_steps=1,
+            ).run(_node())
+        assert fallback.summary == "node 'dock' used all 1 steps without calling final_answer"
+        assert any("final-answer turn failed for node dock" in msg for msg in caplog.messages)
+
+    def test_observe_formats_stdout_stderr_traceback_value_and_empty(self) -> None:
+        tb = "T" * 2501
+        obs_err = CodeAgent._observe(_Exec(stdout="out", stderr="err", traceback=tb))
+        assert obs_err == f"out\n\nstderr:\nerr\n\nThe cell raised:\n{clip(tb, 2500)}"
+
+        val = "V" * 1001
+        assert CodeAgent._observe(_Exec(value=val)) == f"Value: {clip(val, 1000)}"
+        assert CodeAgent._observe(_Exec(value=None)) == "(the cell produced no output)"
+
+    def test_code_executor_wiring_and_report_container_output_diagnostics(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Verify code_executor forwards workspace, max_steps, on_event, and budget.
+        events: list[tuple[str, dict[str, Any]]] = []
+        seen_budgets: list[float] = []
+
+        class _ConfiguredSandbox(_Sandbox):
+            def __init__(self) -> None:
+                super().__init__([_Exec(stdout="step1"), _Exec(status="final_answer", value="ok")])
+                self.config = type("Cfg", (), {"workspace": tmp_path})()
+
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                seen_budgets.append(kwargs["budget"])
+                (tmp_path / "res.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+                return super().execute(code, **kwargs)
+
+        chat = _Chat(["```python\nx = 1\n```", "```python\nfinal_answer('ok')\n```"])
+        sandbox = _ConfiguredSandbox()
+        executor = code_executor(
+            chat, sandbox, max_steps=2, on_event=lambda k, p: events.append((k, p))
+        )
+
+        result = executor(_node(deliverables=("res.csv",)), "", budget=200.0)
+
+        assert result.ok is True
+        assert seen_budgets[0] == pytest.approx(200.0 - REPORTING_RESERVE_SEC, abs=1.0)
+        assert any(k == "code" for k, _ in events)
+        # Workspace was wired so the deliverable nudge fired after step 1.
+        assert "/workspace now holds every file" in chat.seen[1][-1].content
+
+        # max_steps=1 stops after 1 step.
+        chat1 = _Chat(["```python\nx = 1\n```", ""])
+        res1 = code_executor(chat1, _Sandbox([_Exec(stdout="a")]), max_steps=1)(
+            _node(), "", budget=200.0
+        )
+        assert res1.ok is False
+        assert "used all 1 steps" in res1.summary
+
+        # report_container_output checks tail=CONTAINER_LOG_LINES, warning text,
+        # debug log on failure, and None/blank tail safety.
+        asked_tails: list[int | None] = []
+
+        class _LogSandbox:
+            def __init__(self, reply: Any, exc: Exception | None = None) -> None:
+                self.reply = reply
+                self.exc = exc
+
+            def logs(self, *, tail: int | None = None) -> Any:
+                asked_tails.append(tail)
+                if self.exc is not None:
+                    raise self.exc
+                return self.reply
+
+        with caplog.at_level(logging.WARNING, logger="bioagents.core.agent"):
+            report_container_output(_LogSandbox("OOMKilled"), "dock")  # type: ignore[arg-type]  # test double
+        assert asked_tails == [CONTAINER_LOG_LINES]
+        assert (
+            "node dock lost its interpreter; the container last said:\nOOMKilled" in caplog.messages
+        )
+
+        # Blank or None tail logs nothing and does not raise.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="bioagents.core.agent"):
+            report_container_output(_LogSandbox(None), "dock")  # type: ignore[arg-type]  # test double
+            report_container_output(_LogSandbox("   \n"), "dock")  # type: ignore[arg-type]  # test double
+        assert caplog.messages == []
+
+        # Failure to read logs emits debug message naming node_id and error.
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="bioagents.core.agent"):
+            report_container_output(
+                _LogSandbox("", exc=OSError("daemon down")),
+                "dock",  # type: ignore[arg-type]  # test double
+            )
+        assert "could not read the container's output for dock: daemon down" in caplog.messages

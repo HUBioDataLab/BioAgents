@@ -8,7 +8,12 @@ fixture that quietly rots.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -16,6 +21,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "integration: needs a real container or a real model")
     config.addinivalue_line("markers", "live: calls an external service over the network")
     config.addinivalue_line("markers", "slow: takes long enough to notice")
+    config.addinivalue_line(
+        "markers",
+        "e2e: drives the whole system -- server, scheduler, a real sandbox container, "
+        "a browser -- with a scripted model in place of the provider",
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -34,12 +44,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--runlive", action="store_true", default=False, help="run tests that hit the network"
     )
+    parser.addoption(
+        "--rune2e",
+        action="store_true",
+        default=False,
+        help="run the end-to-end tests (needs Docker, the sandbox image and Chromium)",
+    )
 
 
 _GATES = (
     ("slow", "--runslow"),
     ("integration", "--runintegration"),
     ("live", "--runlive"),
+    ("e2e", "--rune2e"),
 )
 
 
@@ -80,3 +97,27 @@ def _pin_the_tier_models(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BIOAGENTS_MODEL_STRONG", "gpt-5.1")
     monkeypatch.setenv("BIOAGENTS_MODEL_MID", "gpt-5.1-mini")
     monkeypatch.setenv("BIOAGENTS_MODEL_CHEAP", "gpt-5.1-mini")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_pricing_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """Keep every test offline and independent of ``~/.cache/bioagents``.
+
+    On a developer laptop, ``~/.cache/bioagents/openrouter-prices.json`` masks
+    pricing lookups for unmapped models; on a fresh CI runner with no cache,
+    ``Usage.add()`` falls through to ``_fetch_openrouter()`` and fails under
+    ``--disable-socket``. Pointing ``CACHE_PATH`` at an empty file in its own
+    temp directory (separate from ``tmp_path``, which tests expect to be empty)
+    makes both environments behave identically while letting pricing tests
+    delete or replace the file to exercise cache misses and fetches.
+    """
+    from bioagents.core import pricing
+
+    cache = tmp_path_factory.mktemp("pricing") / "openrouter-prices.json"
+    cache.write_text("{}", encoding="utf-8")
+    pricing.forget_prices()
+    monkeypatch.setattr(pricing, "CACHE_PATH", cache)
+    yield
+    pricing.forget_prices()

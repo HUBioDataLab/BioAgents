@@ -9,6 +9,7 @@ reproduced pose, and nothing downstream can tell that from a bad prediction.
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -16,6 +17,9 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from biokit import struct
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 BENZOIC_ACID = "c1ccccc1C(=O)O"
 
@@ -476,3 +480,190 @@ class TestPoseRmsdRefusesACrossFrameComparison:
         molecule = _embedded(BENZOIC_ACID)
 
         assert struct.pose_rmsd(molecule, Chem.Mol(molecule)).value == pytest.approx(0.0, abs=1e-6)
+
+
+# -- reading formats, PDBQT round-trip, and parsing edge cases ----------
+
+
+def test_read_ligand_reads_from_path_sdf_mol_and_mol2(tmp_path: Path) -> None:
+    """read_ligand must infer formats from file paths and handle sdf, mol, and mol2."""
+    # Arrange
+    mol = _embedded("CCO")
+    mol_block = Chem.MolToMolBlock(mol)
+    sdf_path = tmp_path / "ethanol.sdf"
+    sdf_path.write_text(mol_block + "\n$$$$\n", encoding="utf-8")
+
+    # Minimal valid Tripos MOL2 block for methane with explicit hydrogens.
+    mol2_block = "\n".join(
+        [
+            "@<TRIPOS>MOLECULE",
+            "methane",
+            " 5 4 0 0 0",
+            "SMALL",
+            "NO_CHARGES",
+            "",
+            "@<TRIPOS>ATOM",
+            "      1 C1          0.0000    0.0000    0.0000 C.3       1 LIG         0.0000",
+            "      2 H1          0.6290    0.6290    0.6290 H         1 LIG         0.0000",
+            "      3 H2         -0.6290   -0.6290    0.6290 H         1 LIG         0.0000",
+            "      4 H3         -0.6290    0.6290   -0.6290 H         1 LIG         0.0000",
+            "      5 H4          0.6290   -0.6290   -0.6290 H         1 LIG         0.0000",
+            "@<TRIPOS>BOND",
+            "     1     1     2 1",
+            "     2     1     3 1",
+            "     3     1     4 1",
+            "     4     1     5 1",
+            "",
+        ]
+    )
+
+    # Act
+    from_path = struct.read_ligand(sdf_path)
+    from_str_path = struct.read_ligand(str(sdf_path))
+    from_mol = struct.read_ligand(mol_block, fmt="mol")
+    from_mol2 = struct.read_ligand(mol2_block, fmt="mol2")
+
+    # Assert
+    assert struct.strip_hydrogens(from_path).GetNumAtoms() == 3
+    assert struct.strip_hydrogens(from_str_path).GetNumAtoms() == 3
+    assert struct.strip_hydrogens(from_mol).GetNumAtoms() == 3
+    assert struct.strip_hydrogens(from_mol2).GetNumAtoms() == 1
+
+
+def test_read_ligand_round_trips_meeko_pdbqt_and_refuses_corrupt_pdbqt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PDBQT reading must reconstruct bond orders via meeko and raise
+    StructureError when meeko fails or yields no molecule."""
+    # Arrange: generate a real meeko PDBQT with REMARK SMILES.
+    from biokit.dock import prepare_ligand
+
+    pdbqt_text = prepare_ligand(BENZOIC_ACID)
+
+    # Act: valid round-trip
+    restored = struct.read_ligand(pdbqt_text, fmt="pdbqt")
+
+    # Assert: benzoic acid has 9 heavy atoms and preserved aromaticity.
+    heavy = struct.strip_hydrogens(restored)
+    assert heavy.GetNumAtoms() == 9
+    assert any(b.GetIsAromatic() for b in heavy.GetBonds())
+
+    # Act / Assert: PDBQT without REMARK SMILES -> no reconstructable ligand
+    import meeko
+
+    monkeypatch.setattr(meeko.RDKitMolCreate, "from_pdbqt_mol", staticmethod(lambda _p: [None]))
+    with pytest.raises(struct.StructureError, match="no reconstructable ligand"):
+        struct.read_ligand(pdbqt_text, fmt="pdbqt")
+
+    # Act / Assert: meeko raises -> wrapped as StructureError
+    def explode(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("corrupt pdbqt")
+
+    monkeypatch.setattr(meeko.PDBQTMolecule, "from_file", staticmethod(explode))
+    with pytest.raises(struct.StructureError, match="meeko could not read the PDBQT pose"):
+        struct.read_ligand(pdbqt_text, fmt="pdbqt")
+
+
+def test_assign_bond_orders_wraps_rdkit_value_error_as_structure_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When RDKit raises ValueError during bond-order assignment, callers
+    must get StructureError naming the template SMILES."""
+    # Arrange
+    mol = _embedded(BENZOIC_ACID)
+    monkeypatch.setattr(
+        AllChem,
+        "AssignBondOrdersFromTemplate",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("no matching substructure")),
+    )
+
+    # Act / Assert
+    with pytest.raises(struct.StructureError, match="does not match the template SMILES"):
+        struct.assign_bond_orders(mol, BENZOIC_ACID)
+
+
+def test_backbone_skips_remarks_non_standard_residues_corrupt_lines_and_altlocs() -> None:
+    """Real PDBs carry headers, ligand CA atoms, malformed records, and
+    altloc duplicates; backbone() keeps one clean C-alpha per residue."""
+    # Arrange
+    pdb = "\n".join(
+        [
+            "REMARK ignored",
+            "ATOM      1  CA  LIG A   1       0.000   0.000   0.000  1.00 20.00           C",
+            "ATOM      2  CA  ALA A bad       0.000   0.000   0.000  1.00 20.00           C",
+            "ATOM      3  CA  ALA A   1       0.000   0.000   0.000  0.50 20.00           C",
+            "ATOM      4  CA  ALA A   1       9.000   9.000   9.000  0.50 20.00           C",
+            "ATOM      5  CA  GLY A   2       3.800   0.000   0.000  1.00 20.00           C",
+        ]
+    )
+
+    # Act
+    trace = struct.backbone(pdb)
+
+    # Assert: altloc duplicate at residue 1 dropped, first coordinate kept.
+    assert trace.sequence == "AG"
+    assert trace.residue_numbers == (1, 2)
+    assert trace.coordinates[0] == pytest.approx([0.0, 0.0, 0.0])
+
+
+def test_disagreement_render_reports_when_no_residues_exceed_cutoff() -> None:
+    """When structures agree everywhere, render() produces a single clean summary."""
+    # Arrange
+    chain = _ca_chain(8)
+    report = struct.disagreement(chain, chain, cutoff=5.0)
+
+    # Act
+    rendered = report.render()
+
+    # Assert
+    assert "nowhere above 5.0 A" in rendered
+    assert "8 residues" in rendered
+
+
+def test_disagreement_refuses_fewer_than_three_aligned_residues() -> None:
+    """Superposition requires at least three aligned C-alpha atoms."""
+    # Arrange
+    reference = _ca_chain(10)
+    short = "\n".join(
+        f"ATOM  {i:5d}  CA  TRP B{i:4d}    {i * 3.8:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00 20.00"
+        for i in range(1, 3)
+    )
+
+    # Act / Assert
+    with pytest.raises(struct.StructureError, match="same protein"):
+        struct.disagreement(reference, short)
+
+
+def test_centroid_and_bounding_box_refuse_molecules_without_3d_coordinates() -> None:
+    """Both geometry helpers must raise StructureError on 2-D/coordinate-less molecules."""
+    # Arrange
+    flat = Chem.MolFromSmiles("CCO")
+
+    # Act / Assert
+    with pytest.raises(struct.StructureError, match="no 3-D coordinates"):
+        struct.centroid(flat)
+    with pytest.raises(struct.StructureError, match="no 3-D coordinates"):
+        struct.bounding_box(flat)
+
+
+def test_contacts_ignores_non_atom_non_standard_corrupt_lines_and_keeps_nearest_atom() -> None:
+    """contacts() must report one entry per standard residue using its closest
+    atom, even when a later atom in the same residue is farther away."""
+    # Arrange
+    pdb = "\n".join(
+        [
+            "REMARK header",
+            "ATOM      1  CA  LIG A   1       0.100   0.000   0.000  1.00 20.00           C",
+            "ATOM      2  CA  ALA A bad       0.100   0.000   0.000  1.00 20.00           C",
+            "ATOM      3  CA  ALA A   1       1.000   0.000   0.000  1.00 20.00           C",
+            "ATOM      4  CB  ALA A   1       3.500   0.000   0.000  1.00 20.00           C",
+        ]
+    )
+
+    # Act
+    found = struct.contacts(pdb, [(0.0, 0.0, 0.0)], cutoff=4.0)
+
+    # Assert: ALA 1 appears once with distance 1.0 (not overwritten by CB at 3.5).
+    assert len(found) == 1
+    assert found[0]["residue_name"] == "ALA"
+    assert found[0]["min_distance"] == pytest.approx(1.0)
