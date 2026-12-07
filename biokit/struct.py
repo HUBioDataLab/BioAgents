@@ -635,7 +635,7 @@ def centroid(molecule: Chem.Mol) -> np.ndarray:
     heavy = strip_hydrogens(molecule)
     if heavy.GetNumConformers() == 0:
         raise StructureError("the ligand has no 3-D coordinates")
-    return np.asarray(heavy.GetConformer().GetPositions()).mean(axis=0)  # type: ignore[no-any-return]  # RDKit conformer returns untyped Any
+    return np.asarray(heavy.GetConformer().GetPositions()).mean(axis=0)
 
 
 def bounding_box(molecule: Chem.Mol, *, padding: float = 4.0) -> tuple[np.ndarray, np.ndarray]:
