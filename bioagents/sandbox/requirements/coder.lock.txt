@@ -202,7 +202,7 @@ scipy==1.18.1
 seaborn==0.13.2
 secretstorage==3.5.0
 send2trash==2.1.0
-setuptools==80.9.0
+setuptools==84.1.0
 shellingham==1.5.4
 six==1.17.0
 smolagents==1.26.0
