@@ -1466,6 +1466,33 @@ function renderArtifacts() {
     });
 }
 
+// The server finds an artifact inside the session's workspace. Asked without
+// the session it looks in the directory above every session's, where no
+// artifact is, so every preview and download from the panel answered 404.
+// Accepts either a path string or an artifact object ({ path, name }).
+function artifactUrl(pathOrArtifact) {
+    const raw = typeof pathOrArtifact === 'string'
+        ? pathOrArtifact
+        : (pathOrArtifact?.path || pathOrArtifact?.name || '');
+    if (/^https?:\/\//i.test(raw)) return raw;
+    const params = new URLSearchParams({ path: raw });
+    if (state.currentSessionId) params.set('session_id', state.currentSessionId);
+    return `${CONFIG.apiBaseUrl}/api/download?${params.toString()}`;
+}
+
+// The server types artifacts coarsely ("data", "image", "text"); the preview
+// needs to know a CSV from a JSON file, which only the name says.
+function artifactKind(artifact) {
+    const extension = (artifact.name || '').split('.').pop().toLowerCase();
+    return extension === 'jpeg' ? 'jpg' : extension;
+}
+
+const IMAGE_KINDS = ['png', 'jpg', 'gif', 'svg'];
+const TEXT_KINDS = ['csv', 'tsv', 'json', 'md', 'txt', 'py', 'js', 'sh', 'fasta', 'fa', 'faa', 'log', 'yaml', 'yml'];
+
+// What a text preview shows. A whole results table does not belong in a modal.
+const PREVIEW_CHARS = 20000;
+
 /*
  * Open an artifact.
  *
@@ -1477,19 +1504,25 @@ function renderArtifacts() {
  * now, through the download endpoint that already serves this panel.
  */
 function previewArtifact(artifact) {
+    const kind = artifactKind(artifact);
+    if (artifact.preview === undefined && TEXT_KINDS.includes(kind)) {
+        // Nothing the server sends carries the file's content, so the
+        // preview read `artifact.preview`, found nothing, and every modal
+        // said "No preview available". It is fetched when it is wanted.
+        fetch(artifactUrl(artifact.path))
+            .then(response => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.text();
+            })
+            .then(text => showArtifactPreviewModal({ ...artifact, preview: text.slice(0, PREVIEW_CHARS) }))
+            .catch(error => showToast(`Could not preview ${artifact.name}: ${error.message}`, 'error'));
+        return;
+    }
     if (artifact.type === 'pdb') {
         loadStructureArtifact(artifact);
     } else {
         showArtifactPreviewModal(artifact);
     }
-}
-
-/** The URL that serves one of this session's files back to us. */
-function artifactUrl(artifact) {
-    if (/^https?:\/\//i.test(artifact.path || '')) return artifact.path;
-    const params = new URLSearchParams({ path: artifact.path || artifact.name });
-    if (state.currentSessionId) params.set('session_id', state.currentSessionId);
-    return `${CONFIG.apiBaseUrl}/api/download?${params.toString()}`;
 }
 
 async function loadStructureArtifact(artifact) {
@@ -1526,13 +1559,14 @@ function showArtifactPreviewModal(artifact) {
         sh: { icon: 'terminal', color: 'green', label: 'Shell Script' },
     };
 
-    const config = typeConfig[artifact.type] || typeConfig.txt;
+    const kind = artifactKind(artifact);
+    const config = typeConfig[kind] || typeConfig.txt;
 
     // Format preview content based on type
     let previewHtml = '';
     const preview = artifact.preview || '';
 
-    if (artifact.type === 'csv') {
+    if (kind === 'csv') {
         // Render CSV as table
         const lines = preview.split('\n').filter(l => l.trim());
         if (lines.length > 0) {
@@ -1557,16 +1591,16 @@ function showArtifactPreviewModal(artifact) {
                 previewHtml += `<p class="text-xs text-text-muted mt-2">... and ${lines.length - 15} more rows</p>`;
             }
         }
-    } else if (artifact.type === 'png' || artifact.type === 'jpg' || artifact.type === 'jpeg') {
+    } else if (IMAGE_KINDS.includes(kind)) {
         // Render image
-        const imgUrl = `${CONFIG.apiBaseUrl}/api/download?path=${encodeURIComponent(artifact.path)}`;
+        const imgUrl = artifactUrl(artifact.path);
         previewHtml = `
             <div class="flex flex-col items-center justify-center p-4">
                 <img src="${imgUrl}" class="max-w-full max-h-[60vh] rounded shadow-lg border border-border-inverse" alt="${escapeHtml(artifact.name)}" />
                 <p class="text-[10px] text-text-muted mt-4 font-mono">${artifact.path}</p>
             </div>
         `;
-    } else if (artifact.type === 'json') {
+    } else if (kind === 'json') {
         // Syntax highlight JSON
         const highlighted = preview
             .replace(/"([^"]+)":/g, '<span class="text-blue-400">"$1"</span>:')
@@ -1574,7 +1608,7 @@ function showArtifactPreviewModal(artifact) {
             .replace(/: (\d+)/g, ': <span class="text-emerald-400">$1</span>')
             .replace(/: (true|false)/g, ': <span class="text-purple-400">$1</span>');
         previewHtml = `<pre class="text-xs font-mono whitespace-pre-wrap overflow-auto max-h-96">${highlighted}</pre>`;
-    } else if (artifact.type === 'md') {
+    } else if (kind === 'md') {
         // Render markdown
         if (typeof marked !== 'undefined') {
             previewHtml = `<div class="prose prose-sm prose-invert max-w-none overflow-auto max-h-96">${marked.parse(preview)}</div>`;
@@ -1626,7 +1660,7 @@ function showArtifactPreviewModal(artifact) {
 
 function downloadArtifact(path, filename) {
     const link = document.createElement('a');
-    link.href = `${CONFIG.apiBaseUrl}/api/download?path=${encodeURIComponent(path)}`;
+    link.href = artifactUrl(path);
     link.download = filename || 'download';
     link.click();
     showToast('Downloading: ' + filename, 'success');
@@ -2062,7 +2096,7 @@ function showProjectIndex() {
         ? state.artifacts.map(a => {
             const iconInfo = getFileIconInfo(a.type);
             return `
-                <div class="flex items-center gap-3 p-3 rounded-lg border border-border-subtle-inv hover:border-primary/30 transition-all cursor-pointer" onclick="window.BioAgents.downloadArtifact && window.open('${CONFIG.apiBaseUrl}/api/download?path=${encodeURIComponent(a.path)}')">
+                <div class="flex items-center gap-3 p-3 rounded-lg border border-border-subtle-inv hover:border-primary/30 transition-all cursor-pointer" onclick="window.open('${artifactUrl(a.path)}')">
                     <div class="h-10 w-10 rounded-lg ${iconInfo.bg} flex items-center justify-center border ${iconInfo.border}">
                         <span class="material-symbols-outlined ${iconInfo.text}">${iconInfo.icon}</span>
                     </div>
