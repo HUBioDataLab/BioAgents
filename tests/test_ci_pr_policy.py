@@ -641,3 +641,24 @@ def test_check_admin_override_mode_verifies_actor_and_writes_github_output(
     )
     assert policy.main(["--check-admin-override"]) == 0
     assert "admin_override=false\n" in gh_out.read_text(encoding="utf-8")
+
+
+def test_non_utf8_bytes_in_legacy_diff_do_not_crash_policy(
+    policy: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting a legacy Latin-1 file in a rewrite PR must not raise UnicodeDecodeError."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "config", "user.email", "ci@example.invalid")
+    _git(tmp_path, "config", "user.name", "ci")
+    (tmp_path / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
+    (tmp_path / "legacy.txt").write_bytes(b"caf\xe9 \xe2\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "checkout", "-q", "-b", "rewrite")
+    (tmp_path / "legacy.txt").unlink()
+    _git(tmp_path, "commit", "-q", "-am", "chore: drop legacy file")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    assert policy.main(["--base", "main", "--title", "chore: drop legacy file"]) == 0

@@ -135,9 +135,11 @@ class EsmScorer:
 
         revision = os.getenv("BIOKIT_ESM_REVISION") or REVISIONS.get(self.model_name, "main")
         logger.info("loading %s (%s) on %s", self.model_name, revision[:8], self.device)
+        # Revision is explicitly pinned via revision= below.
         self._tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
             self.model_name, revision=revision
         )
+        # Revision is explicitly pinned via revision= below.
         model = AutoModelForMaskedLM.from_pretrained(  # nosec B615
             self.model_name, revision=revision
         )

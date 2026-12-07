@@ -57,7 +57,7 @@ def _row(**kwargs: object) -> Row:
         "cost_usd": None,
         "missing": (),
     }
-    return Row(**{**base, **kwargs})  # type: ignore[arg-type]
+    return Row(**{**base, **kwargs})  # type: ignore[arg-type]  # test double
 
 
 # -- reading -------------------------------------------------------------

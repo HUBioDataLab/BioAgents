@@ -24,6 +24,8 @@ import logging
 import os
 import re
 import shutil
+
+# Runs the pinned Boltz CLI in its dedicated venv with explicit arg lists.
 import subprocess  # nosec B404
 import tempfile
 from dataclasses import dataclass, field
@@ -140,6 +142,7 @@ def _python() -> Path:
 
 def _gpu_visible() -> bool:
     try:
+        # Invokes the fixed Boltz venv interpreter without a shell.
         probe = subprocess.run(  # nosec B603
             [str(_python()), "-c", "import torch; print(torch.cuda.is_available())"],
             capture_output=True,
@@ -162,6 +165,7 @@ def available() -> Capability:
         python = _python()
     except FoldError as error:
         return Capability(boltz=False, gpu=False, detail=str(error))
+    # Invokes the fixed Boltz venv interpreter without a shell.
     probe = subprocess.run(  # nosec B603
         [
             str(python),
@@ -406,6 +410,7 @@ def cofold(  # debt: split before adding to it  # noqa: C901
         )
         logger.info("boltz predict %s (%d chains, %d ligands)", name, len(sequences), len(ligands))
         try:
+            # Fixed boltz predict argument list, shell=False.
             completed = subprocess.run(  # nosec B603
                 command,
                 capture_output=True,

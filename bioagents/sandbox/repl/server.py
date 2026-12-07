@@ -235,6 +235,7 @@ class ReplSession:
             return eval(  # nosec B307
                 compile(ast.Expression(body=tail.value), "<cell>", "eval"), self.namespace
             )
+        # Intentional: this isolated container REPL exists to execute agent Python cells.
         exec(compile(tree, "<cell>", "exec"), self.namespace)  # nosec B102
         return None
 
@@ -281,7 +282,7 @@ class _Handler(socketserver.StreamRequestHandler):
                 self._send({"type": Frame.RESULT, "id": request_id, "status": Status.OK})
             elif op == Op.SHUTDOWN:
                 self._send({"type": Frame.RESULT, "id": request_id, "status": Status.OK})
-                self.server.shutdown_requested = True  # type: ignore[attr-defined]
+                self.server.shutdown_requested = True  # type: ignore[attr-defined]  # attribute on _ReplServer subclass
                 return
             elif op == Op.EXEC:
                 self._execute(str(request.get("code", "")), request_id)

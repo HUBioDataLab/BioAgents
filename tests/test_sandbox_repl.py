@@ -337,10 +337,10 @@ def test_two_concurrent_sessions_each_get_their_own_result(server: ReplServer) -
 
     # Assert — each caller gets back what it asked for, not its neighbour's.
     try:
-        assert results["A"].stdout == "AAA\n"  # type: ignore[union-attr]
-        assert results["A"].value == "resultA"  # type: ignore[union-attr]
-        assert results["B"].stdout == "BBB\n"  # type: ignore[union-attr]
-        assert results["B"].value == "resultB"  # type: ignore[union-attr]
+        assert results["A"].stdout == "AAA\n"  # type: ignore[union-attr]  # test double
+        assert results["A"].value == "resultA"  # type: ignore[union-attr]  # test double
+        assert results["B"].stdout == "BBB\n"  # type: ignore[union-attr]  # test double
+        assert results["B"].value == "resultB"  # type: ignore[union-attr]  # test double
     finally:
         slow.close()
         quick.close()

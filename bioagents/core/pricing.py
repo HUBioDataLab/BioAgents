@@ -114,6 +114,7 @@ def _fetch_openrouter() -> dict[str, dict[str, str]] | None:
         return None
     request = urllib.request.Request(OPENROUTER_MODELS_URL, headers={"Accept": "application/json"})
     try:
+        # Scheme verified as https:// directly above.
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SEC) as response:  # nosec B310
             body = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as error:

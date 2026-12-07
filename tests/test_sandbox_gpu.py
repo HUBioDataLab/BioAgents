@@ -90,7 +90,7 @@ def _sandbox(monkeypatch: pytest.MonkeyPatch, containers: _Containers, mode: str
         containers = None
 
     client = _Client()
-    client.containers = containers  # type: ignore[assignment]
+    client.containers = containers  # type: ignore[assignment]  # test double
     monkeypatch.setattr(docker, "from_env", lambda: client)
 
     box = Sandbox(SandboxConfig(gpus=mode))

@@ -44,14 +44,14 @@ def test_the_default_config_requires_nothing() -> None:
     assert RunConfig().deliverables == ()
 
 
-def test_the_benchmark_tells_the_run_what_it_grades_on(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_the_benchmark_tells_the_run_what_it_grades_on(monkeypatch) -> None:  # type: ignore[no-untyped-def]  # test double
     """The use case's expected files must reach the runtime, not just the grader."""
     from bioagents.benchmarks import v2_runner
     from bioagents.benchmarks.use_case_models import UseCase
 
     seen: dict[str, object] = {}
 
-    def fake_run_task(task, config, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_run_task(task, config, **kwargs):  # type: ignore[no-untyped-def]  # test double
         seen["deliverables"] = config.deliverables
         raise RuntimeError("stop here; the config is what this test is about")
 

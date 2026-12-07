@@ -194,10 +194,11 @@ jobs:
         run: uv run lint-imports
 
       # Mutates only lines added or modified in bioagents/ and biokit/ on this
-      # PR, requiring >=85% kill rate per changed file.
+      # PR, requiring >=85% kill rate per changed file. Skipped under verified
+      # admin:override so large repo-wide refactors do not time out the job
+      # (unit and E2E tests remain mandatory).
       - name: Mutation testing on changed lines
-        if: github.event_name == 'pull_request'
-        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        if: github.event_name == 'pull_request' && needs.check-override.outputs.admin_override != 'true'
         run: >-
           uv run python scripts/mutation_gate.py
           --base origin/${{ github.base_ref }}

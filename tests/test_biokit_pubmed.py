@@ -168,7 +168,7 @@ class _Transport:
 def _pubmed(**transport_kwargs: Any) -> tuple[PubMed, _Transport]:
     client = PubMed()
     transport = _Transport(**transport_kwargs)
-    client.http = transport  # type: ignore[assignment]
+    client.http = transport  # type: ignore[assignment]  # test double
     return client, transport
 
 

@@ -263,7 +263,7 @@ class TestKernels:
         """
         seen: list[list[str]] = []
 
-        def _fake_run(command, **kwargs):  # type: ignore[no-untyped-def]
+        def _fake_run(command, **kwargs):  # type: ignore[no-untyped-def]  # test double
             seen.append(command)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 

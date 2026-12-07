@@ -474,9 +474,15 @@ def evaluate(
 
 
 def git(*args: str) -> str:
-    # Fixed git executable with explicit argument list.
+    # Fixed git executable with explicit argument list; errors="replace" so a
+    # legacy non-UTF-8 file in a diff never crashes policy evaluation.
     return subprocess.run(  # nosec B603 B607
-        ["git", *args], check=True, capture_output=True, text=True
+        ["git", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     ).stdout
 
 

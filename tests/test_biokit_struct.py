@@ -310,7 +310,7 @@ def test_a_nonsense_cutoff_is_refused() -> None:
 
 def test_malformed_ligand_coordinates_are_refused() -> None:
     with pytest.raises(struct.StructureError, match=r"\(N, 3\)"):
-        struct.contacts(_ca_chain(5), [(0.0, 0.0)], cutoff=4.0)  # type: ignore[list-item]
+        struct.contacts(_ca_chain(5), [(0.0, 0.0)], cutoff=4.0)  # type: ignore[list-item]  # test double
 
 
 # -- where two structures actually disagree -----------------------------

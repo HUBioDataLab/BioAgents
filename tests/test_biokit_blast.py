@@ -177,7 +177,7 @@ def _blast(**transport_kwargs: Any) -> tuple[Blast, _Transport, _Clock]:
     client = Blast()
     transport = _Transport(**transport_kwargs)
     clock = _Clock()
-    client.http = transport  # type: ignore[assignment]
+    client.http = transport  # type: ignore[assignment]  # test double
     client._sleep = clock.sleep
     client._clock = clock
     return client, transport, clock
@@ -575,7 +575,7 @@ def test_status_parsing_is_not_tied_to_ncbis_indentation() -> None:
     client, transport, _ = _blast(submission=_submission())
     job = client.submit("MKVLLASTPQR")
     transport.statuses = ["READY"]
-    transport.get_text = lambda url, params=None, **_: "Status=READY"  # type: ignore[method-assign]
+    transport.get_text = lambda url, params=None, **_: "Status=READY"  # type: ignore[method-assign]  # test double
     assert client.check(job) == "READY"
 
 
@@ -583,7 +583,7 @@ def test_a_body_with_no_status_line_reads_as_unknown_not_as_ready() -> None:
     # Arrange: an NCBI maintenance page must never look like a finished search.
     client, transport, _ = _blast(submission=_submission())
     job = client.submit("MKVLLASTPQR")
-    transport.get_text = lambda url, params=None, **_: "<html>maintenance</html>"  # type: ignore[method-assign]
+    transport.get_text = lambda url, params=None, **_: "<html>maintenance</html>"  # type: ignore[method-assign]  # test double
 
     # Act / Assert
     assert client.check(job) == "UNKNOWN"

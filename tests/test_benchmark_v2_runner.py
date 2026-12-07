@@ -32,7 +32,7 @@ def _use_case(**kwargs: Any) -> UseCase:
         "prompt": "Dock aspirin into 1HSG and report the best score.",
     }
     base.update(kwargs)
-    return UseCase(**base)  # type: ignore[arg-type]
+    return UseCase(**base)  # type: ignore[arg-type]  # test double
 
 
 def _report(ok: bool = True) -> RunReport:

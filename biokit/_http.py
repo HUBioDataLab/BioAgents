@@ -397,6 +397,7 @@ class HttpClient:
                 delay = None
         if delay is None:
             delay = min(DEFAULT_BACKOFF_BASE**attempt, DEFAULT_BACKOFF_CAP)
+            # Non-cryptographic retry jitter to avoid thundering herds.
             delay *= 0.5 + random.random()  # nosec B311
         remaining = deadline - time.monotonic()
         if remaining <= 0:

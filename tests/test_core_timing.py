@@ -6,7 +6,7 @@ from bioagents.core.llm import Reply, Usage
 
 
 def reply(**kwargs: object) -> Reply:
-    return Reply(text="x", model="m", **kwargs)  # type: ignore[arg-type]
+    return Reply(text="x", model="m", **kwargs)  # type: ignore[arg-type]  # test double
 
 
 def test_usage_adds_up_the_time_spent_waiting_on_the_model() -> None:

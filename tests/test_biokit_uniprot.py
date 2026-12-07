@@ -60,7 +60,7 @@ class _Recorder:
 @pytest.fixture
 def uniprot() -> UniProt:
     client = UniProt()
-    client.http = _Recorder({"P24941.json": _ENTRY})  # type: ignore[assignment]
+    client.http = _Recorder({"P24941.json": _ENTRY})  # type: ignore[assignment]  # test double
     return client
 
 
@@ -83,7 +83,7 @@ def test_get_sequence_returns_a_plain_string(uniprot: UniProt) -> None:
 def test_an_entry_without_a_sequence_raises_rather_than_returning_empty() -> None:
     # Arrange — a silently empty sequence would be scored as a valid mutant.
     client = UniProt()
-    client.http = _Recorder({"uniprotkb": {"primaryAccession": "X"}})  # type: ignore[assignment]
+    client.http = _Recorder({"uniprotkb": {"primaryAccession": "X"}})  # type: ignore[assignment]  # test double
 
     # Act / Assert
     with pytest.raises(ValueError, match="no sequence"):
@@ -92,7 +92,7 @@ def test_an_entry_without_a_sequence_raises_rather_than_returning_empty() -> Non
 
 def test_a_non_dict_response_is_rejected() -> None:
     client = UniProt()
-    client.http = _Recorder({"uniprotkb": ["not", "an", "entry"]})  # type: ignore[assignment]
+    client.http = _Recorder({"uniprotkb": ["not", "an", "entry"]})  # type: ignore[assignment]  # test double
     with pytest.raises(TypeError):
         client.get_entry("P24941")
 
@@ -138,7 +138,7 @@ def test_binding_positions_expand_ranges_and_sort(uniprot: UniProt) -> None:
 def test_an_entry_with_no_pocket_refuses_to_guess_one() -> None:
     # Arrange: mutating an arbitrary residue set would look like real science.
     client = UniProt()
-    client.http = _Recorder({"uniprotkb": {"features": [{"type": "Domain"}]}})  # type: ignore[assignment]
+    client.http = _Recorder({"uniprotkb": {"features": [{"type": "Domain"}]}})  # type: ignore[assignment]  # test double
 
     # Act / Assert
     with pytest.raises(ValueError, match="no binding-site"):
@@ -154,7 +154,7 @@ def test_a_feature_with_no_start_is_skipped_rather_than_crashing() -> None:
         ]
     }
     client = UniProt()
-    client.http = _Recorder({"uniprotkb": entry})  # type: ignore[assignment]
+    client.http = _Recorder({"uniprotkb": entry})  # type: ignore[assignment]  # test double
 
     # Act / Assert
     assert client.binding_positions("P00000") == [5]
@@ -174,13 +174,13 @@ def test_search_filters_to_swissprot_by_default(uniprot: UniProt) -> None:
 
 def test_search_can_include_unreviewed_entries(uniprot: UniProt) -> None:
     uniprot.search("monkeypox", reviewed=False)
-    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]
+    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]  # test double
     assert "reviewed" not in params["query"]
 
 
 def test_an_organism_filter_is_quoted_into_the_query(uniprot: UniProt) -> None:
     uniprot.search("polymerase", organism="Monkeypox virus")
-    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]
+    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]  # test double
     assert 'organism_name:"Monkeypox virus"' in params["query"]
 
 
@@ -189,7 +189,7 @@ def test_a_full_page_is_reported_as_truncated() -> None:
     client = UniProt()
     client.http = _Recorder(
         {"search": {"results": [{"primaryAccession": str(i)} for i in range(5)]}}
-    )  # type: ignore[assignment]
+    )  # type: ignore[assignment]  # test double
 
     # Act
     page = client.search("virus", max_records=5)
@@ -201,7 +201,7 @@ def test_a_full_page_is_reported_as_truncated() -> None:
 
 def test_a_short_page_is_complete() -> None:
     client = UniProt()
-    client.http = _Recorder({"search": {"results": [{"primaryAccession": "A"}]}})  # type: ignore[assignment]
+    client.http = _Recorder({"search": {"results": [{"primaryAccession": "A"}]}})  # type: ignore[assignment]  # test double
     page = client.search("virus", max_records=50)
     assert page.truncated is False
     assert len(page) == 1
@@ -223,14 +223,14 @@ def test_search_rejects_a_nonsense_cap(uniprot: UniProt) -> None:
 
 def test_requested_fields_are_passed_through(uniprot: UniProt) -> None:
     uniprot.search("virus", fields="accession,sequence")
-    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]
+    _, params = uniprot.http.calls[0]  # type: ignore[attr-defined]  # test double
     assert params["fields"] == "accession,sequence"
 
 
 def test_fasta_is_fetched_from_the_fasta_endpoint(uniprot: UniProt) -> None:
-    uniprot.http.text = ">sp|P24941|CDK2\nMENF\n"  # type: ignore[attr-defined]
+    uniprot.http.text = ">sp|P24941|CDK2\nMENF\n"  # type: ignore[attr-defined]  # test double
     assert uniprot.get_fasta("p24941").startswith(">sp|P24941")
-    url, _ = uniprot.http.calls[0]  # type: ignore[attr-defined]
+    url, _ = uniprot.http.calls[0]  # type: ignore[attr-defined]  # test double
     assert url.endswith("P24941.fasta")
 
 
@@ -263,8 +263,8 @@ class TestSequencesForAWholeQuery:
     @staticmethod
     def _client() -> UniProt:
         client = UniProt()
-        client.http = _Recorder()  # type: ignore[assignment]
-        client.http.text = _FASTA  # type: ignore[attr-defined]
+        client.http = _Recorder()  # type: ignore[assignment]  # test double
+        client.http.text = _FASTA  # type: ignore[attr-defined]  # test double
         return client
 
     def test_it_returns_accession_to_sequence(self) -> None:
@@ -282,7 +282,7 @@ class TestSequencesForAWholeQuery:
 
         client.sequences("taxonomy_id:10242")
 
-        url, params = client.http.calls[0]  # type: ignore[attr-defined]
+        url, params = client.http.calls[0]  # type: ignore[attr-defined]  # test double
         assert url.endswith("/uniprotkb/stream")
         assert params["format"] == "fasta"
         assert "size" not in params
@@ -293,14 +293,14 @@ class TestSequencesForAWholeQuery:
 
         client.sequences("taxonomy_id:10242")
 
-        assert "reviewed:true" in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]
+        assert "reviewed:true" in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]  # test double
 
     def test_reviewed_can_be_turned_off(self) -> None:
         client = self._client()
 
         client.sequences("taxonomy_id:10242", reviewed=False)
 
-        assert "reviewed" not in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]
+        assert "reviewed" not in client.http.calls[0][1]["query"]  # type: ignore[attr-defined]  # test double
 
     def test_an_empty_query_is_refused_before_any_request(self) -> None:
         client = self._client()
@@ -308,7 +308,7 @@ class TestSequencesForAWholeQuery:
         with pytest.raises(ValueError, match="query"):
             client.sequences("   ")
 
-        assert client.http.calls == []  # type: ignore[attr-defined]
+        assert client.http.calls == []  # type: ignore[attr-defined]  # test double
 
     def test_the_result_feeds_homology_search_directly(self) -> None:
         """The two halves must fit without the caller reshaping anything."""

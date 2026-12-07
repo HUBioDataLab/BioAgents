@@ -48,6 +48,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+# defusedxml ships no type stubs.
 from defusedxml import ElementTree as DefusedET  # type: ignore[import-untyped]
 
 from biokit._http import CACHE_FOREVER, HttpClient, HttpError

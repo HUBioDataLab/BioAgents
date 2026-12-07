@@ -101,6 +101,7 @@ def install_environments(names: tuple[str, ...] = ENVIRONMENTS) -> None:
             # design. Only on a CUDA build -- the wheels are several hundred
             # megabytes of device code a CPU image can never run.
             if name == "boltz" and "/cu" in torch_index:
+                # Fixed uv pip invocation with constant package list during image build.
                 subprocess.run(  # nosec B603
                     [*pip, "install", "--no-deps", *TRIANGLE_KERNELS],
                     env=environment,

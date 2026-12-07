@@ -98,7 +98,7 @@ class _Transport:
 def _clinvar(**transport: Any) -> tuple[ClinVar, _Transport]:
     client = ClinVar()
     recorder = _Transport(**transport)
-    client.http = recorder  # type: ignore[assignment]
+    client.http = recorder  # type: ignore[assignment]  # test double
     return client, recorder
 
 

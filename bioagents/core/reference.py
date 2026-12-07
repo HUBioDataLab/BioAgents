@@ -46,7 +46,7 @@ HEADER = """# biokit, this project's library. These signatures are real: call th
 
 def _signature(obj: object) -> str:
     try:
-        return str(inspect.signature(obj))  # type: ignore[arg-type]
+        return str(inspect.signature(obj))  # type: ignore[arg-type]  # runtime introspection of arbitrary objects
     except (TypeError, ValueError):  # C-level or otherwise unintrospectable
         return "(...)"
 
