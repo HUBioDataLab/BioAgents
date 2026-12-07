@@ -593,3 +593,32 @@ class TestAPlanMustFitTheRunItIsFor:
 
         assert len(graph.nodes) == 3
         assert len(chat.seen) == 1
+
+
+class TestTheFallbackPlanRespectsTheRun:
+    """The planner's last resort ignored the budget it was planning for.
+
+    After three refused plans ``plan_run`` gives up and runs a single
+    node, which is the right shape for a task that needs no
+    decomposition. But ``single_node_plan`` carries its own 1800s default,
+    so the escape hatch from "this plan does not fit the run" was a node
+    six times longer than an interactive run is allowed to be -- the
+    shape that already cost a browser request 27 minutes.
+    """
+
+    def test_a_fallback_node_fits_the_run_it_is_for(self) -> None:
+        chat = StubChat(*(["not json at all"] * 4))
+
+        graph = plan_run(chat, "do something", budget_sec=300.0)
+
+        assert len(graph.nodes) == 1
+        assert graph.nodes[0].budget_sec <= 300.0
+
+    def test_without_a_budget_the_fallback_keeps_its_own_default(self) -> None:
+        from bioagents.core.plan import single_node_plan
+
+        chat = StubChat(*(["not json at all"] * 4))
+
+        graph = plan_run(chat, "do something")
+
+        assert graph.nodes[0].budget_sec == single_node_plan("x").nodes[0].budget_sec

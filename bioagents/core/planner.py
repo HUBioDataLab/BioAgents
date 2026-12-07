@@ -241,6 +241,11 @@ def plan_run(
         return graph
 
     logger.warning("planner failed %d times (%s); running a single node", max_attempts, last_error)
+    # The escape hatch from "this plan does not fit the run" must itself
+    # fit the run. single_node_plan carries a 1800s default of its own,
+    # which under an interactive budget is six times the whole run.
+    if budget_sec is not None:
+        return single_node_plan(task, budget_sec=budget_sec)
     return single_node_plan(task)
 
 
