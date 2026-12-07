@@ -267,6 +267,181 @@ def test_a_crop_near_the_end_stays_inside_the_sequence() -> None:
     assert offset + len(window) == len(sequence)
 
 
+# -- device selection, weight loading, and non-standard residues --------
+
+
+def test_device_picks_cuda_when_available_and_caches_the_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto-detection must pick cuda on GPU hosts and cache it rather than
+    re-probing CUDA on every batch."""
+    # Arrange
+    calls = 0
+
+    def fake_is_available() -> bool:
+        nonlocal calls
+        calls += 1
+        return True
+
+    monkeypatch.setattr(torch.cuda, "is_available", fake_is_available)
+    client = EsmScorer("esm2-tiny", device=None)
+
+    # Act
+    first = client.device
+    second = client.device
+
+    # Assert
+    assert first == "cuda"
+    assert second == "cuda"
+    assert calls == 1
+
+
+def test_device_falls_back_to_cpu_and_logs_when_cuda_is_absent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """CPU fallback should be explicit in logs so slow runs are explainable."""
+    # Arrange
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    client = EsmScorer("esm2-tiny", device=None)
+
+    # Act
+    with caplog.at_level("INFO", logger="biokit.esm"):
+        chosen = client.device
+
+    # Assert
+    assert chosen == "cpu"
+    assert "No usable CUDA device" in caplog.text
+
+
+def test_load_uses_pinned_revision_moves_model_to_eval_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Weight loading must honour the pinned Hub revision, put the model in
+    eval mode on the target device, disable autograd, and only load once."""
+    # Arrange
+    import sys
+    import types
+
+    from biokit.esm import MODELS, REVISIONS
+
+    tokenizer_calls: list[tuple[str, str]] = []
+    model_calls: list[tuple[str, str]] = []
+    grad_calls: list[bool] = []
+
+    class _LoadedModel:
+        def __init__(self) -> None:
+            self.moved_to: str | None = None
+            self.eval_called = False
+
+        def to(self, device: str) -> _LoadedModel:
+            self.moved_to = device
+            return self
+
+        def eval(self) -> _LoadedModel:
+            self.eval_called = True
+            return self
+
+    loaded = _LoadedModel()
+    fake_tok = _Tokenizer()
+
+    class _FakeAutoTokenizer:
+        @staticmethod
+        def from_pretrained(name: str, *, revision: str) -> Any:
+            tokenizer_calls.append((name, revision))
+            return fake_tok
+
+    class _FakeAutoModel:
+        @staticmethod
+        def from_pretrained(name: str, *, revision: str) -> Any:
+            model_calls.append((name, revision))
+            return loaded
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.AutoTokenizer = _FakeAutoTokenizer  # type: ignore[attr-defined]
+    fake_transformers.AutoModelForMaskedLM = _FakeAutoModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setattr(torch, "set_grad_enabled", lambda flag: grad_calls.append(flag))
+    monkeypatch.delenv("BIOKIT_ESM_REVISION", raising=False)
+
+    client = EsmScorer("esm2-tiny", device="cpu")
+
+    # Act
+    client.load()
+    client.load()  # second call must be a no-op
+
+    # Assert
+    expected_name = MODELS["esm2-tiny"]
+    expected_rev = REVISIONS[expected_name]
+    assert tokenizer_calls == [(expected_name, expected_rev)]
+    assert model_calls == [(expected_name, expected_rev)]
+    assert loaded.moved_to == "cpu"
+    assert loaded.eval_called is True
+    assert grad_calls == [False]
+    assert client._tokenizer is fake_tok
+    assert client._model is loaded
+
+
+def test_load_respects_biokit_esm_revision_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BIOKIT_ESM_REVISION overrides the pinned revision for custom checkpoints."""
+    # Arrange
+    import sys
+    import types
+
+    seen_revisions: list[str] = []
+
+    class _StubModel:
+        def to(self, _device: str) -> _StubModel:
+            return self
+
+        def eval(self) -> _StubModel:
+            return self
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.AutoTokenizer = type(  # type: ignore[attr-defined]
+        "T",
+        (),
+        {
+            "from_pretrained": staticmethod(
+                lambda _n, *, revision: seen_revisions.append(revision) or _Tokenizer()
+            )
+        },
+    )
+    fake_transformers.AutoModelForMaskedLM = type(  # type: ignore[attr-defined]
+        "M", (), {"from_pretrained": staticmethod(lambda _n, *, revision: _StubModel())}
+    )
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setattr(torch, "set_grad_enabled", lambda _flag: None)
+    monkeypatch.setenv("BIOKIT_ESM_REVISION", "custom-sha-123456")
+
+    client = EsmScorer("org/custom-esm", device="cpu")
+
+    # Act
+    client.load()
+
+    # Assert
+    assert seen_revisions == ["custom-sha-123456"]
+
+
+def test_saturation_scan_skips_non_standard_residues_with_a_warning(
+    scorer: EsmScorer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An ambiguous residue like X has no wild-type column; it must be skipped
+    with a warning while standard positions are still scored."""
+    # Arrange
+    seq_with_x = "MXKVE"
+
+    # Act
+    with caplog.at_level("WARNING", logger="biokit.esm"):
+        variants = scorer.saturation_scan(seq_with_x, [1, 2, 3])
+
+    # Assert: positions 1 (M) and 3 (K) produce 19 variants each; position 2 (X) is skipped.
+    assert len(variants) == 2 * 19
+    assert {v.position for v in variants} == {1, 3}
+    assert "skipping non-standard residue X at 2" in caplog.text
+
+
 # -- the real thing -----------------------------------------------------
 
 
