@@ -295,6 +295,20 @@ def test_an_explained_suppression_is_listed_but_allowed(
     assert verdict.notes
 
 
+def test_a_directive_quoted_in_a_string_is_data(policy: Any) -> None:
+    """This file's own fixtures quote directives; they silence nothing."""
+    lines = [
+        _added(policy, 'EXAMPLE = "except Exception:  # noqa: BLE001"'),
+        _added(policy, "pattern = '@pytest.mark.skip'  # what the detector looks for"),
+    ]
+    assert _evaluate(policy, added=lines).notes == []
+
+
+def test_a_directive_after_a_string_still_counts(policy: Any) -> None:
+    line = _added(policy, 'value = call("x")  # type: ignore[arg-type]')
+    assert not _evaluate(policy, added=[line]).ok
+
+
 def test_suppressions_outside_python_are_not_policed(policy: Any) -> None:
     line = _added(policy, "`# noqa` silences ruff", path="DEVELOPMENT.md")
     assert _evaluate(policy, added=[line]).ok

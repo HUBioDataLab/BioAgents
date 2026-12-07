@@ -76,6 +76,8 @@ SUPPRESSION = re.compile(
     r"#\s*noqa\b|#\s*type:\s*ignore|#\s*pragma:\s*no\s*cover|#\s*nosec\b"
     r"|pytest\.mark\.(skip|skipif|xfail)\b|pytest\.(skip|xfail)\("
 )
+#: A one-line string literal; a directive quoted inside one is data, not a directive.
+STRING_LITERAL = re.compile(r"""(?P<q>['"])(?:\\.|(?!(?P=q)).)*(?P=q)""")
 DIRECTIVE = re.compile(
     r"#\s*(noqa(:\s*[A-Z0-9, ]+)?|type:\s*ignore(\[[^\]]*\])?|pragma:\s*no\s*cover|nosec(\s+B\d+)?)"
 )
@@ -283,7 +285,11 @@ def is_justified(line: AddedLine) -> bool:
 
 def check_suppressions(added: list[AddedLine], labels: set[str]) -> tuple[list[str], list[str]]:
     """Every new silenced warning is listed; an unexplained one fails."""
-    found = [line for line in added if line.path.endswith(".py") and SUPPRESSION.search(line.text)]
+    found = [
+        line
+        for line in added
+        if line.path.endswith(".py") and SUPPRESSION.search(STRING_LITERAL.sub('""', line.text))
+    ]
     notes = [f"{line.path}:{line.number}: {line.text.strip()}" for line in found]
     if LABEL_SUPPRESSIONS in labels:
         return [], notes
