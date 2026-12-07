@@ -270,21 +270,29 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
     async def socket(websocket: WebSocket) -> None:
         await websocket.accept()
         session: Session | None = None
+        running: asyncio.Task[None] | None = None
         origin = socket_origin(websocket)
         try:
             while True:
                 message = await websocket.receive_json()
                 kind = message.get("type")
                 if kind == "query":
+                    # One run per socket at a time, in the order they were asked.
+                    await _settle(running)
                     session = _session(sessions, message.get("session_id"))
                     task = str(message.get("content") or "")
-                    await _run_over_socket(
-                        websocket,
-                        session,
-                        task,
-                        chat,
-                        image,
-                        recorder=_recorder(admin, origin, session, task),
+                    # Started, not awaited. Awaiting it here stopped this loop
+                    # reading until the run was over, so a steer sent mid-run
+                    # was acknowledged after `complete` and reached no node.
+                    running = asyncio.create_task(
+                        _run_over_socket(
+                            websocket,
+                            session,
+                            task,
+                            chat,
+                            image,
+                            recorder=_recorder(admin, origin, session, task),
+                        )
                     )
                 elif kind == "steer":
                     note = str(message.get("content") or "")
@@ -295,6 +303,10 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
                     logger.debug("ignoring client message of type %r", kind)
         except WebSocketDisconnect:
             logger.info("client disconnected")
+        finally:
+            # The run outlives a closed tab -- it is a thread and cannot be
+            # cancelled -- but its task must still be collected.
+            await _settle(running)
 
     return app
 
@@ -314,6 +326,20 @@ def _workspace_for(session_id: str | None) -> Path | None:
     if candidate.parent != root or not candidate.is_dir():
         return None
     return candidate
+
+
+async def _settle(running: asyncio.Task[None] | None) -> None:
+    """Wait for a socket's run to end, logging rather than raising its failure.
+
+    A run that failed to reach its client -- the tab closed mid-run -- has
+    nobody left to tell, and must not take the socket handler down with it.
+    """
+    if running is None:
+        return
+    try:
+        await running
+    except Exception:
+        logger.exception("a run's frames could not all be delivered")
 
 
 def _session(sessions: dict[str, Session], session_id: str | None) -> Session:
