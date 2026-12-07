@@ -66,12 +66,12 @@ class FakeSocket:
 
 def _client(*chunks: bytes | Exception, silence_timeout: float = 0.05) -> ReplClient:
     client = ReplClient("127.0.0.1", 8899, silence_timeout=silence_timeout)
-    client._sock = FakeSocket(*chunks)  # type: ignore[assignment]
+    client._sock = FakeSocket(*chunks)  # type: ignore[assignment]  # test double
     return client
 
 
 def _sock(client: ReplClient) -> FakeSocket:
-    return client._sock  # type: ignore[return-value]
+    return client._sock  # type: ignore[return-value]  # test double
 
 
 def _frames(*frames: dict[str, Any]) -> bytes:
@@ -311,7 +311,7 @@ def test_sending_on_a_broken_socket_is_reported_as_a_repl_failure() -> None:
             raise BrokenPipeError("pipe is gone")
 
     client = ReplClient()
-    client._sock = BrokenSocket()  # type: ignore[assignment]
+    client._sock = BrokenSocket()  # type: ignore[assignment]  # test double
 
     # Act / Assert
     with pytest.raises(ReplError, match="Could not send to the sandbox REPL") as error:
@@ -408,7 +408,7 @@ def test_a_result_for_another_request_is_refused_rather_than_returned() -> None:
     connection serves one caller; a foreign RESULT means that rule broke."""
     # Arrange
     client = ReplClient(silence_timeout=0.05)
-    client._sock = _ScriptedSocket(  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(  # type: ignore[assignment]  # test double
         lambda _request: [_frames({"type": Frame.RESULT, "id": "somebody-else", "status": "ok"})]
     )
 
@@ -435,7 +435,7 @@ def test_a_non_terminal_frame_for_another_request_is_ignored() -> None:
             )
         ]
 
-    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]  # test double
 
     # Act
     result = client.execute("print(1)", budget=1.0)
@@ -452,7 +452,7 @@ def test_an_abandoned_cells_result_frees_the_sandbox_for_the_next_cell() -> None
     # Arrange
     client = ReplClient(silence_timeout=0.5)
     client._abandoned = {"ghost"}
-    client._sock = _ScriptedSocket(  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(  # type: ignore[assignment]  # test double
         lambda request: [_frames({"type": Frame.RESULT, "id": request["id"], "status": "ok"})]
     )
     _sock(client).chunks.append(
@@ -480,7 +480,7 @@ def test_frames_from_a_cell_still_listed_as_abandoned_are_never_returned() -> No
     # Arrange
     client = ReplClient(silence_timeout=0.5)
     client._abandoned = {"ghost"}
-    client._drain_abandoned = lambda _budget: None  # type: ignore[method-assign]
+    client._drain_abandoned = lambda _budget: None  # type: ignore[method-assign]  # test double
 
     def reply(request: dict[str, Any]) -> list[bytes]:
         return [
@@ -492,7 +492,7 @@ def test_frames_from_a_cell_still_listed_as_abandoned_are_never_returned() -> No
             )
         ]
 
-    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]  # test double
 
     # Act
     result = client.execute("print('fresh')", budget=1.0)
@@ -514,7 +514,7 @@ def test_a_sandbox_still_busy_at_the_budget_says_so_without_blaming_the_new_cell
     monkeypatch.setattr("bioagents.sandbox.repl.client.time.monotonic", lambda: next(ticks))
     client = ReplClient(silence_timeout=60.0)
     client._abandoned = {"ghost"}
-    client._sock = FakeSocket(  # type: ignore[assignment]
+    client._sock = FakeSocket(  # type: ignore[assignment]  # test double
         *[_frames({"type": Frame.HEARTBEAT, "id": "ghost"})] * 200
     )
 
@@ -558,7 +558,7 @@ def test_a_frame_of_an_unknown_kind_is_ignored_rather_than_ending_the_cell() -> 
             )
         ]
 
-    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]  # test double
 
     # Act
     result = client.execute("print(1)", budget=1.0)
@@ -590,7 +590,7 @@ def test_a_result_without_an_elapsed_time_is_timed_by_the_client() -> None:
     missing field would turn a finished cell into a hang."""
     # Arrange
     client = ReplClient(silence_timeout=0.5)
-    client._sock = _ScriptedSocket(  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(  # type: ignore[assignment]  # test double
         lambda request: [_frames({"type": Frame.RESULT, "id": request["id"]})]
     )
 
@@ -618,7 +618,7 @@ def test_streamed_output_is_handed_to_the_callback_as_it_arrives() -> None:
             )
         ]
 
-    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]
+    client._sock = _ScriptedSocket(reply)  # type: ignore[assignment]  # test double
 
     # Act
     result = client.execute("print(1)", budget=1.0, on_output=lambda k, t: seen.append((k, t)))

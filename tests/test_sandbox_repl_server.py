@@ -37,7 +37,7 @@ def _run_handler(*requests: dict[str, Any]) -> list[dict[str, Any]]:
     handler = srv._Handler.__new__(srv._Handler)
     handler.rfile = io.BytesIO(b"".join(encode(request) for request in requests))
     handler.wfile = io.BytesIO()
-    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]
+    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]  # test double
     handler.session = srv.ReplSession()
     handler.handle()
     handler.wfile.seek(0)
@@ -74,7 +74,7 @@ def test_a_malformed_request_is_answered_rather_than_dropping_the_connection() -
     handler = srv._Handler.__new__(srv._Handler)
     handler.rfile = io.BytesIO(b"{not json\n" + encode({"op": Op.PING, "id": "after"}))
     handler.wfile = io.BytesIO()
-    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]
+    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]  # test double
     handler.session = srv.ReplSession()
 
     # Act
@@ -94,7 +94,7 @@ def test_a_blank_line_is_skipped_without_an_answer() -> None:
     handler = srv._Handler.__new__(srv._Handler)
     handler.rfile = io.BytesIO(b"\n  \n" + encode({"op": Op.PING, "id": "x"}))
     handler.wfile = io.BytesIO()
-    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]
+    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]  # test double
     handler.session = srv.ReplSession()
 
     # Act
@@ -143,7 +143,7 @@ def test_a_shutdown_request_is_acknowledged_and_then_asked_for() -> None:
     )
     handler.wfile = io.BytesIO()
     server = type("FakeServer", (), {"shutdown_requested": False})()
-    handler.server = server  # type: ignore[assignment]
+    handler.server = server  # type: ignore[assignment]  # test double
     handler.session = srv.ReplSession()
 
     # Act
@@ -193,7 +193,7 @@ def test_a_write_to_a_closed_client_is_swallowed_rather_than_killing_the_cell() 
     handler = srv._Handler.__new__(srv._Handler)
     handler.rfile = io.BytesIO(encode({"op": Op.PING, "id": "x"}))
     handler.wfile = BrokenPipe()
-    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]
+    handler.server = type("FakeServer", (), {"shutdown_requested": False})()  # type: ignore[assignment]  # test double
     handler.session = srv.ReplSession()
 
     # Act / Assert — no exception escapes.

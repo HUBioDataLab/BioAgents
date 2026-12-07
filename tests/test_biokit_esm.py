@@ -357,8 +357,8 @@ def test_load_uses_pinned_revision_moves_model_to_eval_and_is_idempotent(
             return loaded
 
     fake_transformers = types.ModuleType("transformers")
-    fake_transformers.AutoTokenizer = _FakeAutoTokenizer  # type: ignore[attr-defined]
-    fake_transformers.AutoModelForMaskedLM = _FakeAutoModel  # type: ignore[attr-defined]
+    fake_transformers.AutoTokenizer = _FakeAutoTokenizer  # type: ignore[attr-defined]  # test double
+    fake_transformers.AutoModelForMaskedLM = _FakeAutoModel  # type: ignore[attr-defined]  # test double
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
     monkeypatch.setattr(torch, "set_grad_enabled", lambda flag: grad_calls.append(flag))
     monkeypatch.delenv("BIOKIT_ESM_REVISION", raising=False)
@@ -399,7 +399,7 @@ def test_load_respects_biokit_esm_revision_override(
             return self
 
     fake_transformers = types.ModuleType("transformers")
-    fake_transformers.AutoTokenizer = type(  # type: ignore[attr-defined]
+    fake_transformers.AutoTokenizer = type(  # type: ignore[attr-defined]  # test double
         "T",
         (),
         {
@@ -408,7 +408,7 @@ def test_load_respects_biokit_esm_revision_override(
             )
         },
     )
-    fake_transformers.AutoModelForMaskedLM = type(  # type: ignore[attr-defined]
+    fake_transformers.AutoModelForMaskedLM = type(  # type: ignore[attr-defined]  # test double
         "M", (), {"from_pretrained": staticmethod(lambda _n, *, revision: _StubModel())}
     )
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)

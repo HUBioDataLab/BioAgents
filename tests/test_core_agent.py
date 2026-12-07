@@ -713,7 +713,7 @@ class TestTheReportingReserveIsNotSpentOnCells:
 
         agent = self._agent()
         for remaining in (105.0, 150.0, 300.0, 600.0, 3600.0):
-            budget = CodeAgent._cell_budget(agent, remaining)  # type: ignore[arg-type]
+            budget = CodeAgent._cell_budget(agent, remaining)  # type: ignore[arg-type]  # test double
             assert remaining - budget >= REPORTING_RESERVE_SEC, remaining
 
     def test_there_is_a_floor_below_which_no_cell_is_worth_issuing(self) -> None:
@@ -854,7 +854,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" in third.lower()
         assert "namespace" in third.lower()
 
@@ -868,7 +868,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in third.lower()
 
     def test_the_first_cell_is_never_a_copy(self) -> None:
@@ -876,7 +876,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        second = agent.chat.seen[1][-1].content  # type: ignore[attr-defined]
+        second = agent.chat.seen[1][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in second.lower()
 
     def test_a_small_cell_is_left_alone(self) -> None:
@@ -885,7 +885,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "copy" not in third.lower()
 
     def test_it_says_how_much_was_repeated(self) -> None:
@@ -896,7 +896,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         # Both units: the proportion says it is a copy, the character count
         # says what that cost.
         assert "%" in third
@@ -915,7 +915,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "characters" in third
 
     def test_a_small_cell_resent_whole_is_still_left_alone(self) -> None:
@@ -925,7 +925,7 @@ class TestAResentCellIsNamedAsOne:
 
         agent.run(_node(), budget=600.0)
 
-        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]
+        third = agent.chat.seen[2][-1].content  # type: ignore[attr-defined]  # test double
         assert "characters of your last" not in third
 
     def test_a_resend_is_logged_as_well_as_told(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -973,7 +973,7 @@ class TestADeadInterpreterIsNotACodeMistake:
     @staticmethod
     def _dead() -> Exception:
         error = RuntimeError("Sandbox REPL closed the connection")
-        error.interpreter_lost = True  # type: ignore[attr-defined]
+        error.interpreter_lost = True  # type: ignore[attr-defined]  # test double
         return error
 
     def _agent_meeting(self, error: Exception) -> tuple[Any, Any]:
@@ -1011,7 +1011,7 @@ class TestADeadInterpreterIsNotACodeMistake:
     def test_a_cell_over_its_budget_is_still_the_agent_s_to_handle(self) -> None:
         # The interpreter is alive; "take a cheaper route" is right here.
         over = RuntimeError("Cell exceeded its 1800s budget while still alive")
-        over.interpreter_lost = False  # type: ignore[attr-defined]
+        over.interpreter_lost = False  # type: ignore[attr-defined]  # test double
 
         result, sandbox = self._agent_meeting(over)
 
@@ -1051,7 +1051,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
 
             def execute(self, code: str, **kwargs: Any) -> _Exec:
                 error = RuntimeError("Sandbox REPL closed the connection")
-                error.interpreter_lost = True  # type: ignore[attr-defined]
+                error.interpreter_lost = True  # type: ignore[attr-defined]  # test double
                 raise error
 
             def logs(self, tail: int = 40) -> str:
@@ -1093,7 +1093,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
 
     def test_a_node_that_ended_well_is_not_interrogated(self) -> None:
         sandbox = self._dies()
-        sandbox.execute = lambda code, **kw: _Exec(status="final_answer", value=1)  # type: ignore[method-assign]
+        sandbox.execute = lambda code, **kw: _Exec(status="final_answer", value=1)  # type: ignore[method-assign]  # test double
 
         code_executor(_Chat(["```python\nfinal_answer(1)\n```"]), sandbox)(
             _node(), "", budget=600.0
@@ -1107,7 +1107,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
             pass
 
         sandbox = _Mute([])
-        sandbox.execute = lambda code, **kw: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        sandbox.execute = lambda code, **kw: (_ for _ in ()).throw(  # type: ignore[method-assign]  # test double
             type("E", (RuntimeError,), {"interpreter_lost": True})("gone")
         )
 
@@ -1119,7 +1119,7 @@ class TestWhatKilledTheInterpreterIsWorthKeeping:
 
     def test_a_container_that_will_not_answer_does_not_fail_the_node(self) -> None:
         sandbox = self._dies()
-        sandbox.logs = lambda tail=40: (_ for _ in ()).throw(OSError("docker is gone"))  # type: ignore[method-assign]
+        sandbox.logs = lambda tail=40: (_ for _ in ()).throw(OSError("docker is gone"))  # type: ignore[method-assign]  # test double
 
         outcome = code_executor(_Chat(["```python\nwork()\n```"]), sandbox)(
             _node(), "", budget=600.0
@@ -1343,7 +1343,9 @@ class TestAgentDetailsAndEdgeCases:
         class _LostSandbox(_Sandbox):
             def execute(self, code: str, **kwargs: Any) -> _Exec:
                 err = RuntimeError("broken pipe")
-                err.interpreter_lost = True  # dynamic test attribute  # type: ignore[attr-defined]
+                err.interpreter_lost = (
+                    True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
+                )
                 raise err
 
         lost = CodeAgent(_Chat(["```python\nwork()\n```"]), _LostSandbox([])).run(_node())
@@ -1570,7 +1572,7 @@ class TestAgentDetailsAndEdgeCases:
                 return self.reply
 
         with caplog.at_level(logging.WARNING, logger="bioagents.core.agent"):
-            report_container_output(_LogSandbox("OOMKilled"), "dock")  # type: ignore[arg-type]
+            report_container_output(_LogSandbox("OOMKilled"), "dock")  # type: ignore[arg-type]  # test double
         assert asked_tails == [CONTAINER_LOG_LINES]
         assert (
             "node dock lost its interpreter; the container last said:\nOOMKilled" in caplog.messages
@@ -1579,8 +1581,8 @@ class TestAgentDetailsAndEdgeCases:
         # Blank or None tail logs nothing and does not raise.
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="bioagents.core.agent"):
-            report_container_output(_LogSandbox(None), "dock")  # type: ignore[arg-type]
-            report_container_output(_LogSandbox("   \n"), "dock")  # type: ignore[arg-type]
+            report_container_output(_LogSandbox(None), "dock")  # type: ignore[arg-type]  # test double
+            report_container_output(_LogSandbox("   \n"), "dock")  # type: ignore[arg-type]  # test double
         assert caplog.messages == []
 
         # Failure to read logs emits debug message naming node_id and error.
@@ -1588,6 +1590,6 @@ class TestAgentDetailsAndEdgeCases:
         with caplog.at_level(logging.DEBUG, logger="bioagents.core.agent"):
             report_container_output(
                 _LogSandbox("", exc=OSError("daemon down")),
-                "dock",  # type: ignore[arg-type]
+                "dock",  # type: ignore[arg-type]  # test double
             )
         assert "could not read the container's output for dock: daemon down" in caplog.messages

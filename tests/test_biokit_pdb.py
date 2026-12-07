@@ -67,7 +67,7 @@ class _Recorder:
 @pytest.fixture
 def pdb() -> Pdb:
     client = Pdb()
-    client.http = _Recorder(text=_STRUCTURE)  # type: ignore[assignment]
+    client.http = _Recorder(text=_STRUCTURE)  # type: ignore[assignment]  # test double
     return client
 
 
@@ -78,12 +78,12 @@ def test_a_bad_identifier_is_refused_before_any_request(pdb: Pdb) -> None:
     # The old tool silently requested a URL built from a missing argument.
     with pytest.raises(ValueError, match="not a PDB id"):
         pdb.fetch("hemoglobin")
-    assert pdb.http.calls == []  # type: ignore[attr-defined]
+    assert pdb.http.calls == []  # type: ignore[attr-defined]  # test double
 
 
 def test_an_identifier_is_case_insensitive(pdb: Pdb) -> None:
     pdb.fetch("4GV1")
-    assert pdb.http.calls[0].endswith("/4gv1.pdb")  # type: ignore[attr-defined]
+    assert pdb.http.calls[0].endswith("/4gv1.pdb")  # type: ignore[attr-defined]  # test double
 
 
 def test_an_unknown_format_is_refused(pdb: Pdb) -> None:
@@ -102,7 +102,7 @@ def test_a_missing_legacy_pdb_file_suggests_cif(pdb: Pdb) -> None:
 
 
 def test_a_cif_404_is_not_rewritten(pdb: Pdb) -> None:
-    pdb.http.error = HttpError("not found", status=404)  # type: ignore[attr-defined]
+    pdb.http.error = HttpError("not found", status=404)  # type: ignore[attr-defined]  # test double
     with pytest.raises(HttpError, match="not found"):
         pdb.fetch("6yyt", fmt="cif")
 
@@ -207,15 +207,15 @@ def test_a_ligand_renders_back_to_parsable_hetatm_records() -> None:
 
 def test_entry_metadata_uppercases_the_identifier() -> None:
     client = Pdb()
-    client.http = _Recorder(payloads={"entry": {"rcsb_id": "4GV1"}})  # type: ignore[assignment]
+    client.http = _Recorder(payloads={"entry": {"rcsb_id": "4GV1"}})  # type: ignore[assignment]  # test double
     client.entry_metadata("4gv1")
-    assert client.http.calls[0].endswith("/entry/4GV1")  # type: ignore[attr-defined]
+    assert client.http.calls[0].endswith("/entry/4GV1")  # type: ignore[attr-defined]  # test double
 
 
 def test_stereochemistry_is_preferred_when_rcsb_offers_both() -> None:
     # A co-folding run that loses stereochemistry predicts the wrong enantiomer.
     client = Pdb()
-    client.http = _Recorder(  # type: ignore[assignment]
+    client.http = _Recorder(  # type: ignore[assignment]  # test double
         payloads={
             "chemcomp": {
                 "rcsb_chem_comp_descriptor": {"SMILES": "CC(N)C", "SMILES_stereo": "C[C@H](N)C"}
@@ -227,7 +227,7 @@ def test_stereochemistry_is_preferred_when_rcsb_offers_both() -> None:
 
 def test_plain_smiles_is_used_when_there_is_no_stereo_form() -> None:
     client = Pdb()
-    client.http = _Recorder(  # type: ignore[assignment]
+    client.http = _Recorder(  # type: ignore[assignment]  # test double
         payloads={"chemcomp": {"rcsb_chem_comp_descriptor": {"SMILES": "CCO"}}}
     )
     assert client.ligand_smiles("EOH") == "CCO"
@@ -237,7 +237,7 @@ def test_an_unknown_component_returns_none_rather_than_raising() -> None:
     client = Pdb()
     recorder = _Recorder()
     recorder.error = HttpError("missing", status=404)
-    client.http = recorder  # type: ignore[assignment]
+    client.http = recorder  # type: ignore[assignment]  # test double
     assert client.ligand_smiles("ZZZ") is None
 
 
@@ -245,7 +245,7 @@ def test_a_server_error_on_a_component_still_propagates() -> None:
     client = Pdb()
     recorder = _Recorder()
     recorder.error = HttpError("boom", status=500, transient=True)
-    client.http = recorder  # type: ignore[assignment]
+    client.http = recorder  # type: ignore[assignment]  # test double
     with pytest.raises(HttpError):
         client.ligand_smiles("LIG")
 
@@ -317,7 +317,7 @@ _ENTITY_PAYLOAD = {
 @pytest.fixture
 def annotated() -> Pdb:
     client = Pdb()
-    client.http = _Recorder(  # type: ignore[assignment]
+    client.http = _Recorder(  # type: ignore[assignment]  # test double
         payloads={
             "core/entry/": {
                 "rcsb_entry_container_identifiers": {"polymer_entity_ids": ["1"]},
@@ -358,12 +358,12 @@ class TestPolymerEntities:
     def test_a_bad_identifier_is_refused_before_any_request(self, annotated: Pdb) -> None:
         with pytest.raises(ValueError, match="not a PDB id"):
             annotated.polymer_entities("hemoglobin")
-        assert annotated.http.calls == []  # type: ignore[attr-defined]
+        assert annotated.http.calls == []  # type: ignore[attr-defined]  # test double
 
     def test_an_entry_with_no_polymer_is_not_an_error(self) -> None:
         """A structure can be nucleic acid or ligand only; that is an answer."""
         client = Pdb()
-        client.http = _Recorder(payloads={"core/entry/": {}})  # type: ignore[assignment]
+        client.http = _Recorder(payloads={"core/entry/": {}})  # type: ignore[assignment]  # test double
 
         assert client.polymer_entities("1abc") == []
 
@@ -419,7 +419,7 @@ def test_entry_metadata_rejects_non_object_response() -> None:
     """A non-dict payload from RCSB must raise TypeError immediately."""
     # Arrange
     client = Pdb()
-    client.http = _Recorder(payloads={"core/entry/": ["not-a-dict"]})  # type: ignore[assignment]
+    client.http = _Recorder(payloads={"core/entry/": ["not-a-dict"]})  # type: ignore[assignment]  # test double
 
     # Act / Assert
     with pytest.raises(TypeError, match="Unexpected RCSB response"):
@@ -430,7 +430,7 @@ def test_ligand_smiles_returns_none_when_descriptor_has_no_smiles() -> None:
     """When RCSB returns a chemcomp record without SMILES fields, return None."""
     # Arrange
     client = Pdb()
-    client.http = _Recorder(  # type: ignore[assignment]
+    client.http = _Recorder(  # type: ignore[assignment]  # test double
         payloads={"core/chemcomp/": {"rcsb_chem_comp_descriptor": {"InChI": "InChI=1S/..."}}}
     )
 

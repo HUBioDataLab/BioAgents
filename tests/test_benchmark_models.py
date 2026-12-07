@@ -40,7 +40,7 @@ def _result(**overrides: object) -> RunResult:
         "final_messages": ["done"],
     }
     base.update(overrides)
-    return RunResult(**base)  # type: ignore[arg-type]
+    return RunResult(**base)  # type: ignore[arg-type]  # test double
 
 
 # --------------------------------------------------------------------------

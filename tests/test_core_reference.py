@@ -238,8 +238,8 @@ class TestReferenceGenerationEdgeCases:
             return x
 
         zebra_func.__module__ = "biokit._fake_mod"
-        fake_module.aaa_marker = marker  # type: ignore[attr-defined]
-        fake_module.zebra_func = zebra_func  # type: ignore[attr-defined]
+        fake_module.aaa_marker = marker  # type: ignore[attr-defined]  # test double
+        fake_module.zebra_func = zebra_func  # type: ignore[attr-defined]  # test double
 
         monkeypatch.setattr(reference.importlib, "import_module", lambda name: fake_module)
 

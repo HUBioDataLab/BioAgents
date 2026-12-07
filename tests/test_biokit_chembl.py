@@ -22,12 +22,12 @@ from biokit.data.chembl import (
 def chembl(monkeypatch: pytest.MonkeyPatch) -> Chembl:
     """A client whose transport is replaced by a recorder."""
     client = Chembl()
-    client.calls = []  # type: ignore[attr-defined]
-    client.responses = {}  # type: ignore[attr-defined]
+    client.calls = []  # type: ignore[attr-defined]  # test double
+    client.responses = {}  # type: ignore[attr-defined]  # test double
 
     def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        client.calls.append((path, dict(params or {})))  # type: ignore[attr-defined]
-        return client.responses.get(path, {})  # type: ignore[attr-defined]
+        client.calls.append((path, dict(params or {})))  # type: ignore[attr-defined]  # test double
+        return client.responses.get(path, {})  # type: ignore[attr-defined]  # test double
 
     monkeypatch.setattr(client, "_get", fake_get)
     return client
@@ -58,13 +58,13 @@ def test_a_malformed_target_id_is_refused_before_any_request(chembl: Chembl) -> 
     # Act / Assert
     with pytest.raises(ValueError, match="not a ChEMBL id"):
         chembl.search_activities("AKT1")
-    assert chembl.calls == [], "nothing should be fetched for an invalid id"  # type: ignore[attr-defined]
+    assert chembl.calls == [], "nothing should be fetched for an invalid id"  # type: ignore[attr-defined]  # test double
 
 
 def test_activity_search_is_capped_and_reports_truncation(chembl: Chembl) -> None:
     # Arrange: a target with far more activities than the cap.
     rows = [{"molecule_chembl_id": f"CHEMBL{i}", "standard_value": i} for i in range(1000)]
-    chembl.responses["activity.json"] = _activity_page(  # type: ignore[attr-defined]
+    chembl.responses["activity.json"] = _activity_page(  # type: ignore[attr-defined]  # test double
         rows, total=250_000, has_next=True
     )
 
@@ -107,7 +107,7 @@ def test_only_exact_and_upper_bounded_relations_are_requested(chembl: Chembl) ->
 
 
 def test_activity_types_are_normalised_to_chembl_spelling(chembl: Chembl) -> None:
-    chembl.responses["activity.json"] = _activity_page([], total=0, has_next=False)  # type: ignore[attr-defined]
+    chembl.responses["activity.json"] = _activity_page([], total=0, has_next=False)  # type: ignore[attr-defined]  # test double
 
     # Act
     chembl.search_activities("CHEMBL4282", activity_types="ki,KD,ic50")
@@ -192,7 +192,7 @@ def test_resolve_target_without_an_id_or_name_is_refused(chembl: Chembl) -> None
 
 
 def test_resolve_target_reports_when_nothing_matches(chembl: Chembl) -> None:
-    chembl.responses["target/search.json"] = {"targets": []}  # type: ignore[attr-defined]
+    chembl.responses["target/search.json"] = {"targets": []}  # type: ignore[attr-defined]  # test double
     with pytest.raises(ValueError, match="no target matching"):
         chembl.resolve_target(target_name="nonsense")
 
@@ -271,7 +271,7 @@ def test_active_inhibitors_drops_molecules_without_structures(
 def test_active_inhibitors_ignores_unparseable_potencies(
     chembl: Chembl, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    chembl.responses["activity.json"] = _activity_page(  # type: ignore[attr-defined]
+    chembl.responses["activity.json"] = _activity_page(  # type: ignore[attr-defined]  # test double
         [
             {"molecule_chembl_id": "CHEMBL_A", "standard_value": "n/a"},
             {"molecule_chembl_id": "CHEMBL_B", "standard_value": 7.0},
@@ -521,7 +521,7 @@ def test_resolve_target_by_id_returns_direct_hit_without_searching(
 
     # Assert
     assert target["target_chembl_id"] == "CHEMBL4282"
-    assert [path for path, _ in chembl.calls] == ["target/CHEMBL4282.json"]  # type: ignore[attr-defined]
+    assert [path for path, _ in chembl.calls] == ["target/CHEMBL4282.json"]  # type: ignore[attr-defined]  # test double
 
 
 def test_resolve_target_falls_back_to_name_when_id_returns_404(
@@ -531,7 +531,7 @@ def test_resolve_target_falls_back_to_name_when_id_returns_404(
     to searching by target_name when one was also provided."""
     # Arrange
     monkeypatch.setattr(chembl, "get_target", lambda _tid: None)
-    chembl.responses["target/search.json"] = {  # type: ignore[attr-defined]
+    chembl.responses["target/search.json"] = {  # type: ignore[attr-defined]  # test double
         "targets": [
             {
                 "target_chembl_id": "CHEMBL4282",

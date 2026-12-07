@@ -97,7 +97,7 @@ def _client(
         max_retries=max_retries,
     )
     session = FakeSession(*scripted)
-    client._session = session  # type: ignore[assignment]
+    client._session = session  # type: ignore[assignment]  # test double
     return client, session
 
 
@@ -685,7 +685,7 @@ def test_a_redirect_across_hosts_adopts_the_new_hosts_limiter(
         hosts=("www.ebi.ac.uk", "eutils.ncbi.nlm.nih.gov"),
         rate_limits={"eutils.ncbi.nlm.nih.gov": 0.4},
     )
-    client._limiters["eutils.ncbi.nlm.nih.gov"].wait = lambda: waited.append("ncbi")  # type: ignore[method-assign]
+    client._limiters["eutils.ncbi.nlm.nih.gov"].wait = lambda: waited.append("ncbi")  # type: ignore[method-assign]  # test double
 
     # Act
     client.get_json(URL)

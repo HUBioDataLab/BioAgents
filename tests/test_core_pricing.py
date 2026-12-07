@@ -401,7 +401,7 @@ class TestOpenRouterCacheAndFetch:
 
         def fake_urlopen(req: object, *, timeout: float) -> _FakeResponse:
             captured["url"] = getattr(req, "full_url", None)
-            captured["accept"] = req.get_header("Accept")  # type: ignore[attr-defined]
+            captured["accept"] = req.get_header("Accept")  # type: ignore[attr-defined]  # test double
             captured["timeout"] = timeout
             return _FakeResponse(json.dumps(payload).encode("utf-8"))
 
