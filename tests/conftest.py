@@ -14,7 +14,6 @@ import pytest
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -89,19 +88,22 @@ def _pin_the_tier_models(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_pricing_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+def _isolate_pricing_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
     """Keep every test offline and independent of ``~/.cache/bioagents``.
 
     On a developer laptop, ``~/.cache/bioagents/openrouter-prices.json`` masks
     pricing lookups for unmapped models; on a fresh CI runner with no cache,
     ``Usage.add()`` falls through to ``_fetch_openrouter()`` and fails under
-    ``--disable-socket``. Pointing ``CACHE_PATH`` at an empty per-test file
+    ``--disable-socket``. Pointing ``CACHE_PATH`` at an empty file in its own
+    temp directory (separate from ``tmp_path``, which tests expect to be empty)
     makes both environments behave identically while letting pricing tests
     delete or replace the file to exercise cache misses and fetches.
     """
     from bioagents.core import pricing
 
-    cache = tmp_path / "openrouter-prices.json"
+    cache = tmp_path_factory.mktemp("pricing") / "openrouter-prices.json"
     cache.write_text("{}", encoding="utf-8")
     pricing.forget_prices()
     monkeypatch.setattr(pricing, "CACHE_PATH", cache)

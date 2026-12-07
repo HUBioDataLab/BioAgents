@@ -8,6 +8,7 @@ Half of these tests are about the second half of that sentence.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -74,6 +75,10 @@ def test_a_valid_plan_is_parsed() -> None:
     # Assert
     assert [n.id for n in graph.nodes] == ["dock"]
     assert graph.goal == "Dock things"
+    assert chat.seen[0] == [
+        Message("system", PLANNER_SYSTEM),
+        Message("user", "dock some ligands"),
+    ]
 
 
 def test_the_task_becomes_the_goal_when_the_model_omits_one() -> None:
@@ -102,16 +107,24 @@ def test_an_invalid_plan_is_retried_with_the_reason_attached() -> None:
     assert "chemistrer" in followup, "the model must be told what it got wrong"
 
 
-def test_the_retry_carries_the_models_own_bad_plan_back() -> None:
+def test_the_retry_carries_the_models_own_bad_plan_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     # Arrange
     chat = StubChat("not json at all", _plan())
 
     # Act
-    plan_run(chat, "task")
+    with caplog.at_level(logging.INFO, logger="bioagents.core.planner"):
+        plan_run(chat, "task")
 
-    # Assert — assistant turn preserved, so the model can see its own output.
+    # Assert — assistant turn preserved verbatim, so the model can see its own output.
     roles = [m.role for m in chat.seen[1]]
     assert roles == ["system", "user", "assistant", "user"]
+    assert chat.seen[1][2] == Message("assistant", "not json at all")
+    assert any(
+        msg.startswith("plan attempt 1 rejected:") and "not valid JSON" in msg
+        for msg in caplog.messages
+    )
 
 
 def test_a_hopeless_planner_falls_back_to_one_node() -> None:
@@ -275,27 +288,35 @@ def test_the_answer_is_returned_stripped() -> None:
 def test_the_synthesizer_is_given_the_findings() -> None:
     # Arrange
     chat = StubChat("ok")
+    board = _board()
 
     # Act
-    synthesize(chat, "how good is the binding?", _board())
+    synthesize(chat, "how good is the binding?", board)
 
     # Assert
-    prompt = chat.seen[0][-1].content
-    assert "-9.4 kcal/mol" in prompt
-    assert "how good is the binding?" in prompt
+    assert chat.seen[0] == [
+        Message("system", SYNTHESIZER_SYSTEM),
+        Message("user", f"Task: how good is the binding?\n\n{board.digest()}"),
+    ]
 
 
 def test_failures_are_named_so_a_partial_run_cannot_read_as_complete() -> None:
     # Arrange
     chat = StubChat("ok")
+    board = _board()
 
     # Act
-    synthesize(chat, "task", _board(), failures=("fetch_pdb", "train"))
+    synthesize(chat, "task", board, failures=("fetch_pdb", "train"))
 
     # Assert
-    prompt = chat.seen[0][-1].content
-    assert "fetch_pdb" in prompt
-    assert "train" in prompt
+    assert chat.seen[0] == [
+        Message("system", SYNTHESIZER_SYSTEM),
+        Message(
+            "user",
+            f"Task: task\n\n{board.digest()}\n\n"
+            "These steps did not complete: fetch_pdb, train. Say so.",
+        ),
+    ]
 
 
 def test_nothing_about_failures_is_said_when_nothing_failed() -> None:
@@ -415,13 +436,19 @@ class TestAChainIsNotAPlan:
             }
         )
 
-    def test_a_serial_chain_is_sent_back_once(self) -> None:
-        chat = StubChat(self._chain(4), self._parallel())
+    def test_a_serial_chain_is_sent_back_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        # Exact boundary: CHAIN_LENGTH (3) serial nodes trigger the single question.
+        chain3 = self._chain(3)
+        chat = StubChat(chain3, self._parallel())
 
-        graph = plan_run(chat, "task")
+        with caplog.at_level(logging.INFO, logger="bioagents.core.planner"):
+            graph = plan_run(chat, "task")
 
         assert len(chat.seen) == 2
         assert graph.width == 2
+        assert chat.seen[1][2] == Message("assistant", chain3)
+        assert chat.seen[1][3].role == "user"
+        assert "plan is 3 nodes wide 1; asking once for a reason" in caplog.messages
 
     def test_the_rejection_says_what_is_wrong_with_it(self) -> None:
         chat = StubChat(self._chain(4), self._parallel())
@@ -528,18 +555,36 @@ class TestAPlanMustFitTheRunItIsFor:
             )
         return json.dumps({"goal": "g", "nodes": nodes})
 
-    def test_a_plan_longer_than_the_run_is_sent_back(self) -> None:
+    def test_a_plan_longer_than_the_run_is_sent_back(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         # Arrange: 2 serial nodes of 2000s = 4000s, in a 3600s run.
         too_long = self._plan(2000, 2000)
         fits = self._plan(600, 600)
         chat = StubChat(too_long, fits)
 
         # Act
-        graph = plan_run(chat, "task", budget_sec=3600.0)
+        with caplog.at_level(logging.INFO, logger="bioagents.core.planner"):
+            graph = plan_run(chat, "task", budget_sec=3600.0)
 
         # Assert
         assert graph.critical_path_sec <= 3600.0
         assert len(chat.seen) == 2
+        assert chat.seen[1][2] == Message("assistant", too_long)
+        assert chat.seen[1][3].role == "user"
+        assert (
+            "plan attempt 1 rejected: critical path 4000s exceeds the 3600s run" in caplog.messages
+        )
+
+    def test_a_plan_matching_the_budget_exactly_is_accepted(self) -> None:
+        # Exact boundary: critical_path_sec == budget_sec still fits.
+        exact = self._plan(1800, 1800)
+        chat = StubChat(exact)
+
+        graph = plan_run(chat, "task", budget_sec=3600.0)
+
+        assert graph.critical_path_sec == 3600.0
+        assert len(chat.seen) == 1
 
     def test_the_complaint_names_both_numbers(self) -> None:
         chat = StubChat(self._plan(2000, 2000), self._plan(600, 600))
@@ -566,13 +611,20 @@ class TestAPlanMustFitTheRunItIsFor:
 
         assert len(graph.nodes) == 2
 
-    def test_an_unfixable_plan_falls_back_to_one_node(self) -> None:
+    def test_an_unfixable_plan_falls_back_to_one_node(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         # Better a single node that runs than three that cannot.
         chat = StubChat(*[self._plan(2000, 2000)] * 6)
 
-        graph = plan_run(chat, "task", budget_sec=3600.0, max_attempts=3)
+        with caplog.at_level(logging.WARNING, logger="bioagents.core.planner"):
+            graph = plan_run(chat, "task", budget_sec=3600.0, max_attempts=3)
 
         assert len(graph.nodes) == 1
+        assert (
+            "planner failed 3 times (critical path 4000s exceeds the 3600s run); "
+            "running a single node"
+        ) in caplog.messages
 
     def test_parallel_work_is_judged_on_the_path_not_the_total(self) -> None:
         # Three independent 1400s nodes total 4200s but finish in 1400s.
