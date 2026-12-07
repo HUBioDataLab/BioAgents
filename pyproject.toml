@@ -261,6 +261,8 @@ filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
     # anyio's pytest plugin, on the last anyio that supports Python 3.12.
     "ignore:_pytest.python.CallSpec2 has been renamed:pytest.PytestRemovedIn10Warning",
+    # pytest-base-url (pulled in by pytest-playwright) defines base_url on a plugin class.
+    "ignore:Session-scoped fixtures defined as instance methods are deprecated:pytest.PytestRemovedIn10Warning",
 ]
 
 [tool.coverage.run]

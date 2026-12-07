@@ -268,7 +268,7 @@ def happy_path() -> Scenario:
                     "inputs": [],
                     "deliverables": ["gc_content.json"],
                     "acceptance": "gc_content.json holds gc_fraction",
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                 },
                 {
                     "id": "peptide_weight",
@@ -277,7 +277,7 @@ def happy_path() -> Scenario:
                     "inputs": [],
                     "deliverables": ["peptide.json"],
                     "acceptance": "peptide.json holds molecular_weight",
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                 },
                 {
                     "id": "gc_windows",
@@ -286,7 +286,7 @@ def happy_path() -> Scenario:
                     "inputs": ["gc_content.json"],
                     "deliverables": ["gc_windows.csv"],
                     "acceptance": "one row per window",
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                 },
             ],
         },
@@ -326,7 +326,7 @@ def corrected_cell() -> Scenario:
                     "role": "coder",
                     "goal": "Count each base in the ORF and save the counts.",
                     "deliverables": ["base_counts.json"],
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                 }
             ],
         },
@@ -361,7 +361,7 @@ def missing_deliverable() -> Scenario:
                     "role": "protein_design",
                     "goal": "Score the twelve variants and save variant_scores.csv.",
                     "deliverables": ["variant_scores.csv"],
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                     "max_attempts": 2,
                 },
                 {
@@ -370,7 +370,7 @@ def missing_deliverable() -> Scenario:
                     "goal": "Rank the variants in variant_scores.csv.",
                     "inputs": ["variant_scores.csv"],
                     "deliverables": ["ranking.csv"],
-                    "budget_sec": 300,
+                    "budget_sec": 120,
                 },
             ],
         },
