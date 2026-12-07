@@ -60,7 +60,7 @@ fonttools==4.67.0
 formulaic==1.2.2
 fqdn==1.6.0
 frozenlist==1.8.0
-fsspec==2026.9.0
+fsspec==2026.6.0
 fuzzywuzzy==0.18.0
 gemmi==0.7.5
 graphql-core==3.3.1

@@ -22,7 +22,7 @@ fairscale==0.4.13
 filelock==4.3.3
 frozendict==2.5.1
 frozenlist==1.8.0
-fsspec==2026.9.0
+fsspec==2026.6.0
 gemmi==0.6.5
 gitdb==4.0.12
 gitpython==3.2.1

@@ -31,7 +31,7 @@ filelock==4.2.4
 fonttools==4.67.0
 formulaic==1.2.2
 frozenlist==1.8.0
-fsspec==2024.3.1
+fsspec==2026.6.0
 fuzzywuzzy==0.18.0
 gget==0.30.6
 google-crc32c==1.9.0
