@@ -364,8 +364,8 @@ that sounds finished. Both systems run the same model through OpenRouter
 
 Seven of seven, **4.6× faster and 1.5× cheaper** than OpenCode on the same
 model, with OpenCode's own prompt-cache discount applied to the 16.3M cached
-tokens its records show. Every recorded run is kept under `runs/`; regenerate
-any of its table with `bioagents-table runs/<dir>`.
+tokens its records show. Every recorded run is kept under `runs/`; rebuild
+any of these tables with `bioagents-table runs/<dir>`.
 
 Two things that number does not say:
 
