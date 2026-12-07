@@ -247,7 +247,7 @@ Everything has a default; see `.env.example` for the full list.
 | `BIOAGENTS_MODEL_STRONG` | `gpt-5.1` | planning and code |
 | `BIOAGENTS_MODEL_MID` | `gpt-5.1-mini` | reporting |
 | `BIOAGENTS_MODEL_CHEAP` | `gpt-5.1-mini` | retrieval and checking |
-| `BIOAGENTS_SANDBOX_IMAGE` | `bioagents-sandbox:v2` | where code runs |
+| `BIOAGENTS_SANDBOX_IMAGE` | `bioagents-sandbox` | where code runs |
 | `BIOAGENTS_HOST` / `BIOAGENTS_PORT` | `127.0.0.1` / `8000` | web server |
 | `BIOAGENTS_WORKSPACE_ROOT` | `generated_artifacts/sessions` | where files land |
 | `BIOAGENTS_GPUS` | `auto` | `auto`, `on` or `off` |
@@ -279,7 +279,7 @@ distribution's NVIDIA container toolkit, point Docker at it, and restart:
 sudo pacman -S --needed nvidia-container-toolkit   # or apt/dnf equivalent
 sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
-docker run --rm --gpus all bioagents-sandbox:v2 nvidia-smi
+docker run --rm --gpus all bioagents-sandbox nvidia-smi
 ```
 
 If that last line says `Driver/library version mismatch`, a driver upgrade
@@ -291,7 +291,7 @@ card, which is the part that is easy to get wrong:
 
 ```bash
 nvidia-smi --query-gpu=compute_cap --format=csv,noheader    # e.g. 12.0
-docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 \
+docker build -f docker/coder.Dockerfile -t bioagents-sandbox \
   --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130 .
 ```
 
@@ -342,7 +342,6 @@ biokit/         the scientific library agents import inside the sandbox
 frontend/       the web UI
 docker/         coder.Dockerfile — the sandbox image
 use_cases/      benchmark7.yaml
-docs/           ARCHITECTURE_V2.md
 tests/
 ```
 
@@ -352,7 +351,7 @@ Seven tasks, scored on deliverables that exist on disk rather than on prose
 that sounds finished. Both systems run the same model through OpenRouter
 (`z-ai/glm-5.3-flash`), so wall clock and dollars compare directly:
 
-| Task | OpenCode | v5 | OpenCode $ | v5 $ |
+| Task | OpenCode | BioAgents | OpenCode $ | BioAgents $ |
 | --- | --- | --- | --- | --- |
 | 1. 4GV1 ligand RMSD | complete, 502 s | complete, 272 s | $0.0847 | **$0.0269** |
 | 2. AKT1 docking | complete, 1598 s | complete, 2350 s | **$0.1447** | $0.3181 |
@@ -363,12 +362,10 @@ that sounds finished. Both systems run the same model through OpenRouter
 | 7. ESOL regression | complete, 152 s | **complete, 105 s** | $0.0242 | **$0.0122** |
 | **All seven** | **28,440 s** | **6,179 s** | **$0.8658** | **$0.5613** |
 
-Seven of seven, for the first time: **4.6× faster and 1.5× cheaper** than
-OpenCode on the same model, with OpenCode's own prompt-cache discount applied
-to the 16.3M cached tokens its records show. Earlier revisions are in `runs/`
-— v1 finished four, v2 five for $0.1562, v4 six. v2 remains the cheapest run
-and the least complete, which is the trade the later work spent money to
-reverse. Regenerate any of it with `bioagents-table runs/<dir>`.
+Seven of seven, **4.6× faster and 1.5× cheaper** than OpenCode on the same
+model, with OpenCode's own prompt-cache discount applied to the 16.3M cached
+tokens its records show. Every recorded run is kept under `runs/`; regenerate
+any of its table with `bioagents-table runs/<dir>`.
 
 Two things that number does not say:
 
@@ -384,17 +381,15 @@ Two things that number does not say:
   six of seven, and it is recorded here as such.
 
 Where it wins it wins on both axes: task 5 is 8× faster and 5× cheaper, task
-3 is 9× faster and a quarter of the cost — and task 3 is the one that failed
-outright a revision ago, by waiting out an NCBI BLAST queue that NCBI itself
-estimated at six hours. It now reports that failure and computes the
+3 is 9× faster and a quarter of the cost — and task 3 used to fail outright,
+waiting out an NCBI BLAST queue that NCBI itself estimated at six hours. It now reports that failure and computes the
 conservation another way, labelled as the substitute it is. Task 2 is where
 it loses: 2.2× OpenCode's cost, and a quarter of that went to a node whose
 REPL session died and which spent eleven cells writing to it.
 
 Science, on the two tasks with a ground truth: ESOL scaffold-split RMSE
 1.757 against OpenCode's 1.846, random-split 1.264 against 1.358; BBBP
-scaffold AUROC 0.917 against 0.853. Better on all three, which earlier
-revisions were not.
+scaffold AUROC 0.917 against 0.853 — better on all three.
 
 Tokens: 3.8M across the suite against OpenCode's 18.3M, every call counted on
 both sides. Records of every run are kept under `runs/`.

@@ -14,7 +14,7 @@ Agents run their code in a container, so building the sandbox image once is
 part of setup:
 
 ```bash
-make sandbox-image        # docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 .
+make sandbox-image        # docker build -f docker/coder.Dockerfile -t bioagents-sandbox .
 ```
 
 Without it, `bioagents-web` and `bioagents-bench` start but every run fails at

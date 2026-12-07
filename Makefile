@@ -29,7 +29,7 @@ test-cov:  ## Run the suite and write an HTML coverage report
 	uv run pytest --cov-report=html
 
 sandbox-image:  ## Build the image agents execute code in
-	docker build -f docker/coder.Dockerfile -t bioagents-sandbox:v2 .
+	docker build -f docker/coder.Dockerfile -t bioagents-sandbox .
 
 bench:  ## Run the 7-task benchmark (make bench CASE=task6_bbbp_classification)
 	uv run bioagents-bench $(if $(CASE),--case $(CASE),)

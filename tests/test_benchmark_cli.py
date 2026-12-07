@@ -195,10 +195,10 @@ def test_parse_args_collects_repeated_case_flags() -> None:
 
 def test_parse_args_accepts_a_sandbox_image() -> None:
     # Act
-    settings = parse_args(["--image", "bioagents-sandbox:v2"])
+    settings = parse_args(["--image", "bioagents-sandbox"])
 
     # Assert
-    assert settings.image == "bioagents-sandbox:v2"
+    assert settings.image == "bioagents-sandbox"
 
 
 class TestTeeStdout:

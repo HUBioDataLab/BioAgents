@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_IMAGE = "bioagents-sandbox:v2"
+DEFAULT_IMAGE = "bioagents-sandbox"
 
 #: Where the shared workspace is mounted inside the container. Every agent sees
 #: the same directory: files are how specialists hand work to one another, and
