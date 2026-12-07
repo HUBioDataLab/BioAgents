@@ -120,12 +120,17 @@ def test_the_total_is_exact_when_every_row_was_measured() -> None:
 # -- the estimate itself -------------------------------------------------
 
 
-def test_the_estimate_uses_the_models_published_rates() -> None:
+def test_the_estimate_uses_the_models_published_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rates are supplied here rather than read from whichever litellm is
+    # installed: its table changes between releases, and a test that reads it
+    # tests the release, not the arithmetic.
+    from bioagents.core import pricing
+
+    flash = pricing.Price(input_usd=1.5e-07, output_usd=5e-07, cached_input_usd=3e-08)
+    monkeypatch.setattr("bioagents.benchmarks.summarise.price_for", lambda model: flash)
     cost = estimate_cost(_row(input_tokens=1_000_000, output_tokens=1_000_000), MODEL)
-    assert cost is not None
-    # $0.15/M in + $0.50/M out at the time of writing; the point is that both
-    # rates are applied, not one blended one.
-    assert cost == pytest.approx(0.65, rel=0.2)
+    # $0.15/M in + $0.50/M out: both rates applied, not one blended one.
+    assert cost == pytest.approx(0.65)
 
 
 def test_an_unknown_model_cannot_be_estimated() -> None:

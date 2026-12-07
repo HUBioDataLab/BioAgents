@@ -68,6 +68,10 @@ class Price:
         )
 
 
+#: OpenRouter's suffix for a variant that is genuinely free of charge.
+FREE_SUFFIX = ":free"
+
+
 def _from_litellm(model: str) -> Price | None:
     try:
         import litellm
@@ -78,6 +82,10 @@ def _from_litellm(model: str) -> Price | None:
     inp = info.get("input_cost_per_token")
     out = info.get("output_cost_per_token")
     if not isinstance(inp, int | float) or not isinstance(out, int | float):
+        return None
+    if inp == 0 and out == 0 and not model.endswith(FREE_SUFFIX):
+        # litellm lists paid models it has no rate for at 0/0. Taken at face
+        # value that bills a run at $0.00, which reads as a measurement.
         return None
     cached = info.get("cache_read_input_token_cost")
     return Price(

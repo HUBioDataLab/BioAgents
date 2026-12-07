@@ -66,6 +66,56 @@ def test_litellm_prices_a_model_it_knows(monkeypatch: pytest.MonkeyPatch) -> Non
     assert pricing.price_for("gpt-known") == pricing.Price(1e-06, 2e-06)
 
 
+class _FakeLitellm:
+    """Stands in for the litellm module's price table."""
+
+    def __init__(self, info: dict[str, object]) -> None:
+        self.info = info
+
+    def get_model_info(self, model: str) -> dict[str, object]:
+        return self.info
+
+
+def test_a_litellm_entry_priced_at_zero_is_unpriced_not_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """litellm lists some paid models at 0/0 when it has no rate for them.
+
+    Upgrading litellm turned glm-5.3-flash into such an entry, and every run on
+    it was billed at $0.00 -- a measured-looking number that was a gap in a
+    table. Zero on both sides means "not known", so the lookup must move on.
+    """
+    # Arrange
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        _FakeLitellm({"input_cost_per_token": 0, "output_cost_per_token": 0}),
+    )
+
+    # Act / Assert
+    assert pricing._from_litellm("openrouter/z-ai/glm-5.3-flash") is None
+
+
+def test_a_model_published_as_free_stays_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OpenRouter's ``:free`` variants really do cost nothing."""
+    # Arrange
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "litellm",
+        _FakeLitellm({"input_cost_per_token": 0, "output_cost_per_token": 0}),
+    )
+
+    # Act
+    price = pricing._from_litellm("openrouter/some/model:free")
+
+    # Assert
+    assert price == pricing.Price(input_usd=0.0, output_usd=0.0, cached_input_usd=0.0)
+
+
 def test_openrouter_prices_what_litellm_has_not_mapped(monkeypatch: pytest.MonkeyPatch) -> None:
     # The project's own default model is in exactly this position.
     monkeypatch.setattr(pricing, "_from_litellm", lambda model: None)
