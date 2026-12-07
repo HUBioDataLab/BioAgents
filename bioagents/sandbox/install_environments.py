@@ -11,6 +11,24 @@ from pathlib import Path
 
 ENVIRONMENTS = ("coder", "boltz", "pytdc")
 
+#: Boltz's accelerated triangle kernels. Not in boltz.lock.txt, and installed
+#: without their dependencies on purpose: the wheels require a whole
+#: ``cuda-toolkit`` distribution that conflicts with the CUDA runtime torch
+#: already bundles, and resolving both is impossible. Torch brings everything
+#: they actually load, so the declared dependency is one pip cannot satisfy
+#: and the package does not need.
+#:
+#: They are not optional in practice. Boltz routes a GPU prediction through
+#: them and raises rather than degrading, after the MSA is already paid for;
+#: ``--no_kernels`` is the fallback and it did not finish a 329-residue
+#: co-fold in fifty minutes.
+TRIANGLE_KERNELS = (
+    "cuequivariance-ops-torch-cu13==0.14.0",
+    "cuequivariance-ops-cu13==0.14.0",
+    # cuequivariance_ops_torch imports it at load time; it is not declared.
+    "nvidia-ml-py",
+)
+
 
 def install_environments(names: tuple[str, ...] = ENVIRONMENTS) -> None:
     root = Path(os.environ.get("BIOAGENTS_VENV_ROOT", "/opt/venvs"))
@@ -79,6 +97,16 @@ def install_environments(names: tuple[str, ...] = ENVIRONMENTS) -> None:
                 check=True,
             )
             subprocess.run([*pip, "check"], env=environment, check=True)  # nosec B603
+            # After `pip check`: installed `--no-deps`, they fail it by
+            # design. Only on a CUDA build -- the wheels are several hundred
+            # megabytes of device code a CPU image can never run.
+            if name == "boltz" and "/cu" in torch_index:
+                # Fixed uv pip invocation with constant package list during image build.
+                subprocess.run(  # nosec B603
+                    [*pip, "install", "--no-deps", *TRIANGLE_KERNELS],
+                    env=environment,
+                    check=True,
+                )
 
 
 if __name__ == "__main__":

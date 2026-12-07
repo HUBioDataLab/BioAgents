@@ -43,6 +43,9 @@ class UseCase:
     expected_output_files: list[str] = field(default_factory=list)
     reference_output: str | None = None
     evaluation_criteria: str | None = None
+    # Whether the runner appends its autonomy / tool-policy preamble to the prompt.
+    # Recorded per use case so a benchmark stays byte-comparable across re-runs.
+    autonomous: bool = True
     # Metadata for filtering / display
     tags: list[str] = field(default_factory=list)
     category: str | None = None
@@ -60,6 +63,7 @@ class UseCase:
             expected_output_files=list(data.get("expected_output_files", [])),
             reference_output=data.get("reference_output"),
             evaluation_criteria=data.get("evaluation_criteria"),
+            autonomous=bool(data.get("autonomous", True)),
             tags=list(data.get("tags", [])),
             category=data.get("category"),
         )
@@ -76,6 +80,7 @@ class UseCase:
             "expected_output_files": self.expected_output_files,
             "reference_output": self.reference_output,
             "evaluation_criteria": self.evaluation_criteria,
+            "autonomous": self.autonomous,
             "tags": self.tags,
             "category": self.category,
         }
@@ -190,12 +195,23 @@ class TokenUsage:
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    #: Input tokens the provider served from cache, a subset of the input.
+    cached_tokens: int | None = None
+    #: Model calls made. Tokens say how much was read and written; this says
+    #: how many round trips that took, which is what the wall clock follows.
+    calls: int | None = None
+    #: USD at the provider's published prices. None when a model in the run
+    #: has no published price — reported as missing rather than as zero.
+    cost_usd: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "total_tokens": self.total_tokens,
+            "cached_tokens": self.cached_tokens,
+            "calls": self.calls,
+            "cost_usd": self.cost_usd,
         }
 
 
@@ -249,6 +265,9 @@ class RunResult:
     dependency_audit: dict[str, Any] = field(default_factory=dict)
     # expected_output_files patterns with no matching file written during this run.
     missing_deliverables: list[str] = field(default_factory=list)
+    # Where the wall-clock went: model, sandbox, neither. Kept in the record
+    # because a slow run is only diagnosable from the split.
+    time_breakdown: dict[str, float] = field(default_factory=dict)
 
     def subagent_internal_step_counts(self) -> dict[str, int]:
         """Internal steps per sub-agent (e.g. the coder's smolagents steps) in this run.
@@ -284,6 +303,7 @@ class RunResult:
             "error_message": self.error_message,
             "failure_mode": self.failure_mode.value,
             "missing_deliverables": self.missing_deliverables,
+            "time_breakdown": self.time_breakdown,
             "token_usage": self.token_usage.to_dict() if self.token_usage else None,
             "judge_score": self.judge_score,
             "judge_reasoning": self.judge_reasoning,

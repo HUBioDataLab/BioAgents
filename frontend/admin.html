@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>BioAgents — Operations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2307b6d5'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='bold' text-anchor='middle' fill='%2304181d'%3EB%3C/text%3E%3C/svg%3E"/>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet"/>
+<link href="static/css/admin.css" rel="stylesheet"/>
+</head>
+<body>
+
+<!-- The lock. Everything else stays out of the document until this passes. -->
+<div class="gate" id="gate">
+  <form class="gate-card" id="loginForm">
+    <p class="gate-eyebrow">BioAgents</p>
+    <h1 class="gate-title">Operations</h1>
+    <p class="gate-note">Run history, agent failures and visitors. Not public.</p>
+    <label class="gate-label" for="password">Password</label>
+    <input autocomplete="current-password" class="gate-input" id="password" name="password" type="password"/>
+    <button class="gate-button" type="submit">Sign in</button>
+    <p aria-live="polite" class="gate-error" id="loginError"></p>
+  </form>
+</div>
+
+<div class="shell" hidden id="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">BA</span>
+      <div>
+        <p class="brand-title">Operations</p>
+        <p class="brand-sub" id="dbPath">run history &amp; failures</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="ghost-button" id="refreshButton" type="button">Refresh</button>
+      <a class="ghost-button" href="/">Back to app</a>
+      <button class="ghost-button danger" id="logoutButton" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <section aria-label="Totals" class="stat-strip" id="statStrip"></section>
+
+  <main class="panes">
+    <section aria-labelledby="runsHeading" class="pane runs-pane">
+      <div class="pane-head">
+        <h2 class="pane-title" id="runsHeading">Runs</h2>
+        <div class="tabs" role="tablist">
+          <button aria-selected="true" class="tab" data-view="runs" role="tab" type="button">Runs</button>
+          <button aria-selected="false" class="tab" data-view="failures" role="tab" type="button">Failures</button>
+          <button aria-selected="false" class="tab" data-view="clients" role="tab" type="button">Visitors</button>
+        </div>
+      </div>
+      <div class="list" id="list"></div>
+    </section>
+
+    <section aria-labelledby="detailHeading" class="pane detail-pane">
+      <div class="pane-head">
+        <h2 class="pane-title" id="detailHeading">Detail</h2>
+      </div>
+      <div class="detail" id="detail">
+        <p class="empty">Pick a run to see its plan, its agents and what each of them did.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="static/js/admin.js"></script>
+</body>
+</html>

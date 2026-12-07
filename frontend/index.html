@@ -4,6 +4,7 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>BioAgents — Multi-Agent Biology Research</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2307b6d5'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='bold' text-anchor='middle' fill='%2304181d'%3EB%3C/text%3E%3C/svg%3E"/>
 
     <!-- Anti-flash: set theme class before paint -->
     <script>
@@ -84,6 +85,7 @@
         }
     </script>
 
+    <link rel="stylesheet" href="static/css/run-view.css"/>
     <style>
         /* ===== Theme CSS Variables ===== */
         :root {
@@ -228,59 +230,6 @@
             flex-shrink: 0;
         }
 
-        /* Citation styling */
-        .citation {
-            cursor: pointer;
-            color: #07b6d5;
-            font-size: 0.75em;
-            vertical-align: super;
-            padding: 0 2px;
-            font-weight: 600;
-            transition: all 0.2s;
-            text-decoration: none;
-        }
-
-        .citation:hover {
-            color: #0dcaf0;
-            text-decoration: underline;
-        }
-
-        /* Hover card */
-        .reference-hover-card {
-            position: fixed;
-            z-index: 1000;
-            max-width: 400px;
-            background: var(--tw-bg-card);
-            border: 1px solid rgba(7, 182, 213, 0.3);
-            border-radius: 0.5rem;
-            padding: 1rem;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-            animation: fadeIn 0.2s;
-        }
-
-        .reference-hover-card a {
-            display: inline-block;
-            margin-top: 0.5rem;
-        }
-
-        /* Reference panel items */
-        .reference-item {
-            transition: all 0.2s;
-            cursor: pointer;
-        }
-
-        .reference-item:hover {
-            transform: translateX(4px);
-            border-color: rgba(7, 182, 213, 0.3) !important;
-        }
-
-        .citation-number {
-            color: #07b6d5;
-            font-weight: 700;
-            font-family: ui-monospace, monospace;
-            flex-shrink: 0;
-        }
-
         /* Animations */
         @keyframes fadeIn {
             from { opacity: 0; transform: translateY(10px); }
@@ -288,211 +237,6 @@
         }
         .animate-fadeIn { animation: fadeIn 0.3s ease-out; }
 
-        /* Engagement panel pulse animation */
-        @keyframes engagement-pulse {
-            0%, 100% { box-shadow: 0 0 0 0 rgba(96,165,250,0); }
-            50% { box-shadow: 0 0 20px 4px rgba(96,165,250,0.15); }
-        }
-
-        /* Workflow builder — n8n-inspired canvas */
-        .wb-viewport {
-            cursor: grab;
-            background-color: #12121a;
-            background-image: radial-gradient(circle, rgba(120, 130, 150, 0.22) 1px, transparent 1px);
-            background-size: 18px 18px;
-        }
-        .wb-viewport.wb-panning { cursor: grabbing; }
-        .wb-world { position: relative; width: 3200px; height: 2400px; transform-origin: 0 0; }
-        .wb-edges-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; overflow: visible; }
-        .wb-edges-svg path.wb-wire { fill: none; pointer-events: none; stroke: rgba(125, 211, 252, 0.55); stroke-width: 2; }
-        .wb-edges-svg path.wb-wire-sel { stroke: #f472b6; stroke-width: 3; filter: drop-shadow(0 0 5px rgba(244, 114, 182, 0.45)); }
-        .wb-edges-svg path.wb-wire-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
-        .wb-edges-svg path.wb-wire-temp { pointer-events: none; stroke: rgba(244, 114, 182, 0.85); stroke-dasharray: 6 4; stroke-width: 2; fill: none; }
-        .wb-nodes-layer { position: relative; z-index: 1; width: 100%; height: 100%; pointer-events: none; }
-        .wb-node {
-            position: absolute; width: 260px; max-width: min(280px, 92vw); pointer-events: auto;
-            background: linear-gradient(180deg, #2a2a32 0%, #232329 100%);
-            border: 1px solid #3f3f4a; border-radius: 10px;
-            box-shadow: 0 8px 28px rgba(0,0,0,0.45), 0 0 0 1px rgba(0,0,0,0.2) inset;
-            user-select: none;
-        }
-        .wb-node.wb-node-selected { border-color: #07b6d5; box-shadow: 0 0 0 2px rgba(7, 182, 213, 0.35), 0 8px 28px rgba(0,0,0,0.45); }
-        .wb-node-header {
-            display: flex; align-items: center; gap: 6px; padding: 8px 10px;
-            border-radius: 9px 9px 0 0; font-size: 11px; font-weight: 600; color: #f4f4f5;
-            cursor: grab;
-        }
-        .wb-node-header:active { cursor: grabbing; }
-        .wb-node-cat-data { background: linear-gradient(90deg, rgba(6,182,212,0.35), transparent); border-bottom: 1px solid rgba(6,182,212,0.25); }
-        .wb-node-cat-tool { background: linear-gradient(90deg, rgba(245,158,11,0.35), transparent); border-bottom: 1px solid rgba(245,158,11,0.25); }
-        .wb-node-cat-model { background: linear-gradient(90deg, rgba(168,85,247,0.35), transparent); border-bottom: 1px solid rgba(168,85,247,0.25); }
-        .wb-node-cat-agent { background: linear-gradient(90deg, rgba(34,197,94,0.35), transparent); border-bottom: 1px solid rgba(34,197,94,0.25); }
-        .wb-node-body { padding: 6px 8px 10px; font-size: 10px; color: #a1a1aa; }
-        .wb-node-id-row { font-family: ui-monospace, monospace; color: #e4e4e7; font-size: 10px; margin-bottom: 6px; }
-        .wb-port-row { display: flex; align-items: center; justify-content: space-between; min-height: 22px; gap: 6px; }
-        .wb-port-label { flex: 1; text-align: right; font-size: 9px; color: #a1a1aa; font-family: ui-monospace, monospace; }
-        .wb-port-label-out { text-align: left; }
-        .wb-port {
-            width: 12px; height: 12px; border-radius: 9999px; flex-shrink: 0;
-            background: #3f3f46; border: 2px solid #71717a;
-            cursor: crosshair; transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s;
-        }
-        .wb-port-in { margin-right: 4px; }
-        .wb-port-out { margin-left: 4px; }
-        .wb-port:hover { border-color: #07b6d5; box-shadow: 0 0 0 3px rgba(7,182,213,0.25); transform: scale(1.08); }
-        .wb-palette-item {
-            display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
-            font-size: 11px; color: #e4e4e7; cursor: pointer; border: 1px solid transparent;
-        }
-        .wb-palette-item:hover { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.08); }
-        .wb-palette-cat { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #71717a; padding: 10px 10px 4px; }
-        .wb-inspector-panel { background: #1a1a22; border-left: 1px solid rgba(255,255,255,0.08); }
-        .wb-node-run { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08); }
-        .wb-run-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; font-weight: 700; padding: 3px 8px; border-radius: 9999px; letter-spacing: 0.02em; }
-        .wb-run-ok { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
-        .wb-run-err { background: rgba(248, 113, 113, 0.15); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
-        .wb-run-wait { background: rgba(234, 179, 8, 0.12); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.3); }
-        .wb-run-kv { font-size: 9px; font-family: ui-monospace, monospace; margin-top: 5px; color: #d4d4d8; line-height: 1.4; word-break: break-word; }
-        .wb-run-k { color: #22d3ee; font-weight: 600; }
-        .wb-conn-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; padding: 6px 8px; border-radius: 6px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06); margin-bottom: 4px; }
-        .wb-conn-row button { flex-shrink: 0; padding: 2px 6px; border-radius: 4px; color: #fca5a5; border: 1px solid rgba(248,113,113,0.35); background: transparent; cursor: pointer; font-size: 10px; }
-        .wb-conn-row button:hover { background: rgba(248,113,113,0.12); }
-
-        /* Workflow builder — dynamic form fields */
-        .wb-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-        .wb-field-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
-        .wb-field-label {
-            font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
-            color: #cbd5e1; font-family: ui-monospace, monospace;
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        }
-        .wb-field-type-badge {
-            font-size: 9px; font-family: ui-monospace, monospace;
-            color: #64748b;
-            white-space: nowrap; flex-shrink: 0; line-height: 1.4;
-        }
-        /* Higher-specificity selectors so Tailwind's @forms plugin reset doesn't win. */
-        input.wb-field-input, .wb-field-input {
-            width: 100%; border-radius: 6px;
-            background-color: rgba(15, 23, 30, 0.7);
-            border: 1px solid rgba(255,255,255,0.1);
-            color: #e2e8f0; font-size: 12px; font-family: ui-monospace, monospace;
-            padding: 7px 10px; outline: none; box-shadow: none;
-            transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
-            --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000;
-        }
-        input.wb-field-input:hover { border-color: rgba(255,255,255,0.2); }
-        input.wb-field-input:focus, .wb-field-input:focus {
-            border-color: rgba(7,182,213,0.65);
-            box-shadow: 0 0 0 3px rgba(7,182,213,0.14);
-            background-color: rgba(8, 14, 19, 0.85);
-            --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000;
-        }
-        input.wb-field-input::placeholder { color: #475569; font-style: italic; opacity: 1; }
-        textarea.wb-field-textarea, .wb-field-textarea {
-            width: 100%; border-radius: 6px;
-            background-color: rgba(15, 23, 30, 0.7);
-            border: 1px solid rgba(255,255,255,0.1);
-            color: #e2e8f0; font-size: 12px; font-family: ui-monospace, monospace;
-            padding: 7px 10px; outline: none; resize: vertical; min-height: 2.25rem; line-height: 1.5;
-            transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
-            --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000;
-        }
-        textarea.wb-field-textarea:hover { border-color: rgba(255,255,255,0.2); }
-        textarea.wb-field-textarea:focus, .wb-field-textarea:focus {
-            border-color: rgba(7,182,213,0.65);
-            box-shadow: 0 0 0 3px rgba(7,182,213,0.14);
-            background-color: rgba(8, 14, 19, 0.85);
-            --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000;
-        }
-        textarea.wb-field-textarea::placeholder { color: #475569; font-style: italic; opacity: 1; }
-        .wb-field-bool-wrap {
-            display: flex; align-items: center; gap: 8px; padding: 7px 10px;
-            border-radius: 6px; background: rgba(15, 23, 30, 0.6); border: 1px solid rgba(255,255,255,0.08);
-            cursor: pointer; transition: all 0.15s;
-        }
-        .wb-field-bool-wrap:hover { border-color: rgba(255,255,255,0.16); background: rgba(15, 23, 30, 0.85); }
-        .wb-field-bool-text { font-size: 11px; color: #94a3b8; font-family: ui-monospace, monospace; }
-        .wb-field-check { width: 14px; height: 14px; accent-color: #07b6d5; cursor: pointer; flex-shrink: 0; }
-        .wb-params-toggle { display: flex; gap: 0; border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,0.1); }
-        .wb-params-toggle button { flex: 1; padding: 3px 10px; font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; cursor: pointer; border: none; background: rgba(0,0,0,0.25); color: #71717a; transition: all 0.15s; }
-        .wb-params-toggle button.active { background: rgba(7,182,213,0.2); color: #22d3ee; }
-
-        /* Form sections — responsive grid */
-        .wb-inputs-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-            gap: 12px;
-            padding: 4px 2px;
-        }
-        .wb-node-inputs-section {
-            position: relative;
-            border: 1px solid rgba(255,255,255,0.06);
-            border-radius: 10px;
-            background: rgba(22, 32, 40, 0.55);
-            overflow: hidden;
-            transition: border-color 0.15s, background-color 0.15s;
-            display: flex; flex-direction: column;
-        }
-        .wb-node-inputs-section:hover {
-            border-color: rgba(255,255,255,0.12);
-            background: rgba(26, 36, 44, 0.65);
-        }
-        .wb-node-inputs-header {
-            display: flex; align-items: center; gap: 8px;
-            padding: 9px 12px;
-            cursor: pointer;
-            border-bottom: 1px solid rgba(255,255,255,0.05);
-            user-select: none;
-        }
-        .wb-node-inputs-header:hover { background: rgba(255,255,255,0.02); }
-        .wb-node-inputs-header .wb-nid-cat {
-            width: 6px; height: 6px; border-radius: 9999px;
-            background: var(--wb-cat-color, #64748b);
-            flex-shrink: 0;
-            box-shadow: 0 0 0 2px rgba(255,255,255,0.04);
-        }
-        .wb-node-inputs-header .wb-nid-id {
-            font-family: ui-monospace, monospace; font-size: 10px; font-weight: 600;
-            color: #cbd5e1;
-            flex-shrink: 0;
-        }
-        .wb-node-inputs-header .wb-nid-sep {
-            color: #334155; flex-shrink: 0; font-size: 10px;
-        }
-        .wb-node-inputs-header .wb-nid-name {
-            flex: 1; font-size: 11px; font-weight: 500; color: #94a3b8;
-            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        }
-        .wb-node-inputs-header .wb-nid-count {
-            font-size: 9px; color: #64748b; font-family: ui-monospace, monospace;
-            flex-shrink: 0;
-        }
-        .wb-node-inputs-header .wb-nid-chevron {
-            color: #475569; transition: transform 0.2s; flex-shrink: 0;
-        }
-        .wb-node-inputs-body {
-            padding: 12px;
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-            gap: 10px;
-        }
-        .wb-node-inputs-body.collapsed { display: none; }
-        .wb-inputs-empty {
-            grid-column: 1 / -1;
-            text-align: center; padding: 32px 16px;
-            color: #475569; font-size: 12px;
-            border: 1px dashed rgba(255,255,255,0.08);
-            border-radius: 10px; background: rgba(0,0,0,0.15);
-        }
-        .wb-inputs-empty .wb-inputs-empty-icon {
-            display: block; font-size: 28px; color: rgba(7, 182, 213, 0.3); margin-bottom: 8px;
-        }
-
-        /* Light mode: workflow builder canvas stays dark (graph editor convention) */
-        html:not(.dark) .wb-viewport {
-            background-color: #1a2030;
-        }
     </style>
 </head>
 
@@ -525,22 +269,6 @@
                 <a href="#" id="nav-research" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg bg-primary/20 border border-primary/20 text-primary transition-all">
                     <span class="material-symbols-outlined text-[20px]">science</span>
                     <span class="font-medium text-sm">Research</span>
-                </a>
-                <a href="#" id="nav-experiments" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
-                    <span class="material-symbols-outlined text-[20px]">experiment</span>
-                    <span class="font-medium text-sm">Benchmarks</span>
-                </a>
-                <a href="#" id="nav-workflows" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
-                    <span class="material-symbols-outlined text-[20px]">account_tree</span>
-                    <span class="font-medium text-sm">Pipelines</span>
-                </a>
-                <a href="#" id="nav-workflow-builder" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
-                    <span class="material-symbols-outlined text-[20px]">schema</span>
-                    <span class="font-medium text-sm">Workflow builder</span>
-                </a>
-                <a href="#" id="nav-drug-discovery" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
-                    <span class="material-symbols-outlined text-[20px]">medication</span>
-                    <span class="font-medium text-sm">Drug Discovery</span>
                 </a>
                 <a href="#" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
                     <span class="material-symbols-outlined text-[20px]">folder_open</span>
@@ -578,10 +306,6 @@
                 <a href="#" id="nav-about" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
                     <span class="material-symbols-outlined text-[20px]">info</span>
                     <span class="font-medium text-sm">About</span>
-                </a>
-                <a href="#" id="nav-admin" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-text-subtle hover:text-text-theme hover:bg-hover-bg transition-all">
-                    <span class="material-symbols-outlined text-[20px]">admin_panel_settings</span>
-                    <span class="font-medium text-sm">Admin</span>
                 </a>
             </div>
 
@@ -652,9 +376,6 @@
                 </div>
                 <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 custom-scrollbar min-h-0" id="agentList">
                     <!-- Agents will be rendered here by JS -->
-                </div>
-                <!-- Tool Policy Stats -->
-                <div id="toolPolicyStats" class="hidden px-4 py-2 border-t border-border-subtle-inv flex-shrink-0">
                 </div>
             </div>
 
@@ -824,12 +545,6 @@
                                 Reasoning
                             </span>
                         </button>
-                        <button class="tab-btn flex-1 py-3 text-xs font-medium text-text-muted hover:text-text-theme border-b-2 border-transparent transition-all" data-tab="references">
-                            <span class="flex items-center justify-center gap-1.5">
-                                <span class="material-symbols-outlined text-[16px]">article</span>
-                                References
-                            </span>
-                        </button>
                     </div>
 
                     <!-- Tab Content: Artifacts -->
@@ -846,6 +561,8 @@
                     <!-- Tab Content: Code -->
                     <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="codeTab">
                         <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-3">Code Execution</h4>
+                        <!-- Which nodes are alive, and what each is doing now. -->
+                        <div class="flex flex-wrap gap-1.5 mb-3 hidden" id="nodeStatusStrip"></div>
                         <div class="flex flex-col gap-4" id="codeExecutionList">
                             <div class="text-center py-6 text-text-subtle text-xs">
                                 <span class="material-symbols-outlined text-2xl text-border-dark mb-2 block">terminal</span>
@@ -857,22 +574,12 @@
                     <!-- Tab Content: Logs -->
                     <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="logsTab">
                         <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-3">Reasoning Trace</h4>
-                        <div class="bg-code-block-bg rounded-lg p-3 font-mono text-[10px] text-text-subtle border border-border-subtle-inv overflow-auto" id="auditLog">
-                            <pre class="whitespace-pre-wrap">// Reasoning trace will appear here when agents process your query...</pre>
+                        <div class="bg-code-block-bg rounded-lg p-3 font-mono text-[10px] text-text-subtle border border-border-subtle-inv overflow-auto space-y-0.5" id="reasoningTrace">
+                            <p class="text-text-muted">The model's reasoning and the run's log appear here, in the order they happened.</p>
                         </div>
                     </div>
 
-                    <!-- Tab Content: References -->
-                    <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="referencesTab">
-                        <div class="flex items-center justify-between mb-3">
-                            <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider">Citations</h4>
-                            <span class="text-[10px] text-text-muted" id="referenceCount">0 refs</span>
-                        </div>
-                        <div class="flex flex-col gap-2" id="referenceList">
-                            <div class="text-center py-6 text-text-subtle text-xs">
-                                <span class="material-symbols-outlined text-2xl text-border-dark mb-2 block">article</span>
-                                No references yet
-                            </div>
+                </div>
                         </div>
                     </div>
                 </div>
@@ -1263,11 +970,11 @@
                     </div>
                     <!-- Team Member 1 -->
                     <div class="bg-surface-dark border border-border-inverse rounded-xl p-6 text-center">
-                        <img src="static/team/arya-zeynep-mete.jpg" alt="Arya Zeynep Mete" class="w-20 h-20 rounded-full object-cover mx-auto mb-3 border-2 border-border-inverse" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
-                        <div class="w-20 h-20 rounded-full bg-gradient-to-tr from-primary/20 to-purple-500/20 items-center justify-center mx-auto mb-3 border-2 border-border-inverse" style="display:none;">
-                            <span class="text-2xl font-bold text-primary">AM</span>
+                        <!-- No photo in static/team: the initials, rather than a request that 404s on every load. -->
+                        <div class="w-20 h-20 rounded-full bg-gradient-to-tr from-primary/20 to-purple-500/20 items-center justify-center mx-auto mb-3 border-2 border-border-inverse" style="display:flex;">
+                            <span class="text-2xl font-bold text-primary">DO</span>
                         </div>
-                        <h3 class="font-bold text-text-theme">Arya Zeynep Mete</h3>
+                        <h3 class="font-bold text-text-theme">Dogukan Dinc Oguz</h3>
                         <p class="text-xs text-text-subtle mt-1">Dept. of Computer Engineering</p>
                         <p class="text-xs text-text-muted">Hacettepe University</p>
                     </div>
@@ -1328,539 +1035,53 @@
         </div>
     </div>
 
-    <!-- Admin Dashboard View -->
-    <div id="admin-view" class="hidden fixed inset-0 z-30 bg-background-dark overflow-y-auto">
-        <!-- Login form (shown when not authenticated) -->
-        <div id="admin-login" class="flex items-center justify-center min-h-screen">
-            <div class="admin-login-card">
-                <div class="text-center mb-8">
-                    <span class="material-symbols-outlined text-5xl text-primary">admin_panel_settings</span>
-                    <h2 class="text-2xl font-bold text-text-theme mt-4">Admin Dashboard</h2>
-                    <p class="text-text-subtle text-sm mt-1">BioAgents Administration</p>
-                </div>
-                <form id="admin-login-form" class="space-y-4">
-                    <div>
-                        <label class="block text-sm font-medium text-text-secondary mb-1">Password</label>
-                        <input type="password" id="admin-password" class="admin-search-input w-full px-4 py-3 text-base" placeholder="Enter admin password">
-                    </div>
-                    <div id="admin-login-error" class="text-sm text-accent-rose hidden"></div>
-                    <button type="submit" class="w-full py-3 bg-primary text-slate-900 font-bold rounded-lg hover:bg-primary/90 transition-all">Sign In</button>
-                </form>
-                <button onclick="document.getElementById('admin-view').classList.add('hidden');document.querySelector('.flex-1.grid.grid-cols-12').classList.remove('hidden');if(typeof showResearch==='function')showResearch();" class="mt-4 w-full py-2 text-sm text-text-subtle hover:text-text-theme transition-all">← Back to Research</button>
-            </div>
-        </div>
-        <!-- Dashboard (shown when authenticated) -->
-        <div id="admin-dashboard" class="hidden">
-            <!-- Top bar -->
-            <div class="admin-topbar">
-                <div class="flex items-center gap-3">
-                    <span class="material-symbols-outlined text-primary">admin_panel_settings</span>
-                    <h1 class="text-lg font-bold text-text-theme">Admin Dashboard</h1>
-                </div>
-                <div class="flex items-center gap-2">
-                    <button id="admin-refresh" class="admin-topbar-btn" title="Refresh">
-                        <span class="material-symbols-outlined text-[18px]">refresh</span>
-                    </button>
-                    <button id="admin-logout" class="admin-topbar-btn" title="Logout">
-                        <span class="material-symbols-outlined text-[18px]">logout</span>
-                    </button>
-                </div>
-            </div>
-            <!-- Content area -->
-            <div class="admin-content space-y-6">
-                <!-- Stats cards -->
-                <div id="admin-stats-cards" class="grid grid-cols-2 md:grid-cols-4 gap-4"></div>
-                <!-- Tab navigation -->
-                <div class="admin-tabs">
-                    <button data-tab="overview" class="admin-tab active">Overview</button>
-                    <button data-tab="clients" class="admin-tab">Clients</button>
-                    <button data-tab="sessions" class="admin-tab">Sessions</button>
-                    <button data-tab="chats" class="admin-tab">Chats</button>
-                    <button data-tab="experiments" class="admin-tab">Experiments</button>
-                    <button data-tab="workflows" class="admin-tab">Workflows</button>
-                    <button data-tab="tools" class="admin-tab">Tool Calls</button>
-                    <button data-tab="decisions" class="admin-tab">Decisions</button>
-                    <button data-tab="logs" class="admin-tab">Activity Log</button>
-                    <button data-tab="timeline" class="admin-tab">Session Detail</button>
-                </div>
-                <!-- Tab content -->
-                <div id="admin-tab-content"></div>
-            </div>
-        </div>
-    </div>
 
     <!-- Scripts -->
-    <script src="static/js/workflows.js"></script>
-    <script src="static/js/workflow_builder.js"></script>
-    <script src="static/js/drug_discovery.js"></script>
-    <script src="static/js/experiments.js"></script>
-    <script src="static/js/admin.js"></script>
-    <link rel="stylesheet" href="static/css/admin.css">
+    <script src="static/js/render.js"></script>
     <script src="static/js/app.js"></script>
     <script>
-        // View switching between Research and Experiments
+        // Research and About are the two views the server backs. Each has
+        // markup in this file; switching is just hiding one and showing the
+        // other.
         (function () {
             const researchView = document.querySelector('.flex-1.grid.grid-cols-12');
-            const terminalLog   = document.getElementById('terminalLog');
-
-            // Build the experiments view (injected at runtime to keep HTML lean)
-            const expView = document.createElement('div');
-            expView.id = 'experiments-view';
-            expView.className = 'hidden flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-background-dark';
-            expView.innerHTML = `
-                <!-- Experiments header -->
-                <div class="flex items-center justify-between px-6 py-4 border-b border-border-subtle-inv flex-shrink-0">
-                    <div class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-primary text-2xl">speed</span>
-                        <div>
-                            <h1 class="text-base font-bold text-text-theme">Benchmarks</h1>
-                            <p class="text-[11px] text-text-subtle">Define, run, and compare use-case evaluations</p>
-                        </div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <button id="exp-refresh-runs" title="Refresh runs" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-hover-bg hover:bg-hover-bg-strong border border-border-inverse text-xs text-text-subtle hover:text-text-theme transition-all">
-                            <span class="material-symbols-outlined text-[16px]">refresh</span>Refresh
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Two-column layout -->
-                <div class="flex-1 grid grid-cols-12 min-h-0 overflow-hidden">
-
-                    <!-- Left: Use Case Selector (5 cols) -->
-                    <div class="col-span-5 border-r border-border-subtle-inv flex flex-col min-h-0">
-                        <div class="px-4 py-3 border-b border-border-subtle-inv flex-shrink-0">
-                            <div class="flex items-center justify-between mb-2">
-                                <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide">Use Cases</h3>
-                                <div class="flex gap-1">
-                                    <button id="exp-select-all" class="text-[10px] px-2 py-1 rounded bg-hover-bg hover:bg-hover-bg-strong text-text-subtle hover:text-text-theme transition-all border border-border-inverse">Select All</button>
-                                    <button id="exp-deselect-all" class="text-[10px] px-2 py-1 rounded bg-hover-bg hover:bg-hover-bg-strong text-text-subtle hover:text-text-theme transition-all border border-border-inverse">Clear</button>
-                                </div>
-                            </div>
-                            <!-- Category filters -->
-                            <div id="exp-category-filters" class="flex flex-wrap gap-1.5"></div>
-                        </div>
-                        <div id="exp-use-case-list" class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 custom-scrollbar min-h-0"></div>
-                    </div>
-
-                    <!-- Right: Config + Controls + History (7 cols) -->
-                    <div class="col-span-7 flex flex-col min-h-0">
-
-                        <!-- Config selector -->
-                        <div class="px-4 py-3 border-b border-border-subtle-inv flex-shrink-0">
-                            <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide mb-2">Experiment Config</h3>
-                            <div id="exp-config-selector" class="flex gap-2 flex-wrap"></div>
-                        </div>
-
-                        <!-- Options + run button -->
-                        <div class="px-4 py-3 border-b border-border-subtle-inv flex items-center gap-4 flex-shrink-0 flex-wrap">
-                            <label class="flex items-center gap-2 text-xs text-text-subtle cursor-pointer select-none">
-                                <input type="checkbox" id="exp-skip-judge" class="rounded border-border-inverse bg-surface-dark text-primary focus:ring-primary">
-                                Skip judging
-                            </label>
-                            <label class="flex items-center gap-2 text-xs text-text-subtle cursor-pointer select-none">
-                                <input type="checkbox" id="exp-llm-judge" checked class="rounded border-border-inverse bg-surface-dark text-primary focus:ring-primary">
-                                LLM judge (vs heuristic)
-                            </label>
-                            <div class="flex-1 text-xs text-text-subtle" id="exp-selection-count">Select use cases to run</div>
-                            <button id="exp-run-btn"
-                                class="flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary/90 text-slate-900 font-bold text-sm rounded-lg transition-all shadow-[0_0_15px_rgba(7,182,213,0.2)] hover:shadow-[0_0_25px_rgba(7,182,213,0.3)] disabled:opacity-50 disabled:cursor-not-allowed">
-                                <span class="material-symbols-outlined text-[18px]">play_arrow</span>
-                                <span>Run Experiment</span>
-                            </button>
-                        </div>
-
-                        <!-- Runs history -->
-                        <div class="flex-1 flex flex-col min-h-0 overflow-hidden">
-                            <div class="px-4 py-3 border-b border-border-subtle-inv flex-shrink-0">
-                                <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide">Recent Runs</h3>
-                            </div>
-                            <div id="exp-runs-live-status" class="hidden shrink-0 px-4 py-2.5 text-[11px] leading-snug border-b border-primary/25 bg-primary/5 text-amber-100/90 flex items-start gap-2">
-                                <span class="material-symbols-outlined animate-spin text-base text-primary shrink-0 mt-0.5">progress_activity</span>
-                                <span id="exp-runs-live-status-text"></span>
-                            </div>
-                            <div class="flex-1 overflow-auto custom-scrollbar min-h-0">
-                                <table class="w-full text-xs">
-                                    <thead class="sticky top-0 bg-surface-darker border-b border-border-subtle-inv">
-                                        <tr class="text-left text-text-subtle">
-                                            <th class="px-4 py-2.5 font-medium">Run ID</th>
-                                            <th class="px-4 py-2.5 font-medium">Config</th>
-                                            <th class="px-4 py-2.5 font-medium">Started</th>
-                                            <th class="px-4 py-2.5 font-medium">Score</th>
-                                            <th class="px-4 py-2.5 font-medium">Success</th>
-                                            <th class="px-4 py-2.5 font-medium">Time</th>
-                                            <th class="px-4 py-2.5 font-medium">Tokens</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="exp-runs-table-body"></tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            // Insert after the research grid
-            researchView.parentNode.insertBefore(expView, researchView.nextSibling);
-
-            const workflowsView = document.createElement('div');
-            workflowsView.id = 'workflows-view';
-            workflowsView.className = 'hidden flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-background-dark';
-            workflowsView.innerHTML = `
-                <div class="flex items-center justify-between px-6 py-4 border-b border-border-subtle-inv flex-shrink-0">
-                    <div class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-primary text-2xl">account_tree</span>
-                        <div>
-                            <h1 class="text-base font-bold text-text-theme">Scientific pipelines</h1>
-                            <p class="text-[11px] text-text-subtle">Run DAG workflows (fetch → preprocess → model → export)</p>
-                        </div>
-                    </div>
-                    <span id="wf-status" class="text-xs font-mono px-2 py-1 rounded bg-hover-bg text-text-subtle border border-border-inverse">Idle</span>
-                </div>
-                <div class="flex-1 overflow-y-auto custom-scrollbar p-6 max-w-3xl w-full mx-auto flex flex-col gap-6">
-                    <div class="rounded-xl border border-border-inverse bg-surface-card/40 p-5">
-                        <h2 class="text-xs font-bold text-text-theme uppercase tracking-wide mb-1">Protein embedding</h2>
-                        <p id="wf-preset-description" class="text-[11px] text-text-subtle mb-4 leading-relaxed"></p>
-                        <div class="flex flex-col gap-3 mb-3">
-                            <div class="w-full">
-                                <label class="text-[10px] text-text-subtle uppercase tracking-wider block mb-1">Preset (<span id="wf-preset-count">…</span>)</label>
-                                <select id="wf-preset-select"
-                                    class="w-full rounded-lg bg-surface-dark border border-border-inverse text-sm text-text-theme px-3 py-2 focus:border-primary/50 focus:ring-1 focus:ring-primary/30">
-                                </select>
-                            </div>
-                            <div id="wf-kmer-k-row" class="w-full hidden">
-                                <label class="text-[10px] text-text-subtle uppercase tracking-wider block mb-1">K-mer size (uniprot_kmer_profile)</label>
-                                <input type="number" id="wf-kmer-k" value="3" min="1" max="12"
-                                    class="w-full max-w-xs rounded-lg bg-surface-dark border border-border-inverse text-sm text-text-theme px-3 py-2 focus:border-primary/50 focus:ring-1 focus:ring-primary/30" />
-                            </div>
-                            <div id="wf-esm-model-row" class="w-full">
-                                <label class="text-[10px] text-text-subtle uppercase tracking-wider block mb-1">ESM-2 checkpoint</label>
-                                <select id="wf-esm-model"
-                                    class="w-full rounded-lg bg-surface-dark border border-border-inverse text-sm text-text-theme px-3 py-2 focus:border-primary/50 focus:ring-1 focus:ring-primary/30">
-                                    <option value="esm2_t6_8M_UR50D">esm2_t6_8M_UR50D (fast, 320-d)</option>
-                                    <option value="esm2_t12_35M_UR50D">esm2_t12_35M_UR50D</option>
-                                    <option value="esm2_t33_650M_UR50D">esm2_t33_650M_UR50D (large)</option>
-                                </select>
-                            </div>
-                            <div id="wf-dummy-dim-row" class="w-full hidden">
-                                <label class="text-[10px] text-text-subtle uppercase tracking-wider block mb-1">Placeholder vector length</label>
-                                <input type="number" id="wf-embedding-dim" value="8" min="1" max="1280"
-                                    class="w-full max-w-xs rounded-lg bg-surface-dark border border-border-inverse text-sm text-text-theme px-3 py-2 focus:border-primary/50 focus:ring-1 focus:ring-primary/30" />
-                            </div>
-                        </div>
-                        <div class="flex flex-col sm:flex-row gap-3 items-end">
-                            <div class="flex-1 w-full">
-                                <label class="text-[10px] text-text-subtle uppercase tracking-wider block mb-1">Primary ID</label>
-                                <input type="text" id="wf-protein-id" value="P04637" placeholder="UniProt (P04637) or PDB (1YCR)"
-                                    class="w-full rounded-lg bg-surface-dark border border-border-inverse text-sm text-text-theme px-3 py-2 focus:border-primary/50 focus:ring-1 focus:ring-primary/30" />
-                            </div>
-                            <button id="wf-run-btn" type="button"
-                                class="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-slate-900 font-bold text-sm rounded-lg transition-all shadow-[0_0_15px_rgba(7,182,213,0.2)]">
-                                <span class="material-symbols-outlined text-[18px]">play_arrow</span>
-                                Run pipeline
-                            </button>
-                        </div>
-                    </div>
-                    <div>
-                        <h3 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider mb-2">Sink outputs</h3>
-                        <pre id="wf-sink-json" class="text-[11px] font-mono text-code-block-text bg-code-block-bg border border-border-inverse rounded-lg p-4 overflow-x-auto min-h-[4rem] whitespace-pre-wrap">{}</pre>
-                    </div>
-                    <div>
-                        <h3 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider mb-2">All node outputs</h3>
-                        <pre id="wf-nodes-json" class="text-[11px] font-mono text-text-theme bg-code-block-bg border border-border-inverse rounded-lg p-4 overflow-x-auto max-h-[40vh] whitespace-pre-wrap">// Run a pipeline to see per-node results</pre>
-                    </div>
-                </div>
-            `;
-            researchView.parentNode.insertBefore(workflowsView, expView.nextSibling);
-
-            const workflowBuilderView = document.createElement('div');
-            workflowBuilderView.id = 'workflow-builder-view';
-            workflowBuilderView.className = 'hidden flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-background-dark';
-            workflowBuilderView.innerHTML = `
-                <div class="flex items-center justify-between px-6 py-4 border-b border-border-subtle-inv flex-shrink-0">
-                    <div class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-primary text-2xl">schema</span>
-                        <div>
-                            <h1 class="text-base font-bold text-text-theme">Workflow builder</h1>
-                            <p class="text-[11px] text-text-subtle">Canvas editor (n8n-style) · <span id="wb-node-type-count">…</span> node types · drag nodes, wire outputs → inputs</p>
-                        </div>
-                    </div>
-                    <span id="wb-status" class="text-xs font-mono px-2 py-1 rounded bg-hover-bg text-text-subtle border border-border-inverse">Idle</span>
-                </div>
-                <div class="flex flex-1 flex-col min-h-0 border-t border-border-subtle-inv">
-                    <div class="flex items-center gap-2 px-3 py-2 border-b border-border-subtle-inv bg-surface-darker/80 flex-shrink-0 flex-wrap">
-                        <label class="text-[9px] text-text-subtle uppercase tracking-wider shrink-0">Template</label>
-                        <select id="wb-template-select" class="rounded-lg bg-surface-dark border border-border-inverse text-xs text-text-theme px-2 py-1.5 max-w-[220px] focus:border-primary/50"></select>
-                        <div class="w-px h-5 bg-hover-bg-strong mx-1 hidden sm:block"></div>
-                        <button type="button" id="wb-zoom-out" class="p-1.5 rounded-lg bg-hover-bg hover:bg-hover-bg-strong text-text-subtle hover:text-text-theme" title="Zoom out"><span class="material-symbols-outlined text-[18px]">remove</span></button>
-                        <button type="button" id="wb-zoom-in" class="p-1.5 rounded-lg bg-hover-bg hover:bg-hover-bg-strong text-text-subtle hover:text-text-theme" title="Zoom in"><span class="material-symbols-outlined text-[18px]">add</span></button>
-                        <button type="button" id="wb-zoom-fit" class="px-2 py-1 rounded-lg bg-hover-bg hover:bg-hover-bg-strong text-[10px] text-text-subtle hover:text-text-theme" title="Fit view">Fit</button>
-                        <span id="wb-zoom-label" class="text-[10px] font-mono text-text-subtle w-12">100%</span>
-                        <div class="flex-1"></div>
-                        <button type="button" id="wb-clear-run" class="px-2 py-1 rounded-lg bg-hover-bg hover:bg-hover-bg-strong text-[10px] text-text-subtle hover:text-text-theme border border-border-inverse" title="Clear output badges on nodes">Clear results</button>
-                        <span class="text-[10px] text-text-subtle hidden lg:inline max-w-[200px] xl:max-w-none truncate xl:whitespace-normal">Wire: drag output→input · Delete: selected node or selected wire · Click wire to select</span>
-                        <button type="button" id="wb-run-btn" class="flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-sm text-white shadow-lg transition-all bg-gradient-to-r from-rose-500 to-orange-500 hover:from-rose-400 hover:to-orange-400">
-                            <span class="material-symbols-outlined text-[18px]">play_arrow</span>
-                            Execute workflow
-                        </button>
-                    </div>
-                    <div class="flex flex-1 min-h-0">
-                        <aside class="w-[min(260px,32vw)] sm:w-[260px] flex-shrink-0 border-r border-border-subtle-inv bg-surface-darker flex flex-col min-h-0">
-                            <div class="p-3 border-b border-border-subtle-inv">
-                                <input type="search" id="wb-palette-search" placeholder="Search nodes…" class="w-full rounded-lg bg-surface-dark border border-border-inverse text-xs text-text-theme px-3 py-2 placeholder:text-text-subtle focus:border-primary/50 focus:ring-1 focus:ring-primary/30" />
-                            </div>
-                            <div id="wb-palette-list" class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-2"></div>
-                        </aside>
-                        <div id="wb-canvas-viewport" class="wb-viewport flex-1 relative min-w-0 min-h-[420px] overflow-hidden">
-                            <div id="wb-canvas-world" class="wb-world">
-                                <svg id="wb-edges-svg" class="wb-edges-svg" xmlns="http://www.w3.org/2000/svg"></svg>
-                                <div id="wb-nodes-layer" class="wb-nodes-layer"></div>
-                            </div>
-                        </div>
-                        <aside class="wb-inspector-panel w-[min(280px,40vw)] lg:w-[300px] flex-shrink-0 flex flex-col min-h-0 max-md:hidden">
-                            <div class="p-3 border-b border-border-subtle-inv">
-                                <h2 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider" id="wb-inspector-title">Node</h2>
-                                <p id="wb-inspector-hint" class="text-[11px] text-text-subtle mt-1">Select a node or a wire</p>
-                                <p id="wb-inspector-wire-label" class="text-[10px] font-mono text-primary mt-2 hidden"></p>
-                                <button type="button" id="wb-inspector-remove-wire" class="hidden mt-2 w-full py-2 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs hover:bg-rose-500/30">Remove selected wire</button>
-                            </div>
-                            <div id="wb-inspector-fields" class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3 hidden">
-                                <div>
-                                    <label class="text-[9px] text-text-subtle uppercase block mb-1">Node ID</label>
-                                    <input type="text" id="wb-inspector-id" class="w-full rounded-lg bg-surface-dark border border-border-inverse text-xs text-text-theme px-2 py-1.5 font-mono" />
-                                </div>
-                                <div>
-                                    <label class="text-[9px] text-text-subtle uppercase block mb-1">Type</label>
-                                    <div id="wb-inspector-type" class="text-xs text-primary font-mono"></div>
-                                    <p id="wb-inspector-desc" class="text-[10px] text-text-subtle mt-1 leading-relaxed"></p>
-                                </div>
-                                <div>
-                                    <div class="flex items-center justify-between mb-1">
-                                        <label class="text-[9px] text-text-subtle uppercase">Parameters</label>
-                                        <div class="wb-params-toggle">
-                                            <button type="button" id="wb-params-form-btn" class="active">Form</button>
-                                            <button type="button" id="wb-params-json-btn">JSON</button>
-                                        </div>
-                                    </div>
-                                    <div id="wb-inspector-params-form" class="flex flex-col gap-2"></div>
-                                    <textarea id="wb-inspector-params" rows="6" class="hidden w-full rounded-lg bg-code-block-bg border border-border-inverse text-[11px] font-mono text-code-block-text px-2 py-1.5 resize-y min-h-[5rem]" spellcheck="false"></textarea>
-                                </div>
-                                <div id="wb-inspector-connections-wrap" class="hidden">
-                                    <label class="text-[9px] text-text-subtle uppercase block mb-1">Connections</label>
-                                    <p class="text-[9px] text-text-subtle mb-1">Remove individual wires or whole links</p>
-                                    <div id="wb-inspector-connections" class="max-h-40 overflow-y-auto custom-scrollbar"></div>
-                                </div>
-                                <div id="wb-inspector-lastrun-wrap" class="hidden">
-                                    <label class="text-[9px] text-text-subtle uppercase block mb-1">Last run output (this node)</label>
-                                    <pre id="wb-inspector-lastrun" class="text-[10px] font-mono text-text-theme bg-code-block-bg border border-border-inverse rounded-lg p-2 max-h-48 overflow-auto custom-scrollbar whitespace-pre-wrap"></pre>
-                                </div>
-                                <button type="button" id="wb-inspector-delete" class="w-full py-2 rounded-lg border border-rose-500/40 text-rose-300 text-xs hover:bg-rose-500/10">Remove node</button>
-                            </div>
-                        </aside>
-                    </div>
-                    <div class="border-t border-border-subtle-inv bg-surface-darker/90 flex-shrink-0 max-h-[38vh] flex flex-col min-h-0">
-                        <div class="flex border-b border-border-subtle-inv text-[10px] font-medium">
-                            <button type="button" class="wb-bottom-tab px-4 py-2 text-text-theme border-b-2 border-primary bg-hover-bg" data-wb-tab="inputs">Form</button>
-                            <button type="button" class="wb-bottom-tab px-4 py-2 text-text-subtle hover:text-text-theme border-b-2 border-transparent" data-wb-tab="inputs-json">JSON</button>
-                            <button type="button" class="wb-bottom-tab px-4 py-2 text-text-subtle hover:text-text-theme border-b-2 border-transparent" data-wb-tab="sink">Sink output</button>
-                            <button type="button" class="wb-bottom-tab px-4 py-2 text-text-subtle hover:text-text-theme border-b-2 border-transparent" data-wb-tab="nodes">All nodes</button>
-                        </div>
-                        <div class="flex-1 min-h-0 overflow-hidden p-3 grid">
-                            <div id="wb-initial-inputs-form" class="wb-bottom-panel row-start-1 col-start-1 w-full h-full min-h-[120px] overflow-auto custom-scrollbar"></div>
-                            <textarea id="wb-initial-inputs" class="wb-bottom-panel row-start-1 col-start-1 hidden w-full h-full min-h-[120px] rounded-lg bg-code-block-bg border border-border-inverse text-[11px] font-mono text-code-block-text px-3 py-2 resize-none focus:border-primary/50 custom-scrollbar" spellcheck="false">{}</textarea>
-                            <pre id="wb-sink-json" class="wb-bottom-panel row-start-1 col-start-1 hidden w-full h-full min-h-[120px] overflow-auto rounded-lg bg-code-block-bg border border-border-inverse text-[11px] font-mono text-code-block-text p-3 custom-scrollbar whitespace-pre-wrap">{}</pre>
-                            <pre id="wb-builder-nodes-json" class="wb-bottom-panel row-start-1 col-start-1 hidden w-full h-full min-h-[120px] overflow-auto rounded-lg bg-code-block-bg border border-border-inverse text-[11px] font-mono text-text-theme p-3 custom-scrollbar whitespace-pre-wrap">// Run to see outputs</pre>
-                        </div>
-                    </div>
-                </div>
-            `;
-            researchView.parentNode.insertBefore(workflowBuilderView, workflowsView.nextSibling);
-
-            const drugDiscoveryView = document.createElement('div');
-            drugDiscoveryView.id = 'drug-discovery-view';
-            drugDiscoveryView.className = 'hidden flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-background-dark';
-            drugDiscoveryView.innerHTML = `
-                <div class="flex items-center justify-between px-6 py-4 border-b border-border-subtle-inv flex-shrink-0">
-                    <div class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-primary text-2xl">medication</span>
-                        <div>
-                            <h1 class="text-base font-bold text-text-theme">Drug Discovery</h1>
-                            <p class="text-[11px] text-text-subtle">Scenario launchers for agentic small-molecule design · docking + Boltz in parallel · ADMET / off-target / retrosynthesis gates</p>
-                        </div>
-                    </div>
-                    <span id="dd-status" class="text-xs font-mono px-2 py-1 rounded bg-hover-bg text-text-subtle border border-border-inverse">Idle</span>
-                </div>
-                <div class="flex-1 overflow-y-auto custom-scrollbar p-6 max-w-6xl w-full mx-auto flex flex-col gap-6">
-                    <div id="dd-scenario-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <!-- Scenario cards injected by drug_discovery.js -->
-                    </div>
-
-                    <div id="dd-runner-panel" class="rounded-xl border border-border-inverse bg-surface-card/40 p-5 hidden">
-                        <div class="flex items-start justify-between gap-3 mb-4">
-                            <div>
-                                <h2 id="dd-runner-title" class="text-sm font-bold text-text-theme">Scenario</h2>
-                                <p id="dd-runner-description" class="text-[11px] text-text-subtle leading-relaxed max-w-2xl"></p>
-                            </div>
-                            <button id="dd-runner-close" type="button" class="text-text-subtle hover:text-text-theme" title="Close">
-                                <span class="material-symbols-outlined text-[20px]">close</span>
-                            </button>
-                        </div>
-
-                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                            <div>
-                                <h3 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider mb-2">Inputs</h3>
-                                <div id="dd-runner-inputs" class="flex flex-col gap-3"></div>
-
-                                <h3 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider mt-5 mb-2">Options</h3>
-                                <div id="dd-runner-options" class="flex flex-col gap-3"></div>
-                            </div>
-                            <div>
-                                <div class="flex items-center justify-between mb-2">
-                                    <h3 class="text-[10px] font-bold text-text-subtle uppercase tracking-wider">Gate thresholds</h3>
-                                    <button id="dd-thresholds-reset" type="button" class="text-[10px] text-text-subtle hover:text-text-theme underline-offset-2 hover:underline">Reset</button>
-                                </div>
-                                <div id="dd-threshold-editor" class="flex flex-col gap-3 max-h-[28rem] overflow-y-auto custom-scrollbar pr-1"></div>
-                            </div>
-                        </div>
-
-                        <div class="flex flex-wrap items-center gap-3 mt-5 pt-4 border-t border-border-subtle-inv">
-                            <button id="dd-run-btn" type="button"
-                                class="flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-slate-900 font-bold text-sm rounded-lg transition-all shadow-[0_0_15px_rgba(7,182,213,0.2)] disabled:opacity-50 disabled:cursor-not-allowed">
-                                <span class="material-symbols-outlined text-[18px]">play_arrow</span>
-                                Run scenario
-                            </button>
-                            <button id="dd-open-in-builder" type="button"
-                                class="flex items-center gap-2 px-3 py-2 bg-hover-bg hover:bg-hover-bg-strong text-text-subtle hover:text-text-theme border border-border-inverse text-xs rounded-lg transition-all">
-                                <span class="material-symbols-outlined text-[16px]">schema</span>
-                                Open as template in Workflow Builder
-                            </button>
-                            <span id="dd-run-hint" class="text-[11px] text-text-subtle"></span>
-                        </div>
-                    </div>
-
-                    <div id="dd-results-panel" class="hidden flex flex-col gap-4">
-                        <div class="rounded-xl border border-border-inverse bg-surface-card/40 p-5">
-                            <div class="flex items-center justify-between mb-3">
-                                <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide">Decision log</h3>
-                                <span id="dd-decision-summary" class="text-[10px] text-text-subtle"></span>
-                            </div>
-                            <div id="dd-decision-log" class="flex flex-col gap-2"></div>
-                        </div>
-                        <div class="rounded-xl border border-border-inverse bg-surface-card/40 p-5">
-                            <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide mb-3">Gate verdicts</h3>
-                            <div id="dd-verdicts-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
-                        </div>
-                        <div class="rounded-xl border border-border-inverse bg-surface-card/40 p-5">
-                            <div class="flex items-center justify-between mb-2">
-                                <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide">Target dossier</h3>
-                                <span id="dd-dossier-meta" class="text-[10px] text-text-subtle font-mono"></span>
-                            </div>
-                            <pre id="dd-dossier-json" class="text-[11px] font-mono text-text-theme bg-code-block-bg border border-border-inverse rounded-lg p-4 overflow-x-auto max-h-[20rem] whitespace-pre-wrap">{}</pre>
-                        </div>
-                        <div class="rounded-xl border border-border-inverse bg-surface-card/40 p-5">
-                            <h3 class="text-xs font-bold text-text-theme uppercase tracking-wide mb-3">Raw per-node outputs</h3>
-                            <pre id="dd-nodes-json" class="text-[11px] font-mono text-text-theme bg-code-block-bg border border-border-inverse rounded-lg p-4 overflow-x-auto max-h-[40vh] whitespace-pre-wrap">{}</pre>
-                        </div>
-                    </div>
-                </div>
-            `;
-            researchView.parentNode.insertBefore(drugDiscoveryView, workflowBuilderView.nextSibling);
+            const aboutView = document.getElementById('about-view');
+            const terminalLog = document.getElementById('terminalLog');
 
             function navInactive(el) {
                 if (!el) return;
-                el.classList.remove('bg-primary/20','border','border-primary/20','text-primary');
-                el.classList.add('text-text-subtle','hover:text-text-theme','hover:bg-hover-bg');
+                el.classList.remove('bg-primary/20', 'border', 'border-primary/20', 'text-primary');
+                el.classList.add('text-text-subtle', 'hover:text-text-theme', 'hover:bg-hover-bg');
             }
 
             function navActive(el) {
                 if (!el) return;
-                el.classList.add('bg-primary/20','border','border-primary/20','text-primary');
-                el.classList.remove('text-text-subtle','hover:text-text-theme','hover:bg-hover-bg');
-            }
-
-            const aboutView = document.getElementById('about-view');
-            const adminView = document.getElementById('admin-view');
-
-            const allViews = [researchView, expView, workflowsView, workflowBuilderView, drugDiscoveryView, aboutView, adminView];
-            const allNavIds = ['nav-research','nav-experiments','nav-workflows','nav-workflow-builder','nav-drug-discovery','nav-about','nav-admin'];
-
-            function clearActive() {
-                allNavIds.forEach(id => navInactive(document.getElementById(id)));
-            }
-            function hideAllExcept(el, showTerminal) {
-                allViews.forEach(v => {
-                    if (v === el) v.classList.remove('hidden');
-                    else v.classList.add('hidden');
-                });
-                if (terminalLog) terminalLog.classList.toggle('hidden', !showTerminal);
+                el.classList.add('bg-primary/20', 'border', 'border-primary/20', 'text-primary');
+                el.classList.remove('text-text-subtle', 'hover:text-text-theme', 'hover:bg-hover-bg');
             }
 
             function showResearch() {
-                hideAllExcept(researchView, true);
-                clearActive();
+                researchView.classList.remove('hidden');
+                aboutView.classList.add('hidden');
+                if (terminalLog) terminalLog.classList.remove('hidden');
+                navInactive(document.getElementById('nav-about'));
                 navActive(document.getElementById('nav-research'));
                 document.getElementById('projectTitle').textContent = 'BioAgents Research Session';
             }
 
-            async function showExperiments() {
-                hideAllExcept(expView, false);
-                clearActive();
-                navActive(document.getElementById('nav-experiments'));
-                document.getElementById('projectTitle').textContent = 'Benchmarks';
-                await initExperiments();
-            }
-
-            async function showWorkflows() {
-                hideAllExcept(workflowsView, false);
-                clearActive();
-                navActive(document.getElementById('nav-workflows'));
-                document.getElementById('projectTitle').textContent = 'Pipelines';
-                await initWorkflows();
-            }
-
-            async function showWorkflowBuilder() {
-                hideAllExcept(workflowBuilderView, false);
-                clearActive();
-                navActive(document.getElementById('nav-workflow-builder'));
-                document.getElementById('projectTitle').textContent = 'Workflow builder';
-                await initWorkflowBuilder();
-            }
-
-            async function showDrugDiscovery() {
-                hideAllExcept(drugDiscoveryView, false);
-                clearActive();
-                navActive(document.getElementById('nav-drug-discovery'));
-                document.getElementById('projectTitle').textContent = 'Drug Discovery';
-                if (typeof initDrugDiscovery === 'function') await initDrugDiscovery();
-            }
-
-            document.getElementById('nav-research')?.addEventListener('click', e => { e.preventDefault(); showResearch(); });
-            document.getElementById('nav-experiments')?.addEventListener('click', e => { e.preventDefault(); showExperiments(); });
-            document.getElementById('nav-workflows')?.addEventListener('click', e => { e.preventDefault(); showWorkflows(); });
-            document.getElementById('nav-workflow-builder')?.addEventListener('click', e => { e.preventDefault(); showWorkflowBuilder(); });
-            document.getElementById('nav-drug-discovery')?.addEventListener('click', e => { e.preventDefault(); showDrugDiscovery(); });
-
             function showAbout() {
-                allViews.forEach(v => v.classList.add('hidden'));
+                researchView.classList.add('hidden');
                 aboutView.classList.remove('hidden');
                 aboutView.style.display = '';
-                clearActive();
+                if (terminalLog) terminalLog.classList.add('hidden');
+                navInactive(document.getElementById('nav-research'));
                 navActive(document.getElementById('nav-about'));
                 document.getElementById('projectTitle').textContent = 'About BioAgents';
             }
+
+            document.getElementById('nav-research')?.addEventListener('click', e => { e.preventDefault(); showResearch(); });
             document.getElementById('nav-about')?.addEventListener('click', e => { e.preventDefault(); showAbout(); });
             document.getElementById('about-close')?.addEventListener('click', e => { e.preventDefault(); showResearch(); });
-
-            function showAdmin() {
-                allViews.forEach(v => v.classList.add('hidden'));
-                adminView.classList.remove('hidden');
-                adminView.style.display = '';
-                clearActive();
-                navActive(document.getElementById('nav-admin'));
-                document.getElementById('projectTitle').textContent = 'Admin Dashboard';
-                if (typeof initAdmin === 'function') initAdmin();
-            }
-            document.getElementById('nav-admin')?.addEventListener('click', e => { e.preventDefault(); showAdmin(); });
         })();
     </script>
 </body>

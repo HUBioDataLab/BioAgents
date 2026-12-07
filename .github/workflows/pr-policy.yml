@@ -1,0 +1,50 @@
+# The rules a pull request meets before review: size, a test with every code
+# change, no quiet edits to the gates, a reason beside every suppression, a
+# conventional title, verified override labels, and mandatory approval from
+# @mert-ergun on PRs opened by anyone else. See scripts/ci/pr_policy.py.
+#
+# Separate from ci.yml because it reruns on label, title, or review changes,
+# which must not re-run the whole test suite. Branch protection requires its
+# `policy` check as well as ci.yml's `gate`.
+name: PR policy
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.11"
+      # The policy script reads the PR's metadata from the event, verifies
+      # override-label actors and owner reviews via the GitHub API, and
+      # auto-requests @mert-ergun as reviewer on non-maintainer PRs. It
+      # imports only the standard library, so no sync.
+      - name: Check the pull request against the policy
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          uv run --no-project --python 3.12 scripts/ci/pr_policy.py
+          --base origin/${{ github.event.pull_request.base.ref }}
+          --maintainers mert-ergun
+          --request-owner-review
