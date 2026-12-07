@@ -241,6 +241,7 @@ def run_task(
         board,
         usage=usage,
         failures=tuple(report.failed) + tuple(report.skipped),
+        workspace=workspace,
     )
     if on_event is not None:
         on_event("answer", {"text": answer})

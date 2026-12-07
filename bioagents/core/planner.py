@@ -17,6 +17,7 @@ up, which made the write-up one of the most expensive parts of a run.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bioagents.core.agent import DEFAULT_MAX_STEPS
@@ -249,6 +250,63 @@ def plan_run(
     return single_node_plan(task)
 
 
+#: Suffixes whose contents the synthesizer may quote. A result worth stating
+#: is a number in a table; a structure or a sequence is neither quotable nor
+#: small, and pasting one buys nothing but tokens.
+QUOTABLE_SUFFIXES = frozenset({".json", ".csv", ".tsv", ".txt", ".md", ".yaml", ".yml"})
+
+#: Characters taken from any one result file.
+MAX_QUOTED_FILE_CHARS = 4_000
+
+#: Characters of result files in total, across the whole answer.
+MAX_QUOTED_CHARS = 16_000
+
+
+def quote_results(blackboard: Blackboard, workspace: Path | str) -> str:
+    """The small result files, verbatim, for the synthesizer to quote from.
+
+    A fact is clipped at :data:`~bioagents.core.blackboard.MAX_FACT_CHARS`,
+    which is right for node-to-node context and wrong for the last step: the
+    agent that computed a table of properties passes on a stump, and the
+    write-up then cites "the files" instead of stating what is in them. The
+    synthesizer is read-only and runs once, so here the bytes may travel with
+    the reference.
+
+    Smallest first, so a fixed budget buys as many files as possible. Returns
+    an empty string when there is nothing quotable, and never raises: an
+    unreadable file costs the answer a number, not the run.
+    """
+    root = Path(workspace).resolve()
+    readable: list[tuple[int, str, str]] = []
+    for ref in blackboard.artifacts:
+        target = (root / ref.path).resolve()
+        if not target.is_relative_to(root):
+            # record_artifact keeps an absolute path when the file was not
+            # under the workspace. The answer quotes the run's own output,
+            # not whatever else that path happens to reach.
+            logger.debug("not quoting %s: outside the workspace", ref.path)
+            continue
+        if target.suffix.lower() not in QUOTABLE_SUFFIXES:
+            continue
+        try:
+            text = target.read_text(errors="replace")
+        except OSError as exc:
+            logger.debug("could not quote %s to the synthesizer: %s", ref.path, exc)
+            continue
+        if text.strip():
+            readable.append((len(text), ref.path, text))
+
+    lines: list[str] = []
+    spent = 0
+    for size, path, text in sorted(readable):
+        body = text if size <= MAX_QUOTED_FILE_CHARS else text[:MAX_QUOTED_FILE_CHARS] + "\n[...]"
+        if spent + len(body) > MAX_QUOTED_CHARS:
+            continue
+        spent += len(body)
+        lines.extend([f"Contents of {path}:", body, ""])
+    return "\n".join(lines).strip()
+
+
 def synthesize(
     chat: Chat,
     task: str,
@@ -256,16 +314,24 @@ def synthesize(
     *,
     usage: Usage | None = None,
     failures: tuple[str, ...] = (),
+    workspace: Path | str | None = None,
 ) -> str:
-    """Write the final answer from the blackboard alone.
+    """Write the final answer from the blackboard, and from its small results.
 
     Args:
         failures: Node ids that failed or were skipped. Named explicitly so the
             write-up cannot present a partial run as a complete one — the
             previous benchmark's prose routinely did.
+        workspace: Where the run left its files. Given, the small result files
+            are quoted into the prompt so the answer can state the numbers it
+            was asked for instead of pointing at the files holding them.
     """
     counter = usage if usage is not None else Usage()
     parts = [f"Task: {task}", "", blackboard.digest()]
+    if workspace is not None:
+        quoted = quote_results(blackboard, workspace)
+        if quoted:
+            parts.extend(["", quoted])
     if failures:
         parts.extend(["", "These steps did not complete: " + ", ".join(failures) + ". Say so."])
 
@@ -286,9 +352,13 @@ __all__ = [
     "CHAIN_COMPLAINT",
     "CHAIN_LENGTH",
     "MAX_PLAN_ATTEMPTS",
+    "MAX_QUOTED_CHARS",
+    "MAX_QUOTED_FILE_CHARS",
     "PLANNER_SYSTEM",
+    "QUOTABLE_SUFFIXES",
     "SYNTHESIZER_SYSTEM",
     "describe_roles",
     "plan_run",
+    "quote_results",
     "synthesize",
 ]
