@@ -261,13 +261,11 @@ class TestStructureTextIsChecked:
     """
 
     def test_an_id_passed_instead_of_the_file_is_an_error(self) -> None:
-        with pytest.raises(ValueError) as raised:
+        with pytest.raises(ValueError, match="fetch"):
             Pdb.chain_sequences("4gv1")
 
-        assert "fetch" in str(raised.value)
-
     def test_empty_text_is_an_error(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="no ATOM or HETATM records"):
             Pdb.chain_sequences("")
 
     def test_a_structure_of_only_ligands_is_not_an_error(self) -> None:

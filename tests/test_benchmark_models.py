@@ -81,7 +81,8 @@ def test_a_use_case_without_an_id_is_given_a_generated_one() -> None:
     second = UseCase.from_dict({"name": "a", "prompt": "p"})
 
     # Assert
-    assert first.id and second.id
+    assert first.id
+    assert second.id
     assert first.id != second.id
 
 

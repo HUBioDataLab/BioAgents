@@ -21,7 +21,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/pr_policy.py"
 @pytest.fixture(scope="module")
 def policy() -> Any:
     spec = importlib.util.spec_from_file_location("pr_policy", SCRIPT)
-    assert spec and spec.loader
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["pr_policy"] = module
     spec.loader.exec_module(module)

@@ -46,7 +46,7 @@ class TestIdentity:
 
     def test_an_empty_sequence_is_an_error_not_a_zero(self) -> None:
         """Silently scoring 0% would read as "found nothing", not "bad input"."""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="empty"):
             identity("", UBIQUITIN)
 
 

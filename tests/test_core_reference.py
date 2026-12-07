@@ -117,7 +117,8 @@ class TestAClassListsItsMethods:
         text = build_api_reference()
 
         line = next(line for line in text.splitlines() if "ClinVar.gene(" in line)
-        assert "symbol" in line and "max_records" in line
+        assert "symbol" in line
+        assert "max_records" in line
 
     def test_a_method_carries_its_summary_line(self) -> None:
         text = build_api_reference()

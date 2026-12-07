@@ -387,9 +387,13 @@ def test_the_context_manager_cleans_up_on_an_exception(
     _install(monkeypatch, fake_container)
 
     # Act
-    with pytest.raises(ZeroDivisionError), Sandbox() as box:
-        assert box.alive()
-        raise ZeroDivisionError
+    def _enter_and_fail() -> None:
+        with Sandbox() as box:
+            assert box.alive()
+            raise ZeroDivisionError
+
+    with pytest.raises(ZeroDivisionError):
+        _enter_and_fail()
 
     # Assert
     assert fake_container.removed is True

@@ -167,7 +167,7 @@ ban-relative-imports = "all"
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # unused imports in __init__.py
-"tests/**/*.py" = ["ARG", "S101", "PLR", "PT011", "PT012", "PT018"]  # PT0xx: TODO tighten after the test-hardening merge
+"tests/**/*.py" = ["ARG", "S101", "PLR"]
 # Command-line entry points: printing is their interface.
 "bioagents/benchmarks/cli.py" = ["T20"]
 "bioagents/benchmarks/summarise.py" = ["T20"]
@@ -268,7 +268,7 @@ source = ["bioagents", "biokit"]
 
 [tool.coverage.report]
 # The floor only rises. Lower it and the PR has to say why in its description.
-fail_under = 87
+fail_under = 95
 show_missing = true
 skip_covered = true
 exclude_also = [

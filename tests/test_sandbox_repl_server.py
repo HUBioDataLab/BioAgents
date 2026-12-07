@@ -574,7 +574,8 @@ def test_the_server_still_imports_when_copied_beside_protocol_py_alone(
     monkeypatch.setitem(sys.modules, "bioagents.sandbox.repl.protocol", None)
     monkeypatch.setitem(sys.modules, "protocol", real_protocol)
     spec = importlib.util.spec_from_file_location("repl_server_copied", srv.__file__)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     copied = importlib.util.module_from_spec(spec)
 
     # Act

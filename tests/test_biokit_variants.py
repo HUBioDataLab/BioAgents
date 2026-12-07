@@ -196,7 +196,8 @@ class TestReadingASummary:
 
         line = client.records(["5"])[0].render()
 
-        assert "R214Q" in line and "Pathogenic" in line
+        assert "R214Q" in line
+        assert "Pathogenic" in line
 
 
 # -- asking the question an agent actually has --------------------------
