@@ -699,7 +699,9 @@ def test_settle_logs_task_exception_and_tolerates_none(
     import logging
 
     async def _run() -> None:
-        await app_module._settle(None)
+        with caplog.at_level(logging.ERROR, logger="bioagents.server.app"):
+            await app_module._settle(None)
+        assert caplog.messages == []
 
         async def _boom() -> None:
             raise RuntimeError("client gone")
@@ -709,7 +711,7 @@ def test_settle_logs_task_exception_and_tolerates_none(
             await app_module._settle(task)
 
     asyncio.run(_run())
-    assert any("a run's frames could not all be delivered" in msg for msg in caplog.messages)
+    assert caplog.messages == ["a run's frames could not all be delivered"]
 
 
 def test_server_main_uses_maintained_websockets_sansio_protocol(
