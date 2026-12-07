@@ -419,3 +419,214 @@ def test_the_refusal_lists_the_closest_hits(
     )
     with pytest.raises(ValueError, match="CHEMBL999"):
         chembl.resolve_target(target_name="AKT1")
+
+
+# -- transport, batching, and edge cases --------------------------------
+
+
+def test_get_calls_http_client_with_base_url_and_cache_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_get is the single choke-point to EBI; it must pass the full URL and
+    one-day cache TTL through to HttpClient.get_json."""
+    # Arrange
+    client = Chembl()
+    recorded: list[tuple[str, dict[str, Any] | None, float | None]] = []
+
+    def fake_get_json(
+        url: str, params: dict[str, Any] | None = None, *, cache_ttl: float | None = None
+    ) -> Any:
+        recorded.append((url, params, cache_ttl))
+        return {"target_chembl_id": "CHEMBL4282"}
+
+    monkeypatch.setattr(client.http, "get_json", fake_get_json)
+
+    # Act
+    result = client._get("target/CHEMBL4282.json", {"format": "json"})
+
+    # Assert
+    assert result == {"target_chembl_id": "CHEMBL4282"}
+    assert recorded == [
+        ("https://www.ebi.ac.uk/chembl/api/data/target/CHEMBL4282.json", {"format": "json"}, 86_400)
+    ]
+
+
+def test_get_rejects_a_non_object_json_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If an error page or proxy returns a JSON list instead of an object,
+    failing immediately is better than crashing later on .get()."""
+    # Arrange
+    client = Chembl()
+    monkeypatch.setattr(client.http, "get_json", lambda *_a, **_kw: ["not", "a", "dict"])
+
+    # Act / Assert
+    with pytest.raises(HttpError, match="not an object"):
+        client._get("target/CHEMBL4282.json")
+
+
+def test_list_raises_when_expected_records_field_is_missing(chembl: Chembl) -> None:
+    """A malformed response missing the 'activities' key must raise HttpError
+    rather than silently returning zero records."""
+    # Arrange
+    chembl.responses["activity.json"] = {"page_meta": {"total_count": 1}}  # type: ignore[attr-defined]
+
+    # Act / Assert
+    with pytest.raises(HttpError, match="no 'activities' field"):
+        chembl.search_activities("CHEMBL4282")
+
+
+def test_score_target_ranks_whitespace_normalised_match_between_exact_and_substring() -> None:
+    """A synonym differing only in spaces (e.g. 'AKT 1' vs 'AKT1') gets tier 2:
+    strictly below an exact match (3) and strictly above a substring match (1)."""
+    # Arrange
+    base = {"target_type": "SINGLE PROTEIN", "organism": "Homo sapiens"}
+    exact = {**base, "pref_name": "AKT1"}
+    spaced = {
+        **base,
+        "pref_name": "Kinase",
+        "target_components": [
+            {
+                "target_component_synonyms": [
+                    {"component_synonym": ""},
+                    {"component_synonym": None},
+                    {"component_synonym": "AKT 1"},
+                ]
+            }
+        ],
+    }
+    substring = {**base, "pref_name": "AKT1 substrate"}
+
+    # Act
+    s_exact = Chembl.score_target(exact, "AKT1", "Homo sapiens")
+    s_spaced = Chembl.score_target(spaced, "AKT1", "Homo sapiens")
+    s_sub = Chembl.score_target(substring, "AKT1", "Homo sapiens")
+
+    # Assert
+    assert s_exact == (3, 1, 1)
+    assert s_spaced == (2, 1, 1)
+    assert s_sub == (1, 1, 1)
+
+
+def test_resolve_target_by_id_returns_direct_hit_without_searching(
+    chembl: Chembl,
+) -> None:
+    """When a valid ChEMBL ID resolves directly, target/search.json must not be called."""
+    # Arrange
+    chembl.responses["target/CHEMBL4282.json"] = {  # type: ignore[attr-defined]
+        "target_chembl_id": "CHEMBL4282",
+        "pref_name": "AKT1",
+    }
+
+    # Act
+    target = chembl.resolve_target(target_chembl_id="chembl4282")
+
+    # Assert
+    assert target["target_chembl_id"] == "CHEMBL4282"
+    assert [path for path, _ in chembl.calls] == ["target/CHEMBL4282.json"]  # type: ignore[attr-defined]
+
+
+def test_resolve_target_falls_back_to_name_when_id_returns_404(
+    chembl: Chembl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the supplied ChEMBL ID does not exist (404), resolve_target falls back
+    to searching by target_name when one was also provided."""
+    # Arrange
+    monkeypatch.setattr(chembl, "get_target", lambda _tid: None)
+    chembl.responses["target/search.json"] = {  # type: ignore[attr-defined]
+        "targets": [
+            {
+                "target_chembl_id": "CHEMBL4282",
+                "target_type": "SINGLE PROTEIN",
+                "organism": "Homo sapiens",
+                "pref_name": "AKT1",
+            }
+        ]
+    }
+
+    # Act
+    target = chembl.resolve_target(target_chembl_id="CHEMBL999999", target_name="AKT1")
+
+    # Assert
+    assert target["target_chembl_id"] == "CHEMBL4282"
+
+
+def test_search_activities_omits_standard_type_filter_when_activity_types_empty(
+    chembl: Chembl,
+) -> None:
+    """Passing blank activity_types must not send an empty standard_type__in parameter."""
+    # Arrange
+    chembl.responses["activity.json"] = _activity_page([], total=0, has_next=False)  # type: ignore[attr-defined]
+
+    # Act
+    chembl.search_activities("CHEMBL4282", activity_types="  , ")
+
+    # Assert
+    _, params = chembl.calls[0]  # type: ignore[attr-defined]
+    assert "standard_type__in" not in params
+
+
+def test_get_molecules_deduplicates_normalises_and_batches_large_id_lists(
+    chembl: Chembl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Large molecule lookups must be chunked to MOLECULE_BATCH_SIZE, deduplicated,
+    normalised to uppercase, and skip records lacking an id."""
+    # Arrange: 55 unique IDs + duplicates + blanks => 2 batches (50 and 5).
+    ids = ["", " chembl1 ", "CHEMBL1"] + [f"chembl{i}" for i in range(2, 56)]
+    batch_sizes: list[int] = []
+
+    def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert path == "molecule.json"
+        assert params is not None
+        requested = params["molecule_chembl_id__in"].split(",")
+        batch_sizes.append(len(requested))
+        # Include one record missing molecule_chembl_id within the page cap.
+        molecules: list[dict[str, Any]] = [
+            {"molecule_chembl_id": mid, "pref_name": f"name-{mid}"} for mid in requested
+        ]
+        if len(requested) < 50:
+            molecules[0] = {"pref_name": "no-id"}
+        return {"molecules": molecules, "page_meta": {"total_count": len(molecules), "next": None}}
+
+    monkeypatch.setattr(chembl, "_get", fake_get)
+
+    # Act
+    result = chembl.get_molecules(ids)
+
+    # Assert
+    assert batch_sizes == [50, 5]
+    assert len(result) == 54
+    assert result["CHEMBL1"]["pref_name"] == "name-CHEMBL1"
+    assert "CHEMBL51" not in result
+    assert result["CHEMBL55"]["pref_name"] == "name-CHEMBL55"
+
+
+def test_active_inhibitors_skips_records_missing_id_or_value(
+    chembl: Chembl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Activity rows with no molecule_chembl_id or None standard_value must be
+    dropped before ranking."""
+    # Arrange
+    chembl.responses["activity.json"] = _activity_page(  # type: ignore[attr-defined]
+        [
+            {"molecule_chembl_id": None, "standard_value": 1.0},
+            {"molecule_chembl_id": "CHEMBL_NONE", "standard_value": None},
+            {"molecule_chembl_id": "CHEMBL_OK", "standard_value": 12.5, "standard_type": "IC50"},
+        ],
+        total=3,
+        has_next=False,
+    )
+    monkeypatch.setattr(
+        chembl,
+        "get_molecules",
+        lambda ids: {
+            mid: {"molecule_structures": {"canonical_smiles": "CCO"}, "pref_name": "Ethanol"}
+            for mid in ids
+        },
+    )
+
+    # Act
+    actives = chembl.active_inhibitors("CHEMBL4282")
+
+    # Assert
+    assert len(actives) == 1
+    assert actives[0]["molecule_chembl_id"] == "CHEMBL_OK"
+    assert actives[0]["pref_name"] == "Ethanol"
