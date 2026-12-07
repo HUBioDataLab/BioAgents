@@ -1,13 +1,20 @@
 # The merge gate.
 #
 # Branch protection requires one check from this file: `gate`. It passes only
-# when every job above it passed, so adding a job here is enough to make it
-# required, and no job can be skipped on the way to green by accident.
+# when every required job above it passed, so adding a job here is enough to
+# make it required, and no job can be skipped on the way to green by accident.
+#
+# E2E tests run on EVERY PR against the lightweight docker/e2e.Dockerfile
+# (~300 MB, builds in ~10s) so real Docker + live-server + Chromium checks stay
+# fast and strictly blocking. The full ~15 GB docker/coder.Dockerfile build runs
+# whenever Docker, sandbox requirements, environment builders, or biokit change,
+# as well as on `main` and nightly schedules.
 #
 # Authorized maintainers (@mert-ergun) may apply the `admin:override` label on
 # a PR to force-pass non-test quality gates (lint, audit, coverage floor,
-# diff-cover, mypy, architecture contracts, mutation gate). Unit tests and E2E
-# tests are NEVER overridable — a failing test always blocks `gate`.
+# diff-cover, mypy, architecture contracts, mutation gate, full image build).
+# Unit tests and E2E tests are NEVER overridable — a failing test always blocks
+# `gate`.
 #
 # Everything a job runs is also a `make` target, so a red job is reproducible
 # on a laptop with the same command (see DEVELOPMENT.md).
@@ -18,6 +25,8 @@ on:
   push:
     branches: [main]
   merge_group:
+  schedule:
+    - cron: "0 3 * * *" # nightly verification of the full sandbox image and suite
   workflow_dispatch:
 
 permissions:
@@ -36,13 +45,16 @@ env:
 
 jobs:
   check-override:
-    name: Check maintainer override
+    name: Check override and scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       admin_override: ${{ steps.verify.outputs.admin_override }}
+      rebuild_full_image: ${{ steps.scope.outputs.rebuild_full_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
@@ -55,6 +67,22 @@ jobs:
         run: >-
           uv run --no-project --python 3.12 scripts/ci/pr_policy.py
           --check-admin-override --maintainers mert-ergun
+
+      # Build the ~15 GB coder.Dockerfile on main/nightly/manual runs, or on PRs
+      # that touch Docker, sandbox requirements/environments, or biokit.
+      - id: scope
+        name: Decide whether the full sandbox image needs a build
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rebuild_full_image=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          if git diff --name-only "$base" HEAD | grep -Eq '^(docker/coder\.Dockerfile|bioagents/sandbox/requirements/|bioagents/sandbox/(install|python)_environments\.py|biokit/)'; then
+            echo "rebuild_full_image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild_full_image=false" >> "$GITHUB_OUTPUT"
+          fi
 
   lint:
     name: Lint and format
@@ -187,9 +215,9 @@ jobs:
           if-no-files-found: ignore
 
   e2e:
-    name: Sandbox image and E2E tests
+    name: E2E tests (Docker, server, browser)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free runner disk space
@@ -198,33 +226,29 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
             /usr/local/share/powershell /usr/share/swift
           sudo docker image prune --all --force
-          df -h /
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-      # Drop the wheel cache right after sync so the ~15 GB sandbox image fits
-      # comfortably alongside .venv on the runner.
       - name: Install Python dependencies and Playwright Chromium
         run: |
           uv sync --all-groups
           uv cache clean
           uv run playwright install --with-deps chromium
-          df -h /
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Build the real sandbox image agents execute code in and load it into
-      # the local Docker daemon for the E2E suite below.
-      - name: Build and load sandbox image
+      # Lightweight ~300 MB image mirroring coder.Dockerfile's REPL and layout;
+      # builds in ~10 s so real Docker + browser E2E stays fast and blocking.
+      - name: Build lightweight E2E sandbox image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: docker/coder.Dockerfile
+          file: docker/e2e.Dockerfile
           load: true
           push: false
-          tags: bioagents-sandbox:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: bioagents-sandbox:e2e
+          cache-from: type=gha,scope=e2e-image
+          cache-to: type=gha,mode=max,scope=e2e-image
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -235,15 +259,43 @@ jobs:
       # server, Playwright Chromium browser). Never overridable.
       - name: End-to-end tests (Docker sandbox, live server, browser)
         env:
-          BIOAGENTS_E2E_IMAGE: bioagents-sandbox:ci
+          BIOAGENTS_E2E_IMAGE: bioagents-sandbox:e2e
         run: >-
           BIOAGENTS_E2E_CDN_CACHE="$HOME/.cache/bioagents/e2e-cdn"
           uv run pytest --rune2e tests/e2e --no-cov
 
+  sandbox-image:
+    name: Full sandbox image builds
+    needs: [check-override]
+    if: needs.check-override.outputs.rebuild_full_image == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Full scientific image (Boltz, PyTDC, RDKit, Torch) + biokit_api.txt
+      # self-certification. Runs on main, nightly, and PRs touching Docker,
+      # sandbox requirements/environments, or biokit.
+      - name: Build the full sandbox image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/coder.Dockerfile
+          push: false
+          tags: bioagents-sandbox:ci
+          cache-from: type=gha,scope=full-sandbox
+          cache-to: type=gha,mode=max,scope=full-sandbox
+
   gate:
     name: gate
     if: always()
-    needs: [check-override, lint, audit, tests, e2e]
+    needs: [check-override, lint, audit, tests, e2e, sandbox-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -261,4 +313,12 @@ jobs:
             echo "- :warning: **admin:override** verified for \`@mert-ergun\`: non-test checks overridden; unit and E2E tests passed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          # sandbox-image may be skipped on PRs that do not touch Docker/sandbox/biokit.
+          echo "$RESULTS" | jq -e '
+            .["check-override"].result == "success"
+            and .lint.result == "success"
+            and .audit.result == "success"
+            and .tests.result == "success"
+            and .e2e.result == "success"
+            and (.["sandbox-image"].result == "success" or .["sandbox-image"].result == "skipped")
+          ' > /dev/null

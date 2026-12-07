@@ -1,4 +1,4 @@
-.PHONY: help install dev format lint type-check arch security audit test test-cov e2e mutation mutation-gate policy check bench sandbox-image hooks clean all
+.PHONY: help install dev format lint type-check arch security audit test test-cov e2e e2e-image mutation mutation-gate policy check bench sandbox-image hooks clean all
 
 help:  ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -52,8 +52,11 @@ policy:  ## The PR policy against BASE (make policy BASE=origin/main TITLE="fix:
 
 check: lint type-check arch audit test  ## Everything CI's gate requires, except Docker E2E
 
-sandbox-image:  ## Build the image agents execute code in
+sandbox-image:  ## Build the full scientific image agents execute code in
 	docker build -f docker/coder.Dockerfile -t bioagents-sandbox .
+
+e2e-image:  ## Build the lightweight (~300 MB, ~10s) sandbox image for E2E tests
+	docker build -f docker/e2e.Dockerfile -t bioagents-sandbox:e2e .
 
 bench:  ## Run the 7-task benchmark (make bench CASE=task6_bbbp_classification)
 	uv run bioagents-bench $(if $(CASE),--case $(CASE),)
