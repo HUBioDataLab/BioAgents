@@ -367,7 +367,15 @@ model, with OpenCode's own prompt-cache discount applied to the 16.3M cached
 tokens its records show. Every recorded run is kept under `runs/`; rebuild
 any of these tables with `bioagents-table runs/<dir>`.
 
-Two things that number does not say:
+Three things that number does not say:
+
+- **One run is weak evidence.** Task 2 has been measured at $0.0621,
+  $0.2263 and $0.3181 across three runs of substantially the same system —
+  a 5x spread, on the task that dominates the suite's cost. That alone moves
+  the seven-task total between roughly $0.30 and $0.56, so read the margin
+  over OpenCode as "clearly cheaper, somewhere between 1.5x and 3x", not as
+  the figure above. The table is one run, recorded honestly; it is not a
+  mean, and nothing here has error bars yet.
 
 - **The hardware is not matched.** OpenCode's runs were recorded on a slower
   machine, so the margin on the tool-bound tasks — 3 and 5, where the clock
