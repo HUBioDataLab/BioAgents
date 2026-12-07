@@ -364,8 +364,10 @@ that sounds finished. Both systems run the same model through OpenRouter
 
 Seven of seven, **4.6× faster and 1.5× cheaper** than OpenCode on the same
 model, with OpenCode's own prompt-cache discount applied to the 16.3M cached
-tokens its records show. Every recorded run is kept under `runs/`; rebuild
-any of these tables with `bioagents-table runs/<dir>`.
+tokens its records show. Runs are recorded under `runs/`, which is not in
+the repository — the records stay on the machine that produced them. Rebuild
+the table for one with `bioagents-table runs/<dir>`, or export a run as
+readable Markdown with `python scripts/export_run.py runs/<dir> --out <dest>`.
 
 Three things that number does not say:
 
