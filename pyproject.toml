@@ -92,6 +92,9 @@ dev = [
     "types-requests>=2.33.0.20260408",
     "types-pyyaml>=6.0.12.20260408",
     "types-docker>=7.1.0,<7.2",
+    "pytest-randomly>=5.1.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-socket>=0.8.1",
 ]
 
 [tool.ruff]
@@ -175,11 +178,54 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# The suite is the gate a change has to pass, so it is configured to refuse
+# rather than to forgive:
+#   --strict-markers/--strict-config  a typo in a marker or an option fails
+#   -p randomly                        order is shuffled every run (the seed is
+#                                      printed; rerun with -p randomly -p "randomly_seed=N")
+#                                      so a test that passes only after another one fails
+#   --disable-socket                   a unit test that reaches the network fails
+#                                      instead of quietly depending on it; loopback
+#                                      stays open for the in-process servers
+#   timeout                            a hung test fails after 60 s instead of
+#                                      hanging CI for six hours
+#   filterwarnings = error             a deprecation is fixed when it appears,
+#                                      not when the dependency removes the API
+#   xfail_strict                       an xfail that starts passing must be removed
 addopts = [
     "--strict-markers",
+    "--strict-config",
     "--tb=short",
     "-ra",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
     "--cov=bioagents",
     "--cov=biokit",
-    "--cov-report=term-missing",
+    "--cov-report=term-missing:skip-covered",
+]
+timeout = 60
+xfail_strict = true
+filterwarnings = [
+    "error",
+    # fastapi.testclient re-exports starlette's, which warns at import about
+    # its own transport. Nothing here can act on it.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["bioagents", "biokit"]
+
+[tool.coverage.report]
+# The floor only rises. Lower it and the PR has to say why in its description.
+fail_under = 87
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+    "@overload",
+    "\\.\\.\\.$",
 ]

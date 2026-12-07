@@ -391,8 +391,14 @@ def test_sessions_still_share_the_filesystem(server: ReplServer) -> None:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             # Act
-            writer.execute(f"open({tmp + '/shared.txt'!r}, 'w').write('handed over')", budget=10)
-            result = reader.execute(f"print(open({tmp + '/shared.txt'!r}).read())", budget=10)
+            writer.execute(
+                f"import pathlib; pathlib.Path({tmp + '/shared.txt'!r}).write_text('handed over')",
+                budget=10,
+            )
+            result = reader.execute(
+                f"import pathlib; print(pathlib.Path({tmp + '/shared.txt'!r}).read_text())",
+                budget=10,
+            )
 
             # Assert
             assert result.stdout.strip() == "handed over"
