@@ -6,7 +6,7 @@ torch==2.14.1
 numpy==1.26.4
 pandas==2.3.3
 rdkit==2023.9.6
-transformers==4.50.3
+transformers==5.10.1
 accelerate==0.33.0
 # datasets<2.20 still uses PyExtensionType, removed in newer PyArrow releases.
 pyarrow==17.0.0

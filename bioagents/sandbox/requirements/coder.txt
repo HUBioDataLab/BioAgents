@@ -16,7 +16,7 @@ matplotlib==3.11.2
 biopython==1.86
 tooluniverse==1.5.6
 langchain-core==1.2.26
-transformers==5.19.0
+transformers==5.10.1
 huggingface-hub==1.31.0
 vina==1.2.7
 rdkit==2026.9.1
