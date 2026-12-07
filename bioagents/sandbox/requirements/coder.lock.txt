@@ -170,7 +170,7 @@ pyjwt==2.15.1
 pympler==1.1
 pymupdf==1.28.2
 pyparsing==3.3.3
-pypdf==6.21.2
+pypdf==6.21.4
 pypdfium2==5.14.0
 pyperclip==1.11.0
 python-dateutil==3.0.0
