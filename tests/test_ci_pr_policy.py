@@ -426,3 +426,217 @@ def test_labels_are_read_from_the_actions_event(
     )
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     assert policy.event_title_and_labels() == ("fix: x y z", {"size:approved"})
+
+
+# -- maintainer-only overrides & mandatory owner review -------------------
+
+
+def test_resolve_label_actors_tracks_latest_label_and_unlabel(policy: Any) -> None:
+    events = [
+        {"event": "labeled", "label": {"name": "size:approved"}, "actor": {"login": "mert-ergun"}},
+        {"event": "unlabeled", "label": {"name": "size:approved"}, "actor": {"login": "alice"}},
+        {"event": "labeled", "label": {"name": "size:approved"}, "actor": {"login": "alice"}},
+        {"event": "labeled", "label": {"name": "admin:override"}, "actor": {"login": "mert-ergun"}},
+    ]
+    assert policy.resolve_label_actors(events) == {
+        "size:approved": "alice",
+        "admin:override": "mert-ergun",
+    }
+
+
+def test_unauthorized_override_label_is_rejected_and_not_honored(policy: Any) -> None:
+    """A teammate with write access cannot bypass size or gate checks by adding a label."""
+    changes = [
+        _change(policy, "bioagents/core/agent.py", added=900),
+        _change(policy, "tests/test_core_agent.py"),
+    ]
+    verdict = _evaluate(
+        policy,
+        changes=changes,
+        labels={policy.LABEL_SIZE},
+        label_actors={policy.LABEL_SIZE: "teammate"},
+    )
+    assert not verdict.ok
+    assert any("@teammate" in e and "size:approved" in e for e in verdict.errors)
+    assert any("production lines" in e for e in verdict.errors)
+
+
+def test_maintainer_applied_override_label_is_honored(policy: Any) -> None:
+    changes = [
+        _change(policy, "bioagents/core/agent.py", added=900),
+        _change(policy, "tests/test_core_agent.py"),
+    ]
+    verdict = _evaluate(
+        policy,
+        changes=changes,
+        labels={policy.LABEL_SIZE, "bug"},
+        label_actors={policy.LABEL_SIZE: "Mert-Ergun", "bug": "teammate"},
+    )
+    assert verdict.ok, verdict.errors
+
+
+def test_admin_override_by_maintainer_bypasses_all_policy_rules(policy: Any) -> None:
+    """@mert-ergun can force-pass large/unconventional/gate-touching PRs via admin:override."""
+    lowered = PYPROJECT.replace("fail_under = 90", "fail_under = 50")
+    verdict = _evaluate(
+        policy,
+        title="WIP big refactor",
+        changes=[_change(policy, "bioagents/core/agent.py", added=2000)],
+        added=[_added(policy, "    except Exception:  # noqa: BLE001")],
+        head_pyproject=lowered,
+        labels={policy.LABEL_ADMIN_OVERRIDE},
+        label_actors={policy.LABEL_ADMIN_OVERRIDE: "mert-ergun"},
+        pr_author="mert-ergun",
+        head_sha="abc1234",
+    )
+    assert verdict.ok, verdict.errors
+    assert any("admin:override" in n and "@mert-ergun" in n for n in verdict.notes)
+
+
+def test_admin_override_by_non_maintainer_fails_everything(policy: Any) -> None:
+    verdict = _evaluate(
+        policy,
+        title="WIP",
+        changes=[_change(policy, "bioagents/core/agent.py", added=2000)],
+        labels={policy.LABEL_ADMIN_OVERRIDE},
+        label_actors={policy.LABEL_ADMIN_OVERRIDE: "teammate"},
+        pr_author="teammate",
+        head_sha="abc1234",
+    )
+    assert not verdict.ok
+    assert any("admin:override" in e and "@teammate" in e for e in verdict.errors)
+    assert any("production lines" in e for e in verdict.errors)
+    assert any("requires approval from @mert-ergun" in e for e in verdict.errors)
+
+
+def test_maintainer_own_pr_needs_no_self_approval(policy: Any) -> None:
+    verdict = _evaluate(policy, pr_author="mert-ergun", head_sha="deadbeef", reviews=[])
+    assert verdict.ok, verdict.errors
+
+
+def test_non_maintainer_pr_requires_owner_approval_on_head_sha(policy: Any) -> None:
+    # No reviews at all -> rejected.
+    v_none = _evaluate(policy, pr_author="alice", head_sha="aaaa111", reviews=[])
+    assert any("requires approval from @mert-ergun" in e for e in v_none.errors)
+
+    # Approval from another collaborator does not satisfy owner review.
+    v_other = _evaluate(
+        policy,
+        pr_author="alice",
+        head_sha="aaaa111",
+        reviews=[{"user": {"login": "bob"}, "state": "APPROVED", "commit_id": "aaaa111"}],
+    )
+    assert any("requires approval from @mert-ergun" in e for e in v_other.errors)
+
+    # Plain comment from maintainer is not an approval.
+    v_comment = _evaluate(
+        policy,
+        pr_author="alice",
+        head_sha="aaaa111",
+        reviews=[{"user": {"login": "mert-ergun"}, "state": "COMMENTED", "commit_id": "aaaa111"}],
+    )
+    assert any("requires approval from @mert-ergun" in e for e in v_comment.errors)
+
+    # Approval on an earlier commit is stale after a new push.
+    v_stale = _evaluate(
+        policy,
+        pr_author="alice",
+        head_sha="bbbb222",
+        reviews=[{"user": {"login": "mert-ergun"}, "state": "APPROVED", "commit_id": "aaaa111"}],
+    )
+    assert any("stale" in e for e in v_stale.errors)
+
+    # Changes requested after earlier approval blocks the PR.
+    v_changes = _evaluate(
+        policy,
+        pr_author="alice",
+        head_sha="bbbb222",
+        reviews=[
+            {"user": {"login": "mert-ergun"}, "state": "APPROVED", "commit_id": "aaaa111"},
+            {"user": {"login": "mert-ergun"}, "state": "CHANGES_REQUESTED", "commit_id": "bbbb222"},
+        ],
+    )
+    assert any("requested changes" in e for e in v_changes.errors)
+
+    # Approval on current head SHA (even with a later comment) passes.
+    v_ok = _evaluate(
+        policy,
+        pr_author="alice",
+        head_sha="bbbb222",
+        reviews=[
+            {"user": {"login": "mert-ergun"}, "state": "APPROVED", "commit_id": "bbbb222"},
+            {"user": {"login": "mert-ergun"}, "state": "COMMENTED", "commit_id": "bbbb222"},
+        ],
+    )
+    assert v_ok.ok, v_ok.errors
+
+
+def test_auto_request_owner_reviewer_only_for_unapproved_non_maintainer_prs(
+    policy: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posted: list[tuple[str, int, list[str]]] = []
+
+    def fake_post(repo: str, pr_number: int, reviewers: list[str], token: str) -> list[str]:
+        posted.append((repo, pr_number, reviewers))
+        return reviewers
+
+    monkeypatch.setattr(policy, "_post_review_request", fake_post)
+
+    # Non-maintainer PR without maintainer requested -> requests mert-ergun.
+    ctx_other = policy.PullRequestContext(
+        number=42, author="alice", head_sha="aaaa111", requested_reviewers=set()
+    )
+    assert policy.ensure_owner_reviewer_requested("org/repo", ctx_other, [], "tok") == [
+        "mert-ergun"
+    ]
+    assert posted == [("org/repo", 42, ["mert-ergun"])]
+
+    # Already requested -> no duplicate POST.
+    posted.clear()
+    ctx_requested = policy.PullRequestContext(
+        number=42, author="alice", head_sha="aaaa111", requested_reviewers={"mert-ergun"}
+    )
+    assert policy.ensure_owner_reviewer_requested("org/repo", ctx_requested, [], "tok") == []
+    assert posted == []
+
+    # Maintainer's own PR -> never self-requested.
+    ctx_own = policy.PullRequestContext(
+        number=43, author="mert-ergun", head_sha="aaaa111", requested_reviewers=set()
+    )
+    assert policy.ensure_owner_reviewer_requested("org/repo", ctx_own, [], "tok") == []
+    assert posted == []
+
+    # Already approved on head -> no re-request.
+    reviews = [{"user": {"login": "mert-ergun"}, "state": "APPROVED", "commit_id": "aaaa111"}]
+    assert policy.ensure_owner_reviewer_requested("org/repo", ctx_other, reviews, "tok") == []
+    assert posted == []
+
+
+def test_check_admin_override_mode_verifies_actor_and_writes_github_output(
+    policy: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(
+        '{"pull_request": {"number": 7, "labels": [{"name": "admin:override"}]}}',
+        encoding="utf-8",
+    )
+    gh_out = tmp_path / "gh_output.txt"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+
+    # Verified maintainer -> true.
+    monkeypatch.setattr(
+        policy, "fetch_pr_audit_data", lambda r, n, t: ({"admin:override": "mert-ergun"}, [])
+    )
+    assert policy.main(["--check-admin-override"]) == 0
+    assert "admin_override=true\n" in gh_out.read_text(encoding="utf-8")
+
+    # Non-maintainer actor -> false.
+    gh_out.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        policy, "fetch_pr_audit_data", lambda r, n, t: ({"admin:override": "alice"}, [])
+    )
+    assert policy.main(["--check-admin-override"]) == 0
+    assert "admin_override=false\n" in gh_out.read_text(encoding="utf-8")
