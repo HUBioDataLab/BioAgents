@@ -1,0 +1,133 @@
+/* =====================================================
+   Watching a run: highlighted code, results as tables,
+   and whether a node is still alive.
+   -----------------------------------------------------
+   A separate file, linked from index.html, rather than
+   more rules in the page's inline <style>. Note that
+   static/css/main.css is loaded by nothing — rules added
+   there have no effect, whatever they say.
+
+   Variables are the --tw-* set the page actually defines,
+   in both themes, because the light theme is real here:
+   it needs darker, more saturated inks to hold contrast
+   against a white surface.
+   ===================================================== */
+
+:root {
+    --tok-keyword: #9333ea;
+    --tok-string: #15803d;
+    --tok-comment: #64748b;
+    --tok-number: #c2410c;
+    --tok-builtin: #0369a1;
+    --tok-function: #0e7490;
+    --tok-decorator: #b45309;
+    --tok-plain: #1e293b;
+}
+
+html.dark {
+    --tok-keyword: #c792ea;
+    --tok-string: #7ee787;
+    --tok-comment: #6a7891;
+    --tok-number: #f7a76c;
+    --tok-builtin: #7cc4f8;
+    --tok-function: #5ad6d6;
+    --tok-decorator: #f0c674;
+    --tok-plain: #cdd6e4;
+}
+
+/* ----- code ----- */
+
+.code-block {
+    position: relative;
+}
+
+.code-block pre {
+    margin: 0;
+    tab-size: 4;
+    /* The code panel is a 250px column and a cell is routinely 450px wide,
+       so horizontal scrolling hid most of every line. Wrapping shows all of
+       it; the expand button is there for when it needs real width. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.code-block code,
+.code-modal code {
+    color: var(--tok-plain);
+    font-variant-ligatures: none;
+}
+
+.code-expand {
+    position: absolute;
+    top: 0.35rem;
+    right: 0.35rem;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+    cursor: pointer;
+}
+
+.code-block:hover .code-expand,
+.code-expand:focus-visible {
+    opacity: 1;
+}
+
+/* Full width, where lines are worth keeping intact. */
+.code-modal pre {
+    margin: 0;
+    white-space: pre;
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.65;
+    tab-size: 4;
+}
+
+.tok-kw  { color: var(--tok-keyword);   font-weight: 600; }
+.tok-str { color: var(--tok-string); }
+.tok-com { color: var(--tok-comment);   font-style: italic; }
+.tok-num { color: var(--tok-number); }
+.tok-bi  { color: var(--tok-builtin); }
+.tok-fn  { color: var(--tok-function); }
+.tok-dec { color: var(--tok-decorator); }
+
+/* ----- results ----- */
+
+/* A result laid out as the table it always was, rather than str(dict). */
+.result-table > div:nth-child(odd) {
+    background: var(--tw-border-subtle-inv);
+}
+
+/* ----- liveness ----- */
+
+/* A node waiting on the model used to look exactly like a node whose
+   interpreter had died. Motion is the difference. */
+.status-pill.thinking {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.status-pill.thinking .dot {
+    width: 0.3rem;
+    height: 0.3rem;
+    border-radius: 9999px;
+    background: currentColor;
+    animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+    0%, 100% { opacity: 0.25; transform: scale(0.85); }
+    50%      { opacity: 1;    transform: scale(1); }
+}
+
+/* ----- reasoning ----- *
+
+   Nothing here: the entry carries Tailwind's font-sans, and prose is the
+   point of it. A font-family rule in this file would have outranked that
+   class and put the reasoning back into the monospace of the log it sits
+   beside, which is the look it was being rescued from.
+*/
+
+@media (prefers-reduced-motion: reduce) {
+    .status-pill.thinking .dot { animation: none; opacity: 0.9; }
+    .code-expand { transition: none; }
+}

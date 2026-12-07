@@ -13,6 +13,7 @@ runtime emits what happened, and this module decides how it looks.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,11 +32,37 @@ CLIENT_VOCABULARY: frozenset[str] = frozenset(
         "log",
         "code_execution",
         "steering_received",
+        "reasoning",
+        "node_status",
     }
 )
 
 #: Progress is a percentage; a plan that grows must not overflow the bar.
 FULL_PROGRESS = 100.0
+
+
+def structured(detail: str) -> dict[str, Any] | None:
+    """A node's result as data when it is data, else None.
+
+    Agents end with ``final_answer({...})``, and the detail that reaches the
+    browser is that dict put through ``str()``. The client had nowhere to put
+    it but a paragraph, so a run's actual results arrived as a wall of
+    ``{'file': '/workspace/...', 'size_bytes': 254339, ...}``. Parsed here,
+    the client can lay it out as the table it always was.
+
+    Uses :func:`ast.literal_eval`, which evaluates literals only and executes
+    nothing, so a model's output cannot run here.
+    """
+    text = (detail or "").strip()
+    if not (text.startswith("{") and text.endswith("}")):
+        return None
+    try:
+        value = ast.literal_eval(text)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return {str(k): v for k, v in value.items()}
 
 
 @dataclass
@@ -89,8 +116,16 @@ class EventTranslator:
         return panel
 
     @staticmethod
-    def _render(panel: _Panel) -> dict[str, Any]:
-        return {"type": "code_execution", "agent": panel.agent, "steps": list(panel.steps)}
+    def _render(panel: _Panel, node_id: str) -> dict[str, Any]:
+        # node_id, not just the agent: two nodes can share a role, and the
+        # client keyed its panels by agent name, so parallel siblings
+        # overwrote each other and the panel showed whichever spoke last.
+        return {
+            "type": "code_execution",
+            "agent": panel.agent,
+            "node_id": node_id,
+            "steps": list(panel.steps),
+        }
 
     # -- translation ----------------------------------------------------
 
@@ -126,28 +161,68 @@ class EventTranslator:
         ]
 
     def _on_thought(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
-        # Held until it has code to belong to: the panel renders steps, and a
-        # thought on its own is not one.
-        self._panel(str(payload.get("node_id") or "")).pending_thought = str(
-            payload.get("text") or ""
-        )
-        return []
+        node_id = str(payload.get("node_id") or "")
+        text = str(payload.get("text") or "").strip()
+        # Still held for the step it explains, so the code panel can show the
+        # two together. But also sent now: reasoning that only appears once
+        # the cell has finished is not something you can watch.
+        self._panel(node_id).pending_thought = text
+        if not text:
+            return []
+        return [
+            {
+                "type": "reasoning",
+                "agent": self._agent(node_id),
+                "node_id": node_id,
+                "step": payload.get("step"),
+                "text": text,
+            }
+        ]
 
     def _on_code(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
-        panel = self._panel(str(payload.get("node_id") or ""))
+        node_id = str(payload.get("node_id") or "")
+        panel = self._panel(node_id)
         step = panel.step(int(payload.get("step") or len(panel.steps) + 1))
         if panel.pending_thought:
             step["thought"] = panel.pending_thought
             panel.pending_thought = ""
         step["code"] = str(payload.get("code") or "")
-        return [self._render(panel)]
+        return [self._render(panel, node_id)]
 
     def _on_output(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
-        panel = self._panel(str(payload.get("node_id") or ""))
+        node_id = str(payload.get("node_id") or "")
+        panel = self._panel(node_id)
         panel.step(int(payload.get("step") or len(panel.steps) or 1))["output"] = str(
             payload.get("text") or ""
         )
-        return [self._render(panel)]
+        return [self._render(panel, node_id)]
+
+    def _on_waiting(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """The node has asked the model and is now doing nothing visible."""
+        node_id = str(payload.get("node_id") or "")
+        return [
+            {
+                "type": "node_status",
+                "node_id": node_id,
+                "agent": self._agent(node_id),
+                "state": "thinking",
+                "step": payload.get("step"),
+            }
+        ]
+
+    def _on_waited(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """The model answered, after this long."""
+        node_id = str(payload.get("node_id") or "")
+        return [
+            {
+                "type": "node_status",
+                "node_id": node_id,
+                "agent": self._agent(node_id),
+                "state": "running",
+                "step": payload.get("step"),
+                "elapsed_sec": payload.get("elapsed_sec"),
+            }
+        ]
 
     def _on_node_retry(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         node_id = str(payload.get("node_id") or "")
@@ -164,18 +239,28 @@ class EventTranslator:
     def _on_node_finished(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         node_id = str(payload.get("node_id") or "")
         self._done += 1
+        detail = str(payload.get("detail") or "")
+        frame: dict[str, Any] = {
+            "type": "message",
+            "agent": self._agent(node_id),
+            "node_id": node_id,
+            "content": detail,
+        }
+        result = structured(detail)
+        if result is not None:
+            frame["result"] = result
         return [
-            {
-                "type": "message",
-                "agent": self._agent(node_id),
-                "content": str(payload.get("detail") or ""),
-            }
+            {"type": "node_status", "node_id": node_id, "state": "done"},
+            frame,
         ]
 
     def _on_node_failed(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         node_id = str(payload.get("node_id") or "")
         self._done += 1
-        return [{"type": "error", "message": f"{node_id} failed: {payload.get('detail')}"}]
+        return [
+            {"type": "node_status", "node_id": node_id, "state": "failed"},
+            {"type": "error", "message": f"{node_id} failed: {payload.get('detail')}"},
+        ]
 
     def _on_node_skipped(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         node_id = str(payload.get("node_id") or "")
@@ -195,4 +280,9 @@ class EventTranslator:
         ]
 
 
-__all__ = ["CLIENT_VOCABULARY", "FULL_PROGRESS", "EventTranslator"]
+__all__ = [
+    "CLIENT_VOCABULARY",
+    "FULL_PROGRESS",
+    "EventTranslator",
+    "structured",
+]

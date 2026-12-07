@@ -174,7 +174,13 @@ def create_app(
         path nor a symlink pointing outside can reach the host's filesystem.
         """
         session = sessions.get(session_id or "")
-        root = (session.workspace if session else WORKSPACE_ROOT).resolve()
+        # A workspace is a directory and outlives the process that made it;
+        # the session map does not. Resolving only through the map made
+        # every artifact of every earlier run a 404 after a restart, with
+        # the files still on disk where the run had left them.
+        root = session.workspace.resolve() if session else _workspace_for(session_id)
+        if root is None:
+            return None
         target = (root / relative).resolve()
         if not target.is_relative_to(root) or not target.is_file():
             return None
@@ -291,6 +297,23 @@ def create_app(
             logger.info("client disconnected")
 
     return app
+
+
+def _workspace_for(session_id: str | None) -> Path | None:
+    """The directory a past session's files are in, if the id names one.
+
+    The id becomes a path component here, so it is refused by shape the way
+    a file path already was: anything that does not land directly inside the
+    workspace root is not a session id, whatever it is.
+    """
+    key = str(session_id or "").strip()
+    if not key:
+        return None
+    root = WORKSPACE_ROOT.resolve()
+    candidate = (root / key).resolve()
+    if candidate.parent != root or not candidate.is_dir():
+        return None
+    return candidate
 
 
 def _session(sessions: dict[str, Session], session_id: str | None) -> Session:

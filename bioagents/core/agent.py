@@ -333,6 +333,18 @@ def extract_code(text: str) -> str | None:
     return blocks[-1].strip() if blocks else None
 
 
+def prose_of(text: str) -> str:
+    """What the model said around its code — its reasoning for this step.
+
+    The reply is prose plus one fenced block; :func:`extract_code` takes the
+    block and everything else used to be dropped on the floor. That prose is
+    the only account of *why* a cell was written the way it was, so the UI's
+    reasoning panel had nothing to show and a watcher could not tell a model
+    deliberating from a model stuck.
+    """
+    return _CODE_BLOCK.sub(" ", text or "").strip()
+
+
 def clip(text: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
     """Keep the head and the tail: a traceback's cause and its final line."""
     body = (text or "").strip()
@@ -448,8 +460,16 @@ class CodeAgent:
             if remaining <= 0:
                 return self._stopped(node, "ran out of time", step - 1, started, transcript)
 
+            # A node that is waiting on the model looks identical, from
+            # outside, to a node that has died: the last run sat for 11.6
+            # minutes at 0.01% CPU and the UI showed nothing either way.
+            # Say that the wait has started, and how long the last one took.
+            self._emit("waiting", node_id=node.id, step=step, model=model)
             reply = self.chat(messages, model=model, timeout=min(remaining, 180.0))
             self.usage.add(reply)
+            self._emit(
+                "waited", node_id=node.id, step=step, elapsed_sec=round(reply.elapsed_sec, 1)
+            )
             messages.append(Message("assistant", reply.text))
 
             code = extract_code(reply.text)
@@ -464,6 +484,13 @@ class CodeAgent:
                     )
                 )
                 continue
+
+            # Before the code, because it explains the code. Emitted on every
+            # turn: it used to be sent only when the reply had no code block,
+            # so the reasoning panel saw a model's mistakes and never its work.
+            reasoning = prose_of(reply.text)
+            if reasoning:
+                self._emit("thought", node_id=node.id, step=step, text=clip(reasoning, 2000))
 
             self._emit("code", node_id=node.id, step=step, code=code)
             transcript.append(code)
@@ -774,6 +801,7 @@ __all__ = [
     "clip",
     "code_executor",
     "extract_code",
+    "prose_of",
     "report_container_output",
     "system_prompt",
 ]

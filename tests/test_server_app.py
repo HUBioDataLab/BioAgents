@@ -517,3 +517,44 @@ def test_a_browser_run_does_not_get_the_benchmark_s_patience() -> None:
 
     assert "RunConfig(workspace=" not in source, "a browser run is using batch budgets"
     assert source.count("RunConfig.interactive(") == 2
+
+
+class TestArtifactsOutliveTheProcessThatMadeThem:
+    """A workspace is a directory; the session dict is only this process's.
+
+    Downloads resolved the workspace through the in-memory session map, so
+    restarting the server made every artifact of every earlier session a
+    404 — including the structures the viewer fetches, whose files were
+    still sitting on disk where the run had left them.
+    """
+
+    def test_a_file_is_served_for_a_session_this_process_never_started(
+        self, client: TestClient, workspace_root: Path
+    ) -> None:
+        # Arrange: the directory exists, but nothing has registered "old".
+        (workspace_root / "old").mkdir(parents=True)
+        (workspace_root / "old" / "fold.pdb").write_text("ATOM', chain A", encoding="utf-8")
+
+        # Act
+        response = client.get("/api/download", params={"path": "fold.pdb", "session_id": "old"})
+
+        # Assert
+        assert response.status_code == 200
+        assert "ATOM" in response.text
+
+    @pytest.mark.parametrize("session_id", ["../escape", "../../etc", "a/../../b", "/abs"])
+    def test_a_session_id_cannot_be_used_to_climb_out(
+        self, client: TestClient, workspace_root: Path, session_id: str
+    ) -> None:
+        # Arrange: deriving the root from an id makes the id a path, so it
+        # has to be refused by shape exactly as the file path already was.
+        secret = workspace_root.parent / "secret.txt"
+        secret.write_text("not yours", encoding="utf-8")
+
+        # Act
+        response = client.get(
+            "/api/download", params={"path": "secret.txt", "session_id": session_id}
+        )
+
+        # Assert
+        assert response.status_code == 404

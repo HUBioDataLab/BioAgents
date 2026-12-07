@@ -85,6 +85,7 @@
         }
     </script>
 
+    <link rel="stylesheet" href="static/css/run-view.css"/>
     <style>
         /* ===== Theme CSS Variables ===== */
         :root {
@@ -560,6 +561,8 @@
                     <!-- Tab Content: Code -->
                     <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="codeTab">
                         <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-3">Code Execution</h4>
+                        <!-- Which nodes are alive, and what each is doing now. -->
+                        <div class="flex flex-wrap gap-1.5 mb-3 hidden" id="nodeStatusStrip"></div>
                         <div class="flex flex-col gap-4" id="codeExecutionList">
                             <div class="text-center py-6 text-text-subtle text-xs">
                                 <span class="material-symbols-outlined text-2xl text-border-dark mb-2 block">terminal</span>
@@ -572,7 +575,7 @@
                     <div class="flex-1 overflow-y-auto p-3 custom-scrollbar tab-content hidden min-h-0" id="logsTab">
                         <h4 class="text-[10px] font-bold text-text-muted uppercase tracking-wider mb-3">Reasoning Trace</h4>
                         <div class="bg-code-block-bg rounded-lg p-3 font-mono text-[10px] text-text-subtle border border-border-subtle-inv overflow-auto space-y-0.5" id="reasoningTrace">
-                            <p class="text-text-muted">Planning, scheduling and per-node progress appear here while a run is going.</p>
+                            <p class="text-text-muted">The model's reasoning and the run's log appear here, in the order they happened.</p>
                         </div>
                     </div>
 
@@ -1034,6 +1037,7 @@
 
 
     <!-- Scripts -->
+    <script src="static/js/render.js"></script>
     <script src="static/js/app.js"></script>
     <script>
         // Research and About are the two views the server backs. Each has
