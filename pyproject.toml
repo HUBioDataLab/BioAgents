@@ -311,12 +311,18 @@ forbidden_modules = ["bioagents.core", "bioagents.server", "bioagents.benchmarks
 
 [tool.mutmut]
 source_paths = ["bioagents", "biokit"]
+also_copy = ["docker", "frontend", "use_cases", "pyproject.toml"]
 only_mutate = ["bioagents/core/*.py"]
 do_not_mutate = ["**/__init__.py"]
 pytest_add_cli_args = [
     "--no-cov",
     "-p",
     "no:randomly",
+    # mutmut trampolines rewrite biokit signatures and duplicate mutated function
+    # bodies on disk, tripping these two static source/signature snapshot tests
+    # (both are still enforced on every normal pytest run).
+    "-k",
+    "not test_the_checked_in_reference_matches_the_live_library and not test_a_browser_run_does_not_get_the_benchmark_s_patience",
 ]
 pytest_add_cli_args_test_selection = [
     "tests/test_core_agent.py",

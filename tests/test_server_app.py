@@ -689,3 +689,47 @@ def test_websocket_runs_and_crashes_are_recorded_in_the_admin_panel(
     assert store.run_events(runs["succeed"]["id"])  # structural events recorded
     assert runs["crash"]["status"] == "crashed"
     assert "ws boom" in (store.run_detail(runs["crash"]["id"]) or {})["error"]
+
+
+def test_settle_logs_task_exception_and_tolerates_none(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A background websocket run whose client disconnected must log, not crash the handler."""
+    import asyncio
+    import logging
+
+    async def _run() -> None:
+        await app_module._settle(None)
+
+        async def _boom() -> None:
+            raise RuntimeError("client gone")
+
+        task = asyncio.create_task(_boom())
+        with caplog.at_level(logging.ERROR, logger="bioagents.server.app"):
+            await app_module._settle(task)
+
+    asyncio.run(_run())
+    assert any("a run's frames could not all be delivered" in msg for msg in caplog.messages)
+
+
+def test_server_main_uses_maintained_websockets_sansio_protocol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """uvicorn must be told WS_PROTOCOL='websockets-sansio', never deprecated websockets.legacy."""
+    from bioagents.server import __main__ as server_main
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(server_main, "load_env_and_log", lambda: None)
+    monkeypatch.setattr(server_main, "create_app", lambda **kw: ("app", kw))
+    monkeypatch.setattr(
+        server_main.uvicorn, "run", lambda app, **kw: captured.update({"app": app, **kw})
+    )
+
+    assert (
+        server_main.main(["--host", "127.0.0.1", "--port", "9001", "--log-level", "warning"]) == 0
+    )
+    assert server_main.WS_PROTOCOL == "websockets-sansio"
+    assert captured["ws"] == "websockets-sansio"
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 9001
+    assert captured["log_level"] == "warning"

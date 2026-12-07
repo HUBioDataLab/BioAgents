@@ -630,3 +630,5 @@ def test_active_inhibitors_skips_records_missing_id_or_value(
     assert len(actives) == 1
     assert actives[0]["molecule_chembl_id"] == "CHEMBL_OK"
     assert actives[0]["pref_name"] == "Ethanol"
+    # Default potency threshold (1000 nM) must be forwarded to the ChEMBL query.
+    assert chembl.calls[0][1]["standard_value__lte"] == 1000.0  # type: ignore[attr-defined]  # test double

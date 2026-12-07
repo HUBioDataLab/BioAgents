@@ -80,6 +80,14 @@ def test_a_run_recorded_before_cost_tracking_still_reads(tmp_path: Path) -> None
     assert row.cached_tokens == 0
 
 
+def test_a_run_json_without_results_key_yields_no_rows(tmp_path: Path) -> None:
+    """An incomplete run.json missing 'results' must not crash read_runs."""
+    directory = tmp_path / "empty_case"
+    directory.mkdir()
+    (directory / "run.json").write_text('{"run_id": "x"}', encoding="utf-8")
+    assert read_runs(tmp_path) == []
+
+
 # -- what the table may and may not claim --------------------------------
 
 
