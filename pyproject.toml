@@ -256,6 +256,8 @@ filterwarnings = [
     # fastapi.testclient re-exports starlette's, which warns at import about
     # its own transport. Nothing here can act on it.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+    # anyio's pytest plugin, on the last anyio that supports Python 3.12.
+    "ignore:_pytest.python.CallSpec2 has been renamed:pytest.PytestRemovedIn10Warning",
 ]
 
 [tool.coverage.run]
