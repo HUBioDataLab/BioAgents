@@ -98,6 +98,7 @@ dev = [
     "import-linter>=2.17",
     "pip-audit>=2.10.1",
     "diff-cover>=12.0.0",
+    "mutmut>=3.10.0",
 ]
 
 [tool.ruff]
@@ -304,3 +305,30 @@ name = "The in-container REPL depends on nothing of the host's"
 type = "forbidden"
 source_modules = ["bioagents.sandbox.repl.server", "bioagents.sandbox.repl.protocol"]
 forbidden_modules = ["bioagents.core", "bioagents.server", "bioagents.benchmarks", "biokit"]
+
+[tool.mutmut]
+source_paths = ["bioagents", "biokit"]
+only_mutate = ["bioagents/core/*.py"]
+do_not_mutate = ["**/__init__.py"]
+pytest_add_cli_args = [
+    "--no-cov",
+    "-p",
+    "no:randomly",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_core_agent.py",
+    "tests/test_core_blackboard.py",
+    "tests/test_core_dataflow.py",
+    "tests/test_core_env.py",
+    "tests/test_core_llm.py",
+    "tests/test_core_plan.py",
+    "tests/test_core_planner.py",
+    "tests/test_core_pricing.py",
+    "tests/test_core_reference.py",
+    "tests/test_core_required_files.py",
+    "tests/test_core_run.py",
+    "tests/test_core_scheduler.py",
+    "tests/test_core_timing.py",
+    "tests/test_core_toolbox_prompt.py",
+    "tests/test_core_verify.py",
+]
