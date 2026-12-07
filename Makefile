@@ -1,4 +1,4 @@
-.PHONY: help install dev format lint type-check arch security audit test test-cov policy check bench sandbox-image hooks clean all
+.PHONY: help install dev format lint type-check arch security audit test test-cov e2e mutation mutation-gate policy check bench sandbox-image hooks clean all
 
 help:  ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -30,17 +30,27 @@ audit:  ## Known vulnerabilities in the locked dependencies
 	uv export --frozen --all-groups --no-hashes --no-emit-project -o .audit-requirements.txt
 	uv run pip-audit -r .audit-requirements.txt --disable-pip --no-deps; status=$$?; rm -f .audit-requirements.txt; exit $$status
 
-test:  ## Run the test suite
+test:  ## Run the offline unit/integration suite
 	uv run pytest
 
 test-cov:  ## Run the suite and write an HTML coverage report
 	uv run pytest --cov-report=html
 
+E2E_IMAGE ?= bioagents-sandbox
+e2e:  ## Run all three E2E layers against E2E_IMAGE (needs Docker + Chromium)
+	BIOAGENTS_E2E_IMAGE=$(E2E_IMAGE) uv run pytest --rune2e tests/e2e --no-cov
+
+mutation:  ## Run full mutation testing over bioagents/core
+	uv run mutmut run
+
 BASE ?= origin/main
+mutation-gate:  ## Run PR mutation gate on lines changed vs BASE (85% threshold)
+	uv run python scripts/mutation_gate.py --base $(BASE) --threshold 85
+
 policy:  ## The PR policy against BASE (make policy BASE=origin/main TITLE="fix: ...")
 	uv run python scripts/ci/pr_policy.py --base $(BASE) $(if $(TITLE),--title "$(TITLE)",)
 
-check: lint type-check arch audit test  ## Everything CI's gate requires, except the image build
+check: lint type-check arch audit test  ## Everything CI's gate requires, except Docker E2E
 
 sandbox-image:  ## Build the image agents execute code in
 	docker build -f docker/coder.Dockerfile -t bioagents-sandbox .
@@ -52,7 +62,7 @@ hooks:  ## Install the pre-commit hooks
 	uv run pre-commit install
 
 clean:  ## Remove caches and coverage output
-	rm -rf .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov coverage.xml
+	rm -rf .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov coverage.xml mutants
 	find . -type d -name "__pycache__" -not -path "./.venv/*" -exec rm -rf {} +
 	find . -type f -name "*.pyc" -not -path "./.venv/*" -delete
 

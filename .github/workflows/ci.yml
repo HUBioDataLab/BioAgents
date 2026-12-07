@@ -4,6 +4,11 @@
 # when every job above it passed, so adding a job here is enough to make it
 # required, and no job can be skipped on the way to green by accident.
 #
+# Authorized maintainers (@mert-ergun) may apply the `admin:override` label on
+# a PR to force-pass non-test quality gates (lint, audit, coverage floor,
+# diff-cover, mypy, architecture contracts, mutation gate). Unit tests and E2E
+# tests are NEVER overridable — a failing test always blocks `gate`.
+#
 # Everything a job runs is also a `make` target, so a red job is reproducible
 # on a laptop with the same command (see DEVELOPMENT.md).
 name: CI
@@ -17,6 +22,8 @@ on:
 
 permissions:
   contents: read
+  issues: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -28,6 +35,27 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
+  check-override:
+    name: Check maintainer override
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      admin_override: ${{ steps.verify.outputs.admin_override }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Verifies via the GitHub issue-events API that `admin:override`, if
+      # present, was applied by @mert-ergun. Anyone else applying it is ignored.
+      - id: verify
+        name: Verify admin:override label actor
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          uv run --no-project --python 3.12 scripts/ci/pr_policy.py
+          --check-admin-override --maintainers mert-ergun
+
   lint:
     name: Lint and format
     runs-on: ubuntu-latest
@@ -46,12 +74,17 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-      # mypy needs the full environment and runs in the test job instead;
+      # mypy needs the full environment and runs in the tests job instead;
       # uv-sync-check is the lock check above.
-      - name: pre-commit (ruff, ruff-format, bandit, file hygiene)
+      - name: pre-commit (ruff, ruff-format, bandit, workflow lint, file hygiene)
         env:
           SKIP: mypy,uv-sync-check
         run: uvx --python 3.12 --from pre-commit==4.4.0 pre-commit run --all-files --show-diff-on-failure
+      - name: Frontend JS syntax check
+        run: |
+          for f in frontend/static/js/*.js; do
+            node --check "$f"
+          done
 
   audit:
     name: Dependency audit
@@ -70,14 +103,15 @@ jobs:
           uv export --all-groups --no-hashes --no-emit-project -o requirements.txt
           uvx pip-audit==2.10.1 -r requirements.txt --disable-pip --no-deps --progress-spinner off
 
-  test:
-    name: Types, architecture, tests, coverage
+  tests:
+    name: Tests, types, coverage, mutation
+    needs: [check-override]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # diff-cover compares against the base branch
+          fetch-depth: 0 # diff-cover and mutation_gate compare against the base branch
 
       # The CUDA torch wheels are unpacked twice during `uv sync` (cache and
       # venv), which overflows the ~14 GB free on a stock runner. Drop the
@@ -96,33 +130,51 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups
 
-      - name: mypy (strict)
-        run: uv run mypy
-
-      - name: Architecture contracts
-        run: uv run lint-imports
-
-      # Offline by default: tests needing a container, a model or the network
-      # are gated behind --runintegration, --runlive, --runslow and --rune2e.
-      # Coverage fails below the floor in pyproject.toml.
-      - name: Tests (random order, no network, branch coverage floor)
-        run: uv run pytest --cov-report=xml --junitxml=junit.xml
+      # Unit tests are NEVER overridable: any test failure fails this job.
+      # Coverage floor enforcement runs in the next step so admin:override can
+      # relax the floor without ever bypassing a failing test.
+      - name: Unit tests (random order 1, no network)
+        run: uv run pytest --cov-report=xml --junitxml=junit.xml --cov-fail-under=0
 
       # A second, independently shuffled pass. A test that passes only after
-      # some other test has run fails one of the two.
-      - name: Tests again, in another order
+      # some other test has run fails one of the two. Never overridable.
+      - name: Unit tests (random order 2)
         run: uv run pytest --no-cov -q
+
+      - name: Branch coverage floor (pyproject.toml)
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run coverage report
 
       # The floor guards the whole; this guards the change. New and modified
       # lines need 90% coverage whatever the total is.
       - name: Coverage of the lines this PR changes
         if: github.event_name == 'pull_request'
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
         run: |
           uv run diff-cover coverage.xml \
             --compare-branch=origin/${{ github.base_ref }} \
             --fail-under=90 \
             --markdown-report=diff-cover.md
           cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: mypy (strict)
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run mypy
+
+      - name: Architecture contracts
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: uv run lint-imports
+
+      # Mutates only lines added or modified in bioagents/ and biokit/ on this
+      # PR, requiring >=85% kill rate per changed file.
+      - name: Mutation testing on changed lines
+        if: github.event_name == 'pull_request'
+        continue-on-error: ${{ needs.check-override.outputs.admin_override == 'true' }}
+        run: >-
+          uv run python scripts/mutation_gate.py
+          --base origin/${{ github.base_ref }}
+          --threshold 85
+          --max-children 2
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -134,8 +186,8 @@ jobs:
             diff-cover.md
           if-no-files-found: ignore
 
-  sandbox-image:
-    name: Sandbox image builds
+  e2e:
+    name: Sandbox image and E2E tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -146,30 +198,67 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
             /usr/local/share/powershell /usr/share/swift
           sudo docker image prune --all --force
+          df -h /
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Drop the wheel cache right after sync so the ~15 GB sandbox image fits
+      # comfortably alongside .venv on the runner.
+      - name: Install Python dependencies and Playwright Chromium
+        run: |
+          uv sync --all-groups
+          uv cache clean
+          uv run playwright install --with-deps chromium
+          df -h /
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # This is the image agents execute code in. If it stops building, every
-      # run stops working, so it is built on every change. The build itself
-      # checks that biokit imports and matches the checked-in API reference.
-      - name: Build the sandbox image
+      # Build the real sandbox image agents execute code in and load it into
+      # the local Docker daemon for the E2E suite below.
+      - name: Build and load sandbox image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/coder.Dockerfile
+          load: true
           push: false
           tags: bioagents-sandbox:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bioagents/e2e-cdn
+          key: e2e-cdn-${{ runner.os }}-v1
+
+      # Runs all three E2E layers (Docker pipeline, live uvicorn/WebSocket
+      # server, Playwright Chromium browser). Never overridable.
+      - name: End-to-end tests (Docker sandbox, live server, browser)
+        env:
+          BIOAGENTS_E2E_IMAGE: bioagents-sandbox:ci
+        run: >-
+          BIOAGENTS_E2E_CDN_CACHE="$HOME/.cache/bioagents/e2e-cdn"
+          uv run pytest --rune2e tests/e2e --no-cov
+
   gate:
     name: gate
     if: always()
-    needs: [lint, audit, test, sandbox-image]
+    needs: [check-override, lint, audit, tests, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every required job passed
+      - name: Verify merge gate
         env:
           RESULTS: ${{ toJSON(needs) }}
+          ADMIN_OVERRIDE: ${{ needs.check-override.outputs.admin_override }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Tests (unit + E2E) are ALWAYS mandatory, even under admin:override.
+          echo "$RESULTS" | jq -e '.tests.result == "success" and .e2e.result == "success"' > /dev/null
+          if [ "$ADMIN_OVERRIDE" = "true" ]; then
+            echo "::warning::Verified admin:override active (@mert-ergun): non-test gate failures overridden; unit and E2E tests passed."
+            echo "## CI Gate" >> "$GITHUB_STEP_SUMMARY"
+            echo "- :warning: **admin:override** verified for \`@mert-ergun\`: non-test checks overridden; unit and E2E tests passed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
