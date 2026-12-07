@@ -293,3 +293,7 @@ bioagents/tools/custom_tools/.registry.json*.tmp
 runs/
 runs_v1_baseline/
 .biokit_cache/
+
+# Reviewer bundles exported by scripts/export_run.py (large, regenerable)
+review-bundle/
+review-bundle.tar.gz

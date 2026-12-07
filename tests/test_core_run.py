@@ -392,3 +392,68 @@ def test_a_steer_given_before_the_run_reaches_the_agent(
     # Assert — it lands in the agent's prompt, not just in the record.
     agent_prompt = next(msgs for model, msgs in chat.calls if "final_answer" in msgs[0].content)
     assert "Use the 2024 release." in "\n".join(m.content for m in agent_prompt)
+
+
+class TestARunSomeoneIsWatching:
+    """Budgets tuned on a batch benchmark were handed to a browser.
+
+    The seven-task benchmark gives a run an hour and a node 900s, because
+    one of its cases legitimately co-folds a protein for twenty minutes.
+    The web server built its RunConfig with workspace and image only, so
+    every one of those numbers came along: "analyse human p53" took 15.2
+    minutes, of which the sandbox was idle for 11, and the attempt before
+    it spent 27 minutes failing the same node twice at full length.
+
+    The numbers are not wrong, they are for a different thing. A person
+    watching a browser will not wait a quarter of an hour to find out
+    that a request was too big, and would rather be told in two minutes.
+
+    Lowering the run budget is enough on its own: the planner already
+    refuses a plan whose critical path outlasts the run, so a smaller
+    budget propagates into smaller nodes without anything else changing.
+    """
+
+    def test_an_interactive_run_is_far_shorter_than_a_batch_one(self) -> None:
+        from bioagents.core.run import RunConfig
+
+        interactive = RunConfig.interactive()
+
+        assert interactive.budget_sec < RunConfig().budget_sec / 4
+
+    def test_it_allows_fewer_cells_per_node(self) -> None:
+        from bioagents.core.run import RunConfig
+
+        assert RunConfig.interactive().max_steps < RunConfig().max_steps
+
+    def test_the_batch_default_is_untouched(self) -> None:
+        # The benchmark must keep the budget it was measured with.
+        from bioagents.core.run import DEFAULT_RUN_BUDGET_SEC, RunConfig
+
+        assert RunConfig().budget_sec == DEFAULT_RUN_BUDGET_SEC
+
+    def test_the_wait_is_configurable_because_it_is_a_matter_of_taste(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from bioagents.core import run as run_module
+
+        monkeypatch.setenv("BIOAGENTS_INTERACTIVE_BUDGET_SEC", "120")
+
+        assert run_module.RunConfig.interactive().budget_sec == 120.0
+
+    def test_a_nonsense_budget_is_refused_rather_than_silently_ignored(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from bioagents.core import run as run_module
+
+        monkeypatch.setenv("BIOAGENTS_INTERACTIVE_BUDGET_SEC", "not-a-number")
+
+        with pytest.raises(ValueError, match="BIOAGENTS_INTERACTIVE_BUDGET_SEC"):
+            run_module.RunConfig.interactive()
+
+    def test_workspace_and_image_still_come_from_the_caller(self, tmp_path: Path) -> None:
+        from bioagents.core.run import RunConfig
+
+        config = RunConfig.interactive(workspace=tmp_path, image="some-image")
+
+        assert config.workspace == tmp_path
+        assert config.image == "some-image"

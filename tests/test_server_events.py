@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from bioagents.server.events import CLIENT_VOCABULARY, EventTranslator
+from bioagents.server.events import CLIENT_VOCABULARY, EventTranslator, structured
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -134,10 +134,14 @@ def test_a_finished_node_reports_what_it_found() -> None:
     # Act
     frames = translator.feed("node_finished", {"node_id": "dock", "detail": "best -9.4"})
 
-    # Assert
-    assert _types(frames) == ["message"]
-    assert frames[0]["content"] == "best -9.4"
-    assert frames[0]["agent"] == "docking"
+    # Assert: the status frame first, so the node stops looking busy, then
+    # what it found.
+    assert _types(frames) == ["node_status", "message"]
+    assert frames[0]["state"] == "done"
+    assert frames[1]["content"] == "best -9.4"
+    assert frames[1]["agent"] == "docking"
+    # Prose stays prose: there is nothing to lay out as a table.
+    assert "result" not in frames[1]
 
 
 def test_a_failed_node_becomes_an_error_naming_the_node() -> None:
@@ -149,9 +153,10 @@ def test_a_failed_node_becomes_an_error_naming_the_node() -> None:
     frames = translator.feed("node_failed", {"node_id": "dock", "detail": "crashed"})
 
     # Assert
-    assert _types(frames) == ["error"]
-    assert "dock" in frames[0]["message"]
-    assert "crashed" in frames[0]["message"]
+    assert _types(frames) == ["node_status", "error"]
+    assert frames[0]["state"] == "failed"
+    assert "dock" in frames[1]["message"]
+    assert "crashed" in frames[1]["message"]
 
 
 def test_a_skipped_node_is_logged_with_its_cause() -> None:
@@ -210,13 +215,25 @@ def test_code_and_its_output_build_one_step() -> None:
     assert step == {"step": 1, "thought": "I will build a box.", "code": "dock()", "output": "-9.4"}
 
 
-def test_a_thought_alone_does_not_redraw_the_panel() -> None:
-    # The panel is per-step; a thought with no code yet is not a step.
+def test_a_thought_alone_does_not_redraw_the_code_panel() -> None:
+    # The panel is per-step; a thought with no code yet is not a step. But it
+    # is reasoning, and reasoning you only see once the cell finished is not
+    # something you can watch.
     translator = EventTranslator()
     translator.feed("node_started", {"node_id": "dock", "role": "docking", "goal": "g"})
 
-    # Act / Assert
-    assert translator.feed("thought", {"node_id": "dock", "text": "thinking"}) == []
+    # Act
+    frames = translator.feed("thought", {"node_id": "dock", "text": "thinking"})
+
+    # Assert
+    assert _types(frames) == ["reasoning"]
+    assert frames[0]["text"] == "thinking"
+    assert frames[0]["agent"] == "docking"
+
+
+def test_an_empty_thought_says_nothing() -> None:
+    translator = EventTranslator()
+    assert translator.feed("thought", {"node_id": "dock", "text": "  "}) == []
 
 
 def test_each_step_is_kept_so_the_panel_shows_the_whole_node() -> None:
@@ -313,3 +330,89 @@ def test_every_role_the_scheduler_can_run_has_a_panel_in_the_client() -> None:
     assert known <= set(ALL_ROLES), (
         f"panel for a role that does not exist: {sorted(known - set(ALL_ROLES))}"
     )
+
+
+class TestAResultThatIsDataArrivesAsData:
+    """Agents end with ``final_answer({...})`` and the browser got ``str()``.
+
+    So a node's actual findings reached the user as a paragraph of
+    ``{'file': '/workspace/p53_alphafold.pdb', 'size_bytes': 254339, ...}``,
+    which is a table that has been destroyed rather than rendered.
+    """
+
+    def test_a_dict_result_is_parsed_for_the_client(self) -> None:
+        # Arrange
+        translator = EventTranslator()
+        translator.feed("node_started", {"node_id": "fetch", "role": "retrieval", "goal": "g"})
+        detail = "{'file': '/workspace/p53.pdb', 'size_bytes': 254339, 'residues': 393}"
+
+        # Act
+        frames = translator.feed("node_finished", {"node_id": "fetch", "detail": detail})
+
+        # Assert
+        result = frames[1]["result"]
+        assert result == {"file": "/workspace/p53.pdb", "size_bytes": 254339, "residues": 393}
+        # The text is kept too: the client decides, not the server.
+        assert frames[1]["content"] == detail
+
+    def test_prose_is_left_alone(self) -> None:
+        assert structured("The best pose scores -9.4 kcal/mol.") is None
+
+    def test_a_result_that_does_not_parse_is_not_guessed_at(self) -> None:
+        assert structured("{this is not a literal}") is None
+
+    def test_nothing_in_a_result_is_executed(self) -> None:
+        # literal_eval only: a model's output reaches this function, so a
+        # call in it must be a parse failure and never a call.
+        assert structured("{'x': __import__('os').system('true')}") is None
+
+
+class TestWhetherANodeLooksAlive:
+    """A node waiting on the model and a node that has died looked the same.
+
+    The run that prompted this sat 11.6 minutes at 0.01% CPU, and the only
+    way to tell which it was came from outside the application.
+    """
+
+    def test_asking_the_model_says_so(self) -> None:
+        # Arrange
+        translator = EventTranslator()
+        translator.feed("node_started", {"node_id": "an", "role": "coder", "goal": "g"})
+
+        # Act
+        frames = translator.feed("waiting", {"node_id": "an", "step": 2, "model": "m"})
+
+        # Assert
+        assert _types(frames) == ["node_status"]
+        assert frames[0]["state"] == "thinking"
+        assert frames[0]["step"] == 2
+
+    def test_the_answer_reports_how_long_it_took(self) -> None:
+        # Arrange
+        translator = EventTranslator()
+        translator.feed("node_started", {"node_id": "an", "role": "coder", "goal": "g"})
+
+        # Act
+        frames = translator.feed("waited", {"node_id": "an", "step": 2, "elapsed_sec": 94.2})
+
+        # Assert
+        assert frames[0]["state"] == "running"
+        assert frames[0]["elapsed_sec"] == 94.2
+
+
+def test_a_code_panel_names_the_node_it_belongs_to() -> None:
+    # Two nodes can share a role. The client keyed panels by agent name, so
+    # parallel siblings overwrote each other and the panel showed whichever
+    # spoke last.
+    translator = EventTranslator()
+    translator.feed("node_started", {"node_id": "left", "role": "coder", "goal": "g"})
+    translator.feed("node_started", {"node_id": "right", "role": "coder", "goal": "g"})
+
+    # Act
+    left = translator.feed("code", {"node_id": "left", "step": 1, "code": "a = 1"})
+    right = translator.feed("code", {"node_id": "right", "step": 1, "code": "b = 2"})
+
+    # Assert
+    assert left[0]["node_id"] == "left"
+    assert right[0]["node_id"] == "right"
+    assert left[0]["agent"] == right[0]["agent"] == "coder"

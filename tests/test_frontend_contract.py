@@ -55,3 +55,43 @@ def test_the_browser_never_carries_an_api_key(source: str) -> None:
 def test_no_blocking_browser_alert(source: str) -> None:
     """`alert()` is the one panel Escape cannot close, and it blocks the page."""
     assert not re.search(r"(?<![.\w])alert\(", source)
+
+
+# -- stylesheets --------------------------------------------------------
+
+INDEX_HTML = APP_JS.parents[2] / "index.html"
+RENDER_JS = APP_JS.parent / "render.js"
+
+#: Every class render.js puts on a span, which is nothing without a rule.
+_TOKEN_CLASS = re.compile(r'class="(tok-[a-z]+)"')
+
+
+def _linked_css() -> str:
+    """The text of every stylesheet index.html actually loads."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    hrefs = re.findall(r'<link[^>]+href="(static/css/[^"]+)"', html)
+    root = INDEX_HTML.parent
+    return "\n".join((root / href).read_text(encoding="utf-8") for href in hrefs)
+
+
+def test_the_highlighter_s_classes_are_styled_by_a_stylesheet_that_loads() -> None:
+    """A rule in an unlinked file is not a rule.
+
+    `static/css/main.css` is loaded by nothing: the page's own styles live
+    in an inline block and in the sheets linked beside it. Highlighting
+    added to main.css therefore did nothing at all, and looked right in the
+    diff while the panel stayed one flat colour.
+    """
+    linked = _linked_css()
+    emitted = set(_TOKEN_CLASS.findall(RENDER_JS.read_text(encoding="utf-8")))
+    assert emitted, "render.js no longer emits token classes"
+    for token in sorted(emitted):
+        assert f".{token}" in linked, f"{token} is emitted but styled by no loaded stylesheet"
+
+
+def test_the_client_loads_render_js_before_it_is_used() -> None:
+    # app.js calls into render.js while handling the first frame, and both
+    # are plain scripts sharing one global scope, so the order is load-
+    # bearing rather than cosmetic.
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert html.index("static/js/render.js") < html.index("static/js/app.js")

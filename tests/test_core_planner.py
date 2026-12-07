@@ -26,6 +26,7 @@ from bioagents.core.planner import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
 
 class StubChat:
@@ -593,3 +594,104 @@ class TestAPlanMustFitTheRunItIsFor:
 
         assert len(graph.nodes) == 3
         assert len(chat.seen) == 1
+
+
+class TestTheFallbackPlanRespectsTheRun:
+    """The planner's last resort ignored the budget it was planning for.
+
+    After three refused plans ``plan_run`` gives up and runs a single
+    node, which is the right shape for a task that needs no
+    decomposition. But ``single_node_plan`` carries its own 1800s default,
+    so the escape hatch from "this plan does not fit the run" was a node
+    six times longer than an interactive run is allowed to be -- the
+    shape that already cost a browser request 27 minutes.
+    """
+
+    def test_a_fallback_node_fits_the_run_it_is_for(self) -> None:
+        chat = StubChat(*(["not json at all"] * 4))
+
+        graph = plan_run(chat, "do something", budget_sec=300.0)
+
+        assert len(graph.nodes) == 1
+        assert graph.nodes[0].budget_sec <= 300.0
+
+    def test_without_a_budget_the_fallback_keeps_its_own_default(self) -> None:
+        from bioagents.core.plan import single_node_plan
+
+        chat = StubChat(*(["not json at all"] * 4))
+
+        graph = plan_run(chat, "do something")
+
+        assert graph.nodes[0].budget_sec == single_node_plan("x").nodes[0].budget_sec
+
+
+class TestTheAnswerCanQuoteItsOwnNumbers:
+    """A fact is clipped at 2,000 characters, and a table of results is not.
+
+    So the node that computed 53 KB of physicochemical properties handed the
+    synthesizer a stump, and the write-up said the values were "in files"
+    rather than stating them — which, to someone who asked what the values
+    are, is not an answer. The synthesizer is read-only and runs last, so it
+    is the one place where the bytes may travel with the reference.
+    """
+
+    def test_a_small_result_file_is_quoted_to_the_synthesizer(self, tmp_path: Path) -> None:
+        # Arrange
+        (tmp_path / "props.json").write_text('{"molecular_weight": 43653.2, "pI": 6.33}')
+        board = Blackboard()
+        node = Node(id="biochem", role="coder", goal="properties")
+        board.record(node, "Computed the properties; full table in props.json")
+        board.record_artifact(node, tmp_path / "props.json", workspace=tmp_path)
+        chat = StubChat("The molecular weight is 43,653.2 Da.")
+
+        # Act
+        synthesize(chat, "what is p53's molecular weight?", board, workspace=tmp_path)
+
+        # Assert
+        prompt = chat.seen[0][1].content
+        assert "43653.2" in prompt
+        assert "6.33" in prompt
+
+    def test_a_structure_file_is_not_pasted_into_the_prompt(self, tmp_path: Path) -> None:
+        # Arrange: a PDB holds no quotable number and would swamp the budget.
+        (tmp_path / "fold.pdb").write_text("ATOM   1  N   MET A   1      12.345\n" * 500)
+        board = Blackboard()
+        node = Node(id="fetch", role="structure", goal="fetch")
+        board.record(node, "Downloaded the model")
+        board.record_artifact(node, tmp_path / "fold.pdb", workspace=tmp_path)
+        chat = StubChat("Downloaded.")
+
+        # Act
+        synthesize(chat, "fetch it", board, workspace=tmp_path)
+
+        # Assert
+        assert "ATOM" not in chat.seen[0][1].content
+
+    def test_without_a_workspace_nothing_is_read(self) -> None:
+        # Arrange: the old signature must keep working, and keep its promise.
+        chat = StubChat("fine")
+
+        # Act
+        synthesize(chat, "task", _board())
+
+        # Assert
+        assert "Contents of" not in chat.seen[0][1].content
+
+    def test_a_file_outside_the_workspace_is_not_quoted(self, tmp_path: Path) -> None:
+        # Arrange: record_artifact keeps an absolute path when the file was
+        # not under the workspace, and that path must not be followed.
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / "other.json").write_text('{"secret": "not for the prompt"}')
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        board = Blackboard()
+        node = Node(id="n", role="coder", goal="g")
+        board.record_artifact(node, outside / "other.json", workspace=workspace)
+        chat = StubChat("fine")
+
+        # Act
+        synthesize(chat, "task", board, workspace=workspace)
+
+        # Assert
+        assert "not for the prompt" not in chat.seen[0][1].content

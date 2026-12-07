@@ -85,6 +85,11 @@ const state = {
     messages: [],
     artifacts: [],
     codeSteps: [],
+    // Panels keyed by node, because two nodes can share a role and the
+    // old per-agent key let parallel siblings overwrite each other.
+    codePanels: {},
+    nodeStatus: {},
+    codeTabShown: false,
     currentAgent: null,
     agentProgress: {},
     nglStage: null,
@@ -175,6 +180,7 @@ function initializeApp() {
 
     // Initialize all components
     initInputHandlers();
+    startStatusClock();
     initExampleChips();
     initTabSwitcher();
     initSidebarNavigation();
@@ -245,6 +251,9 @@ async function startNewSession() {
     state.messages = [];
     state.artifacts = [];  // Clear artifacts for new session
     state.codeSteps = [];
+    state.codePanels = {};
+    state.nodeStatus = {};
+    state.codeTabShown = false;
     state.currentAgent = null;
     state.currentPdbContent = null;  // Clear loaded structure
 
@@ -283,6 +292,8 @@ function loadSession(sessionId) {
     state.messages = session.messages || [];
     state.artifacts = session.artifacts || [];
     state.codeSteps = session.codeSteps || [];
+    state.codePanels = session.codePanels || {};
+    state.nodeStatus = {};
 
     elements.projectTitle.textContent = session.title;
 
@@ -290,7 +301,7 @@ function loadSession(sessionId) {
     renderAllMessages();
 
     renderArtifacts();
-    renderCodeExecution(state.codeSteps, state.currentAgent);
+    renderCodePanels();
     renderRecentSessions();
 
     showToast('Session loaded', 'success');
@@ -303,6 +314,7 @@ function saveCurrentSession() {
         session.messages = state.messages;
         session.artifacts = state.artifacts;
         session.codeSteps = state.codeSteps;
+        session.codePanels = state.codePanels;
 
         // Update title from first user message
         if (state.messages.length > 0) {
@@ -435,7 +447,13 @@ function handleMessage(data) {
             setActiveAgent(data.agent, data.progress);
             break;
         case 'message':
-            addAssistantMessage(data.content, data.agent);
+            addAssistantMessage(data.content, data.agent, data.result);
+            break;
+        case 'reasoning':
+            addReasoning(data);
+            break;
+        case 'node_status':
+            updateNodeStatus(data);
             break;
         case 'artifact':
             addArtifact(data.artifact);
@@ -450,7 +468,7 @@ function handleMessage(data) {
             logTerminal(data.message);
             break;
         case 'code_execution':
-            renderCodeExecution(data.steps, data.agent);
+            recordCodePanel(data);
             break;
         case 'steering_received':
             updateSteeringBannerStatus(data.content);
@@ -458,12 +476,75 @@ function handleMessage(data) {
     }
 }
 
-function renderCodeExecution(steps, agentId) {
-    state.codeSteps = steps; // Save to state
+/*
+ * The code panel.
+ *
+ * It used to take one agent's steps and write them over the whole list, so
+ * two nodes running in parallel each erased the other and the panel showed
+ * whichever had spoken most recently. Panels are now kept per node and all
+ * of them are rendered.
+ */
+function recordCodePanel(frame) {
+    const nodeId = frame.node_id || frame.agent || 'node';
+    state.codePanels = state.codePanels || {};
+    state.codePanels[nodeId] = {
+        nodeId,
+        agent: frame.agent,
+        steps: frame.steps || [],
+    };
+    state.codeSteps = frame.steps || [];
+    renderCodePanels();
+}
+
+/*
+ * Cells, by node and step, so the expand button has the source to show
+ * without round-tripping it through the DOM it already rendered.
+ */
+const codeByToken = new Map();
+
+/* A cell at full width. The panel it lives in is 250px wide; cells are not. */
+function openCodeModal(token) {
+    const code = codeByToken.get(token);
+    if (!code) return;
+
+    const modal = document.createElement('div');
+    modal.className = 'modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-sm p-4';
+    modal.innerHTML = `
+        <div class="code-modal bg-surface-dark border border-border-subtle-inv rounded-xl w-full max-w-5xl max-h-[85vh] flex flex-col shadow-2xl">
+            <div class="flex items-center gap-3 px-4 py-3 border-b border-border-subtle-inv">
+                <span class="material-symbols-outlined text-[16px] text-primary">code</span>
+                <span class="text-xs font-bold text-text-theme">${escapeHtml(token)}</span>
+                <div class="flex-1"></div>
+                <button class="copy-code text-[10px] px-2 py-1 rounded border border-border-subtle-inv text-text-muted hover:text-text-theme">Copy</button>
+                <button class="close-modal text-text-muted hover:text-text-theme" aria-label="Close">
+                    <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+            </div>
+            <div class="overflow-auto p-4 font-mono">
+                <pre><code class="language-python">${highlightPython(code)}</code></pre>
+            </div>
+        </div>
+    `;
+    modal.addEventListener('click', (event) => {
+        if (event.target === modal || event.target.closest('.close-modal')) modal.remove();
+    });
+    modal.querySelector('.copy-code')?.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(code);
+            showToast('Code copied', 'success');
+        } catch {
+            showToast('Could not copy', 'error');
+        }
+    });
+    document.body.appendChild(modal);
+}
+
+function renderCodePanels() {
     const list = document.getElementById('codeExecutionList');
     if (!list) return;
 
-    if (!steps || steps.length === 0) {
+    const panels = Object.values(state.codePanels || {});
+    if (panels.length === 0) {
         list.innerHTML = `
             <div class="text-center py-6 text-text-subtle text-xs">
                 <span class="material-symbols-outlined text-2xl text-border-dark mb-2 block">terminal</span>
@@ -473,29 +554,62 @@ function renderCodeExecution(steps, agentId) {
         return;
     }
 
-    const agent = AGENTS[agentId] || { ...UNKNOWN_AGENT, label: agentId || UNKNOWN_AGENT.label };
-    const colorClass = getColorClass(agent.color);
+    codeByToken.clear();
+    list.innerHTML = panels.map(renderOnePanel).join('');
+    list.querySelectorAll('[data-code-token]').forEach(button => {
+        button.addEventListener('click', () => openCodeModal(button.dataset.codeToken));
+    });
 
-    const html = steps.map(step => {
+    // The tab is switched to once, when the first cell arrives. It used to
+    // be clicked on every frame, which pulled the tab back from under
+    // anyone who had gone to look at the artifacts.
+    if (!state.codeTabShown) {
+        state.codeTabShown = true;
+        document.querySelector('.tab-btn[data-tab="code"]')?.click();
+    }
+}
+
+function renderOnePanel(panel) {
+    const agent = AGENTS[panel.agent] || { ...UNKNOWN_AGENT, label: panel.agent || UNKNOWN_AGENT.label };
+    const colorClass = getColorClass(agent.color);
+    const status = (state.nodeStatus || {})[panel.nodeId];
+
+    const header = `
+        <div class="flex items-center gap-2 px-1 pb-2 pt-1 sticky top-0 bg-surface-darker/95 backdrop-blur z-10">
+            <span class="text-[10px] font-bold ${colorClass.bg} ${colorClass.text} px-2 py-0.5 rounded border ${colorClass.border}">
+                ${escapeHtml(agent.label.toUpperCase())}</span>
+            <span class="text-[10px] font-mono text-text-muted">${escapeHtml(panel.nodeId)}</span>
+            ${renderStatusPill(status, panel.nodeId)}
+        </div>
+    `;
+
+    const steps = (panel.steps || []).map(step => {
         let contentHtml = '';
 
         if (step.thought) {
             contentHtml += `
                 <div class="mb-3">
                     <p class="text-[9px] font-bold text-text-muted uppercase tracking-widest mb-1.5">Reasoning</p>
-                    <div class="bg-surface-dark/50 rounded-lg p-3 border border-border-subtle-inv text-xs text-text-theme italic leading-relaxed">
-                        ${escapeHtml(step.thought)}
-                    </div>
+                    <div class="bg-surface-dark/50 rounded-lg p-3 border border-border-subtle-inv text-xs text-text-theme leading-relaxed whitespace-pre-wrap">${escapeHtml(step.thought)}</div>
                 </div>
             `;
         }
 
         if (step.code) {
+            // The code is kept on the element rather than in the handler so
+            // that expanding it cannot re-escape or re-highlight a string
+            // that has already been through both.
+            const token = `${panel.nodeId}:${step.step}`;
+            codeByToken.set(token, step.code);
             contentHtml += `
                 <div class="mb-3">
                     <p class="text-[9px] font-bold text-text-muted uppercase tracking-widest mb-1.5">Generated Code</p>
-                    <div class="bg-overlay rounded-lg p-3 border border-border-subtle-inv font-mono text-[11px] text-amber-200/90 overflow-x-auto">
-                        <pre><code>${escapeHtml(step.code)}</code></pre>
+                    <div class="code-block bg-overlay rounded-lg p-3 border border-border-subtle-inv font-mono text-[11px]">
+                        <button class="code-expand text-text-muted hover:text-primary bg-surface-dark/90 rounded px-1 py-0.5 border border-border-subtle-inv"
+                                data-code-token="${escapeHtml(token)}" title="Open full width" aria-label="Open code full width">
+                            <span class="material-symbols-outlined text-[13px] align-middle">open_in_full</span>
+                        </button>
+                        <pre><code class="language-python">${highlightPython(step.code)}</code></pre>
                     </div>
                 </div>
             `;
@@ -505,48 +619,136 @@ function renderCodeExecution(steps, agentId) {
             contentHtml += `
                 <div class="mb-3">
                     <p class="text-[9px] font-bold text-text-muted uppercase tracking-widest mb-1.5">Standard Output</p>
-                    <div class="bg-surface-darker/80 rounded-lg p-3 border border-border-subtle-inv font-mono text-[11px] text-emerald-400/90 overflow-x-auto whitespace-pre">
-                        <code>${escapeHtml(step.output)}</code>
-                    </div>
-                </div>
-            `;
-        }
-
-        if (step.logs && step.logs.length > 50) { // Only show significant logs
-            contentHtml += `
-                <div>
-                    <p class="text-[9px] font-bold text-text-muted uppercase tracking-widest mb-1.5">Execution Logs</p>
-                    <div class="bg-slate-950/50 rounded-lg p-3 border border-border-subtle-inv font-mono text-[10px] text-text-muted overflow-x-auto whitespace-pre">
-                        <code>${escapeHtml(step.logs)}</code>
-                    </div>
+                    <div class="bg-surface-darker/80 rounded-lg p-3 border border-border-subtle-inv font-mono text-[11px] text-emerald-400/90 overflow-x-auto whitespace-pre-wrap break-words">${escapeHtml(step.output)}</div>
                 </div>
             `;
         }
 
         return `
-            <div class="p-4 rounded-xl bg-surface-dark border border-border-subtle-inv animate-fadeIn">
+            <div class="p-4 rounded-xl bg-surface-dark border border-border-subtle-inv animate-fadeIn mb-2">
                 <div class="flex items-center gap-2 mb-3">
                     <div class="h-6 w-6 rounded-full ${colorClass.bg} flex items-center justify-center border ${colorClass.border}">
                         <span class="text-[10px] font-bold ${colorClass.text}">${step.step}</span>
                     </div>
-                    <span class="text-[11px] font-bold text-text-theme uppercase tracking-tight">Step ${step.step} — ${agent.label}</span>
+                    <span class="text-[11px] font-bold text-text-theme uppercase tracking-tight">Step ${step.step}</span>
                 </div>
                 ${contentHtml}
             </div>
         `;
     }).join('');
 
-    list.innerHTML = html;
+    return `<div class="mb-5">${header}${steps}</div>`;
+}
 
-    // Switch to Code tab automatically when code is executed
-    const codeTabBtn = document.querySelector('.tab-btn[data-tab="code"]');
-    if (codeTabBtn) codeTabBtn.click();
+function renderStatusPill(status, nodeId) {
+    if (!status) return '';
+    if (status.state === 'thinking') {
+        // The clock inside is ticked in place by startStatusClock; the panel
+        // itself is not redrawn, because redrawing it once a second would
+        // throw away the reader's scroll position and their text selection.
+        return `<span class="status-pill thinking text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            <span class="dot"></span>thinking <span class="thinking-clock" data-node="${escapeHtml(nodeId)}">${escapeHtml(thinkingFor(status))}</span></span>`;
+    }
+    if (status.state === 'running') {
+        return `<span class="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">running</span>`;
+    }
+    if (status.state === 'done') {
+        return `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">done</span>`;
+    }
+    if (status.state === 'failed') {
+        return `<span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">failed</span>`;
+    }
+    return '';
+}
+
+/*
+ * Whether a node is alive.
+ *
+ * A node waiting on the model and a node whose interpreter has died look
+ * identical from here: both are silent. The runtime now says which, and
+ * this keeps a clock on the wait so a stall is visible as it happens
+ * rather than inferred afterwards from a container's CPU.
+ */
+function updateNodeStatus(frame) {
+    const nodeId = frame.node_id;
+    if (!nodeId) return;
+    state.nodeStatus = state.nodeStatus || {};
+    const previous = state.nodeStatus[nodeId] || {};
+    state.nodeStatus[nodeId] = {
+        state: frame.state,
+        step: frame.step ?? previous.step,
+        agent: frame.agent || previous.agent,
+        since: frame.state === 'thinking' ? Date.now() : null,
+        lastCall: frame.elapsed_sec ?? previous.lastCall,
+    };
+
+    if (frame.state === 'running' && frame.elapsed_sec != null) {
+        logTerminal(`${frame.agent || nodeId}: model replied in ${formatDuration(frame.elapsed_sec)}`);
+    }
+    renderNodeStatusStrip();
+    renderCodePanels();
+}
+
+/* The live strip: every node in the plan and what it is doing right now. */
+function renderNodeStatusStrip() {
+    const strip = document.getElementById('nodeStatusStrip');
+    if (!strip) return;
+    const entries = Object.entries(state.nodeStatus || {});
+    if (entries.length === 0) {
+        strip.innerHTML = '';
+        strip.classList.add('hidden');
+        return;
+    }
+    strip.classList.remove('hidden');
+    strip.innerHTML = entries.map(([nodeId, status]) => {
+        const agent = AGENTS[status.agent] || UNKNOWN_AGENT;
+        const colorClass = getColorClass(agent.color);
+        return `
+            <div class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface-dark border border-border-subtle-inv">
+                <span class="h-1.5 w-1.5 rounded-full ${status.state === 'thinking' ? 'bg-amber-400 animate-pulse' : status.state === 'done' ? 'bg-emerald-400' : status.state === 'failed' ? 'bg-rose-400' : 'bg-sky-400'}"></span>
+                <span class="text-[10px] font-mono ${colorClass.text}">${escapeHtml(nodeId)}</span>
+                ${status.step ? `<span class="text-[9px] text-text-muted">step ${escapeHtml(status.step)}</span>` : ''}
+            </div>
+        `;
+    }).join('');
+}
+
+/** How long this node has been waiting on the model. */
+function thinkingFor(status) {
+    if (!status || !status.since) return '';
+    return formatDuration((Date.now() - status.since) / 1000);
+}
+
+/*
+ * Tick the thinking clocks once a second, so a stall is visibly a stall
+ * rather than something inferred afterwards from a container's CPU.
+ *
+ * Only the clock spans are touched. Redrawing the panels on a timer would
+ * reset the scroll position and drop any selection every second, which
+ * makes the code unreadable in a different way from the one being fixed.
+ */
+function startStatusClock() {
+    setInterval(() => {
+        document.querySelectorAll('.thinking-clock').forEach(span => {
+            const status = (state.nodeStatus || {})[span.dataset.node];
+            if (status && status.state === 'thinking') {
+                span.textContent = thinkingFor(status);
+            }
+        });
+    }, 1000);
 }
 
 
 function handleComplete() {
     setProcessingState(false);
     setActiveAgent(null);
+    // Nothing is thinking once the run is over; a pill left pulsing says
+    // otherwise and is the exact confusion this was built to remove.
+    Object.values(state.nodeStatus || {}).forEach(status => {
+        if (status.state === 'thinking' || status.state === 'running') status.state = 'done';
+    });
+    renderNodeStatusStrip();
+    renderCodePanels();
     saveCurrentSession();
     addNotification('Query completed', 'success');
     logTerminal('Processing complete');
@@ -896,11 +1098,12 @@ function shouldShowMessage(message) {
     return message.role === 'assistant' && ANSWER_ROLES.includes(message.agent);
 }
 
-function addAssistantMessage(content, agent = null) {
+function addAssistantMessage(content, agent = null, result = null) {
     const message = {
         role: 'assistant',
         content,
         agent,
+        result,
         timestamp: new Date().toISOString(),
     };
     state.messages.push(message);
@@ -937,10 +1140,16 @@ function renderAssistantMessage(message) {
     const colorClass = getColorClass(agent.color);
     const time = formatTime(new Date(message.timestamp));
 
-    // Parse markdown
-    let contentHtml = message.content;
-    if (typeof marked !== 'undefined') {
+    // A result that is data is laid out as data. Agents finish with
+    // final_answer({...}) and this arrived as an unbroken paragraph of
+    // quotes and braces, which is a table that has been destroyed.
+    let contentHtml;
+    if (message.result && Object.keys(message.result).length > 0) {
+        contentHtml = renderResultTable(message.result);
+    } else if (typeof marked !== 'undefined') {
         contentHtml = marked.parse(message.content);
+    } else {
+        contentHtml = escapeHtml(message.content);
     }
 
     const html = `
@@ -1143,6 +1352,13 @@ function addArtifact(artifact) {
         const action = artifact.isUpload ? 'Uploaded' : 'Generated';
         addNotification(`${action}: ${artifact.name}`, 'success');
         logTerminal(`${action}: ${artifact.name}`);
+
+        // The first structure a run produces goes straight into the viewer.
+        // Listing a protein in a panel beside an empty 3D pane, and waiting
+        // to be asked, is not what the pane is for.
+        if (artifact.type === 'pdb' && !artifact.isUpload && !state.currentPdbContent) {
+            loadStructureArtifact(artifact);
+        }
     }
 }
 
@@ -1250,20 +1466,47 @@ function renderArtifacts() {
     });
 }
 
+/*
+ * Open an artifact.
+ *
+ * A structure used to reach the viewer only when its path began with
+ * "http". Everything an agent produces is a workspace path, so no
+ * structure the run itself built could ever be displayed: the branch fell
+ * through to a toast claiming the structure was in the viewer when nothing
+ * had been loaded at all. They are fetched from the run's own workspace
+ * now, through the download endpoint that already serves this panel.
+ */
 function previewArtifact(artifact) {
     if (artifact.type === 'pdb') {
-        if (artifact.path?.startsWith('http')) {
-            // Load from URL
-            fetch(artifact.path)
-                .then(r => r.text())
-                .then(content => loadStructure(content))
-                .catch(e => showToast('Failed to load structure', 'error'));
-        } else if (state.currentPdbContent) {
-            showToast('Structure displayed in viewer', 'info');
-        }
+        loadStructureArtifact(artifact);
     } else {
-        // Show preview modal for text-based and image artifacts
         showArtifactPreviewModal(artifact);
+    }
+}
+
+/** The URL that serves one of this session's files back to us. */
+function artifactUrl(artifact) {
+    if (/^https?:\/\//i.test(artifact.path || '')) return artifact.path;
+    const params = new URLSearchParams({ path: artifact.path || artifact.name });
+    if (state.currentSessionId) params.set('session_id', state.currentSessionId);
+    return `${CONFIG.apiBaseUrl}/api/download?${params.toString()}`;
+}
+
+async function loadStructureArtifact(artifact) {
+    const name = artifact.name || artifact.path || 'structure';
+    try {
+        showToast(`Loading ${name}…`, 'info');
+        const response = await fetch(artifactUrl(artifact));
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+        const content = await response.text();
+        if (!content.trim()) throw new Error('the file is empty');
+        // mmCIF and PDB are different formats; NGL must be told which.
+        const ext = name.toLowerCase().endsWith('.cif') ? 'cif' : 'pdb';
+        loadStructure(content, ext, name);
+    } catch (error) {
+        console.error('structure load failed:', error);
+        showToast(`Could not load ${name}: ${error.message}`, 'error');
+        logTerminal(`Failed to load structure ${name}: ${error.message}`);
     }
 }
 
@@ -1519,10 +1762,11 @@ function initViewerControls() {
     });
 }
 
-function loadStructure(pdbContent) {
+function loadStructure(pdbContent, ext = 'pdb', label = '') {
     if (!pdbContent) return;
 
     state.currentPdbContent = pdbContent;
+    state.currentStructureName = label;
 
     if (typeof NGL === 'undefined') {
         showToast('NGL.js not loaded', 'error');
@@ -1551,7 +1795,7 @@ function loadStructure(pdbContent) {
 
         // Load structure
         const blob = new Blob([pdbContent], { type: 'text/plain' });
-        state.nglStage.loadFile(blob, { ext: 'pdb' }).then((component) => {
+        state.nglStage.loadFile(blob, { ext }).then((component) => {
             // Add representations
             component.addRepresentation('cartoon', {
                 color: 'chainname',
@@ -1574,6 +1818,15 @@ function loadStructure(pdbContent) {
             setTimeout(() => {
                 if (state.nglStage) state.nglStage.setSpin(false);
             }, 3000);
+
+            if (elements.viewerPlaceholder) elements.viewerPlaceholder.classList.add('hidden');
+            showToast(label ? `Loaded ${label}` : 'Structure loaded', 'success');
+        }).catch((error) => {
+            // A structure that will not parse used to leave an empty black
+            // box and a success toast that had already fired.
+            console.error('NGL parse failed:', error);
+            showToast(`Could not render ${label || 'structure'}`, 'error');
+            logTerminal(`NGL could not parse ${label || 'the structure'}`);
         });
 
         // Handle resize
@@ -1582,11 +1835,7 @@ function loadStructure(pdbContent) {
         });
         resizeObserver.observe(viewer);
 
-        showToast('Structure loaded', 'success');
-        logTerminal('3D structure rendered');
-
-        // Don't add artifact here - the server sends it separately
-        // This prevents duplicate artifacts
+        logTerminal(`Rendering ${label || 'structure'}`);
 
     } catch (error) {
         console.error('NGL error:', error);
@@ -1981,6 +2230,7 @@ function exportCurrentSession() {
         messages: state.messages,
         artifacts: state.artifacts.map(a => ({ name: a.name, type: a.type, size: a.size })),
         codeSteps: state.codeSteps,
+        codePanels: state.codePanels,
     };
 
     const blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' });
@@ -2535,9 +2785,50 @@ function updateStatus(status) {
     }
 }
 
-// The Reasoning tab keeps the whole trace; the strip at the foot of the
-// window keeps the last few lines. Same source, two different questions:
-// "what is it doing now" and "what has it done".
+/*
+ * The model's own reasoning, as opposed to the run's log.
+ *
+ * The panel carried only the log — plan summaries, retries, skips — and so
+ * never showed any reasoning, because the runtime emitted the model's prose
+ * only when a reply had no code block in it. Both now arrive, interleaved
+ * in the order they happened, which is the useful order: a retry means
+ * more once you can read what the model was thinking just before it.
+ * They are told apart by shape, the log being one dim monospace line and
+ * reasoning a block of prose attributed to an agent.
+ */
+function addReasoning(frame) {
+    const panel = elements.reasoningTrace;
+    if (!panel) return;
+
+    if (panel.dataset.live !== 'true') {
+        panel.innerHTML = '';
+        panel.dataset.live = 'true';
+    }
+
+    const agent = AGENTS[frame.agent] || UNKNOWN_AGENT;
+    const colorClass = getColorClass(agent.color);
+    const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+
+    const block = document.createElement('div');
+    block.className = 'reasoning-entry mb-3 pb-3 border-b border-border-subtle-inv/40 last:border-0';
+    block.innerHTML = `
+        <div class="flex items-center gap-2 mb-1">
+            <span class="text-[9px] font-bold ${colorClass.bg} ${colorClass.text} px-1.5 py-0.5 rounded border ${colorClass.border}">${escapeHtml(agent.label.toUpperCase())}</span>
+            ${frame.step ? `<span class="text-[9px] text-text-muted">step ${escapeHtml(frame.step)}</span>` : ''}
+            <span class="text-[9px] text-text-muted font-mono ml-auto">${time}</span>
+        </div>
+        <p class="whitespace-pre-wrap text-[11px] leading-relaxed text-text-theme font-sans">${escapeHtml(frame.text)}</p>
+    `;
+    panel.appendChild(block);
+
+    while (panel.children.length > REASONING_TRACE_LINES) {
+        panel.firstChild.remove();
+    }
+    panel.scrollTop = panel.scrollHeight;
+}
+
+// The run log: what the orchestrator did. Goes to the strip at the foot of
+// the window, and to the terminal panel.
 function appendReasoning(message) {
     if (!elements.reasoningTrace) return;
 

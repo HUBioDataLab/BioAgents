@@ -174,7 +174,13 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
         path nor a symlink pointing outside can reach the host's filesystem.
         """
         session = sessions.get(session_id or "")
-        root = (session.workspace if session else WORKSPACE_ROOT).resolve()
+        # A workspace is a directory and outlives the process that made it;
+        # the session map does not. Resolving only through the map made
+        # every artifact of every earlier run a 404 after a restart, with
+        # the files still on disk where the run had left them.
+        root = session.workspace.resolve() if session else _workspace_for(session_id)
+        if root is None:
+            return None
         target = (root / relative).resolve()
         if not target.is_relative_to(root) or not target.is_file():
             return None
@@ -239,7 +245,7 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
             result = await asyncio.to_thread(
                 run_task,
                 task,
-                RunConfig(workspace=session.workspace, image=image),
+                RunConfig.interactive(workspace=session.workspace, image=image),
                 chat=chat,
                 blackboard=session.blackboard,
             )
@@ -291,6 +297,23 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
             logger.info("client disconnected")
 
     return app
+
+
+def _workspace_for(session_id: str | None) -> Path | None:
+    """The directory a past session's files are in, if the id names one.
+
+    The id becomes a path component here, so it is refused by shape the way
+    a file path already was: anything that does not land directly inside the
+    workspace root is not a session id, whatever it is.
+    """
+    key = str(session_id or "").strip()
+    if not key:
+        return None
+    root = WORKSPACE_ROOT.resolve()
+    candidate = (root / key).resolve()
+    if candidate.parent != root or not candidate.is_dir():
+        return None
+    return candidate
 
 
 def _session(sessions: dict[str, Session], session_id: str | None) -> Session:
@@ -359,7 +382,7 @@ async def _run_over_socket(  # debt: split before adding to it  # noqa: C901
             # the browser a second answer and a second `complete`.
             result = run_task(
                 task,
-                RunConfig(workspace=session.workspace, image=image),
+                RunConfig.interactive(workspace=session.workspace, image=image),
                 chat=chat,
                 on_event=emit,
                 blackboard=session.blackboard,
