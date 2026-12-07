@@ -10,6 +10,7 @@ function.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -21,7 +22,6 @@ from bioagents.server.app import ARTIFACT_KINDS, artifact_entry, create_app, lis
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     from bioagents.core.llm import Message
 
@@ -503,3 +503,17 @@ def test_the_run_completes_exactly_once(client: TestClient) -> None:
     assert (
         len([f for f in frames if f["type"] == "message" and f.get("agent") == "synthesizer"]) == 1
     )
+
+
+def test_a_browser_run_does_not_get_the_benchmark_s_patience() -> None:
+    """The web server built its RunConfig with workspace and image only.
+
+    Everything else therefore came from the batch defaults -- an hour for
+    the run, 900s and twelve cells for a node -- and "analyse human p53"
+    took 15.2 minutes with the sandbox idle for 11 of them. The attempt
+    before it spent 27 minutes failing one node twice at full length.
+    """
+    source = Path("bioagents/server/app.py").read_text(encoding="utf-8")
+
+    assert "RunConfig(workspace=" not in source, "a browser run is using batch budgets"
+    assert source.count("RunConfig.interactive(") == 2

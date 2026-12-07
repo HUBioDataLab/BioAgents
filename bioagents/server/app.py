@@ -239,7 +239,7 @@ def create_app(
             result = await asyncio.to_thread(
                 run_task,
                 task,
-                RunConfig(workspace=session.workspace, image=image),
+                RunConfig.interactive(workspace=session.workspace, image=image),
                 chat=chat,
                 blackboard=session.blackboard,
             )
@@ -359,7 +359,7 @@ async def _run_over_socket(
             # the browser a second answer and a second `complete`.
             result = run_task(
                 task,
-                RunConfig(workspace=session.workspace, image=image),
+                RunConfig.interactive(workspace=session.workspace, image=image),
                 chat=chat,
                 on_event=emit,
                 blackboard=session.blackboard,

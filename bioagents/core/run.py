@@ -13,6 +13,7 @@ one file said what a run actually did.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +77,42 @@ class RunResult:
         }
 
 
+#: Seconds a run gets when someone is watching it happen. The batch
+#: default is an hour because one benchmark case legitimately folds a
+#: protein; a person who has typed a question into a browser will not
+#: wait that long to be told the request was too big. Overridable with
+#: ``BIOAGENTS_INTERACTIVE_BUDGET_SEC``, because how long a person will
+#: wait is a matter of taste and not something this file can know.
+INTERACTIVE_RUN_BUDGET_SEC = 300.0
+
+#: Cells one node may run in an interactive run. The batch figure buys a
+#: node room to recover from its own mistakes; here it mostly buys the
+#: person a longer wait for the same answer.
+INTERACTIVE_MAX_STEPS = 6
+
+
+def _interactive_budget() -> float:
+    """``BIOAGENTS_INTERACTIVE_BUDGET_SEC``, or the default.
+
+    Raises:
+        ValueError: when the variable is set to something that is not a
+            positive number. Falling back silently would leave someone
+            wondering why their setting did nothing.
+    """
+    raw = (os.getenv("BIOAGENTS_INTERACTIVE_BUDGET_SEC") or "").strip()
+    if not raw:
+        return INTERACTIVE_RUN_BUDGET_SEC
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(
+            f"BIOAGENTS_INTERACTIVE_BUDGET_SEC={raw!r} is not a number of seconds"
+        ) from None
+    if value <= 0:
+        raise ValueError(f"BIOAGENTS_INTERACTIVE_BUDGET_SEC={raw!r} must be positive")
+    return value
+
+
 @dataclass
 class RunConfig:
     """How a run is set up."""
@@ -91,6 +128,24 @@ class RunConfig:
     gpus: bool | str | None = None
     environment: dict[str, str] = field(default_factory=dict)
     plan: TaskGraph | None = None
+
+    @classmethod
+    def interactive(cls, **overrides: Any) -> RunConfig:
+        """A run for someone who is waiting for it.
+
+        Only the budget and the step cap change. That is enough: the
+        planner already refuses a plan whose critical path outlasts the
+        run, so a shorter run propagates into smaller nodes on its own,
+        and a request too big to answer quickly is said to be too big
+        instead of being discovered to be at minute fifteen.
+        """
+        budget = _interactive_budget()
+        return cls(
+            budget_sec=overrides.pop("budget_sec", budget),
+            max_steps=overrides.pop("max_steps", INTERACTIVE_MAX_STEPS),
+            **overrides,
+        )
+
     #: Glob patterns the run will be judged on. Stated to the planner rather
     #: than kept by the caller: the benchmark used to grade on a file list the
     #: agent was never shown, so a run could do all the work asked of it and
