@@ -147,3 +147,65 @@ def test_a_tools_own_test_is_not_itself_a_tool() -> None:
 
 def test_an_empty_toolbox_lists_nothing() -> None:
     assert toolbox.reference() == ""
+
+
+def test_published_str_renders_verdict_with_and_without_detail() -> None:
+    """The agent reads str(Published) directly to understand what happened."""
+    assert str(toolbox.Published("adder", True)) == "adder: published"
+    assert str(toolbox.Published("adder", False, "bad syntax")) == "adder: rejected: bad syntax"
+
+
+def test_names_starting_with_underscore_are_refused() -> None:
+    """Private-looking module names must be rejected by _check_name."""
+    result = toolbox.publish("_helper", GOOD, GOOD_TEST.replace("toolbox.adder", "toolbox._helper"))
+    assert result.published is False
+    assert "underscore" in result.detail
+
+
+def test_a_test_that_never_imports_the_candidate_tool_is_refused() -> None:
+    """A vacuous test file that never imports toolbox.<name> cannot verify the tool."""
+    result = toolbox.publish("adder", GOOD, "def test_fake():\n    assert 1 == 1\n")
+    assert result.published is False
+    assert "must import from toolbox.adder" in result.detail
+
+
+def test_a_hanging_candidate_test_is_rejected_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A test that exceeds TEST_TIMEOUT_SEC must be rejected with a clear timeout message."""
+    import subprocess
+
+    def raise_timeout(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd="python", timeout=toolbox.TEST_TIMEOUT_SEC)
+
+    monkeypatch.setattr(toolbox.subprocess, "run", raise_timeout)
+
+    result = toolbox.publish("adder", GOOD, GOOD_TEST)
+
+    assert result.published is False
+    assert "did not finish" in result.detail
+
+
+def test_reference_skips_unimportable_and_functionless_tools(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Hand-edited broken files and modules with no public functions must not
+    break reference() or appear as empty entries."""
+    # Arrange: publish one good tool, then drop a broken module and a constants-only module.
+    toolbox.publish("adder", GOOD, GOOD_TEST)
+    directory = toolbox.root()
+    (directory / "broken.py").write_text("raise RuntimeError('corrupted')\n", encoding="utf-8")
+    (directory / "constants_only.py").write_text(
+        "VALUE = 42\ndef _private():\n    pass\n", encoding="utf-8"
+    )
+    toolbox.forget()
+
+    # Act
+    with caplog.at_level("WARNING", logger="biokit.toolbox"):
+        listing = toolbox.reference()
+
+    # Assert
+    assert "toolbox.adder" in listing
+    assert "toolbox.broken" not in listing
+    assert "toolbox.constants_only" not in listing
+    assert "toolbox entry broken does not import" in caplog.text

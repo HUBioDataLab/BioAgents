@@ -376,3 +376,65 @@ class TestPolymerEntities:
         assert "RAC-alpha serine/threonine-protein kinase" in rendered
         assert "P31749" in rendered
         assert "A" in rendered
+
+    def test_minimal_entity_render_falls_back_to_entity_id(self) -> None:
+        """An entity missing optional metadata renders cleanly without empty pipes."""
+        from biokit.data.pdb import Entity
+
+        # Act
+        rendered = Entity(entity_id="2", name="").render()
+
+        # Assert
+        assert rendered == "entity 2"
+
+
+def test_element_of_handles_empty_and_two_letter_element_names() -> None:
+    """Older PDBs omit the element column; two-letter metals/halogens and blank
+    names must still resolve to valid element symbols."""
+    from biokit.data.pdb import element_of
+
+    # Act / Assert
+    assert element_of("   ") == "C"
+    assert element_of("CL1") == "Cl"
+    assert element_of("FE") == "Fe"
+    assert element_of("1HB") == "H"
+
+
+def test_ligands_skips_corrupt_hetatm_coordinates() -> None:
+    """A malformed HETATM coordinate line must be ignored rather than aborting
+    ligand extraction for the structure."""
+    # Arrange
+    pdb_text = (
+        "HETATM    1  C1  LIG A 501       bad    22.200  33.300  1.00 20.00           C\n"
+        "HETATM    2  C2  LIG A 501      11.100  22.200  33.300  1.00 20.00           C\n"
+    )
+
+    # Act
+    found = Pdb.ligands(pdb_text, min_atoms=1)
+
+    # Assert
+    assert len(found) == 1
+    assert found[0].atom_count == 1
+
+
+def test_entry_metadata_rejects_non_object_response() -> None:
+    """A non-dict payload from RCSB must raise TypeError immediately."""
+    # Arrange
+    client = Pdb()
+    client.http = _Recorder(payloads={"core/entry/": ["not-a-dict"]})  # type: ignore[assignment]
+
+    # Act / Assert
+    with pytest.raises(TypeError, match="Unexpected RCSB response"):
+        client.entry_metadata("4gv1")
+
+
+def test_ligand_smiles_returns_none_when_descriptor_has_no_smiles() -> None:
+    """When RCSB returns a chemcomp record without SMILES fields, return None."""
+    # Arrange
+    client = Pdb()
+    client.http = _Recorder(  # type: ignore[assignment]
+        payloads={"core/chemcomp/": {"rcsb_chem_comp_descriptor": {"InChI": "InChI=1S/..."}}}
+    )
+
+    # Act / Assert
+    assert client.ligand_smiles("LIG") is None
