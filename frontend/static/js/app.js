@@ -841,35 +841,25 @@ function handleSteer(steeringText) {
 async function sendQueryViaRest(query) {
     logTerminal('Using REST API fallback');
 
-    const body = { query };
-
+    // The server reads `content` and `session_id`, as the socket does. This
+    // sent `{ query }`, so the run it started was asked an empty question in
+    // a fresh session the panel could not then download from.
     const response = await fetch(`${CONFIG.apiBaseUrl}/api/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ content: query, session_id: state.currentSessionId }),
     });
 
     if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value);
-        const lines = chunk.split('\n').filter(l => l.startsWith('data: '));
-
-        for (const line of lines) {
-            try {
-                handleMessage(JSON.parse(line.slice(6)));
-            } catch (e) { /* ignore parse errors */ }
-        }
-    }
-
+    // One JSON document, not a stream: this used to scan the body for SSE
+    // `data:` lines the endpoint has never written, found none, and ended
+    // the run with nothing on screen.
+    const result = await response.json();
+    addAssistantMessage(result.answer || '', 'synthesizer');
+    (result.artifacts || []).forEach(addArtifact);
     handleComplete();
 }
 
