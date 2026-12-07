@@ -558,3 +558,134 @@ class TestArtifactsOutliveTheProcessThatMadeThem:
 
         # Assert
         assert response.status_code == 404
+
+
+# -- pages, artifacts, session reuse, and websocket admin recording -----
+
+
+def test_index_page_is_served_and_missing_static_dir_does_not_break_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET / serves index.html, and create_app tolerates a missing static dir."""
+    # Arrange: fake frontend directory with index.html but no static/ subdirectory.
+    (tmp_path / "index.html").write_text("<html>BioAgents</html>", encoding="utf-8")
+    monkeypatch.setattr(app_module, "FRONTEND_DIR", tmp_path)
+    bare_client = TestClient(create_app())
+
+    # Act
+    response = bare_client.get("/")
+
+    # Assert
+    assert response.status_code == 200
+    assert "BioAgents" in response.text
+
+
+def test_demo_artifacts_lists_session_files_and_clears_nested_directories_safely(
+    client: TestClient, workspace_root: Path
+) -> None:
+    """/api/demo/artifacts scopes to the requested session (or root), and
+    clear-artifacts skips subdirectories while removing files inside them."""
+    # Arrange: upload into session 's1' and create a nested subdirectory + file.
+    client.post("/api/upload", params={"session_id": "s1"}, files={"file": ("a.txt", b"1")})
+    nested_dir = workspace_root / "s1" / "subdir"
+    nested_dir.mkdir()
+    (nested_dir / "b.txt").write_text("2", encoding="utf-8")
+
+    # Act: list artifacts for the session and for root (unknown session)
+    session_list = client.get("/api/demo/artifacts", params={"session_id": "s1"}).json()[
+        "artifacts"
+    ]
+    root_list = client.get("/api/demo/artifacts").json()["artifacts"]
+    # Upload again to the same session_id to exercise session reuse.
+    reuse = client.post("/api/upload", params={"session_id": "s1"}, files={"file": ("c.txt", b"3")})
+    cleared = client.post("/api/clear-artifacts", params={"session_id": "s1"}).json()
+
+    # Assert
+    assert {a["name"] for a in session_list} == {"a.txt", "b.txt"}
+    assert isinstance(root_list, list)
+    assert reuse.json()["session_id"] == "s1"
+    assert cleared["removed"] == 3
+
+
+def test_rest_query_crash_without_admin_panel_returns_500(
+    workspace_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When no AdminPanel is configured, a crash in /api/query propagates cleanly."""
+    assert workspace_root is not None
+    monkeypatch.setattr(
+        app_module, "run_task", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    no_admin_client = TestClient(create_app(), raise_server_exceptions=False)
+
+    # Act
+    response = no_admin_client.post("/api/query", json={"content": "fail", "session_id": "err1"})
+
+    # Assert
+    assert response.status_code == 500
+
+
+def test_steer_before_any_query_still_acknowledges_without_a_session(client: TestClient) -> None:
+    """Sending a steer frame on a fresh WebSocket before any query must still
+    return steering_received rather than raising AttributeError on None."""
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "steer", "content": "prefer human"})
+        ack = socket.receive_json()
+
+    assert ack == {"type": "steering_received", "content": "prefer human"}
+
+
+def test_websocket_runs_and_crashes_are_recorded_in_the_admin_panel(
+    tmp_path: Path, workspace_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WebSocket runs must feed structural events, completion, and crash records
+    into the AdminPanel when one is attached."""
+    from types import SimpleNamespace
+
+    from bioagents.server.admin.auth import AdminAuth
+    from bioagents.server.admin.panel import AdminPanel
+    from bioagents.server.admin.store import AdminStore
+
+    assert workspace_root is not None
+
+    # Arrange
+    def fake_ok_run(_task: str, config: Any, **kwargs: Any) -> Any:
+        config.workspace.mkdir(parents=True, exist_ok=True)
+        (config.workspace / "result.csv").write_text("a,1\n", encoding="utf-8")
+        on_event = kwargs.get("on_event")
+        if on_event is not None:
+            on_event("node_started", {"node_id": "n1", "role": "coder", "goal": "g"})
+            on_event("answer", {"text": "done"})
+        return SimpleNamespace(
+            ok=True,
+            elapsed_sec=0.5,
+            answer="done",
+            usage=SimpleNamespace(total_tokens=42, calls=1),
+            report=SimpleNamespace(outcomes=[]),
+        )
+
+    monkeypatch.setattr(app_module, "run_task", fake_ok_run)
+    store = AdminStore(tmp_path / "ws_admin.db")
+    panel = AdminPanel(store, AdminAuth(password="secret"))
+    admin_client = TestClient(create_app(admin=panel))
+
+    # Act 1: successful run over /ws
+    with admin_client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "succeed", "session_id": "ws-ok"})
+        _frames(socket, until="complete")
+        socket.receive_json()  # artifact frame
+
+    # Act 2: crashing run over /ws
+    monkeypatch.setattr(
+        app_module, "run_task", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("ws boom"))
+    )
+    with admin_client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "query", "content": "crash", "session_id": "ws-err"})
+        frames = _frames(socket, until="complete")
+
+    # Assert
+    assert frames[0]["type"] == "error"
+    runs = {r["task"]: r for r in store.recent_runs(limit=10)}
+    assert runs["succeed"]["status"] == "ok"
+    assert store.run_events(runs["succeed"]["id"])  # structural events recorded
+    assert runs["crash"]["status"] == "crashed"
+    assert "ws boom" in (store.run_detail(runs["crash"]["id"]) or {})["error"]
