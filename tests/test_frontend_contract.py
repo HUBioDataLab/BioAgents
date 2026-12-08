@@ -9,6 +9,7 @@ cannot be closed, a credential field that travels for nothing.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -95,3 +96,95 @@ def test_the_client_loads_render_js_before_it_is_used() -> None:
     # bearing rather than cosmetic.
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert html.index("static/js/render.js") < html.index("static/js/app.js")
+
+
+# -- quick example chips ------------------------------------------------
+
+
+class _QuickChipParser(HTMLParser):
+    """Collect ``(label, data-query)`` pairs from ``.example-chip`` buttons."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chips: list[tuple[str, str]] = []
+        self._in_chip = False
+        self._skip_icon = False
+        self._current_query = ""
+        self._label_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        classes = (attr_map.get("class") or "").split()
+        if tag == "button" and "example-chip" in classes:
+            self._in_chip = True
+            self._current_query = attr_map.get("data-query") or ""
+            self._label_parts = []
+        elif self._in_chip and tag == "span" and "material-symbols-outlined" in classes:
+            self._skip_icon = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_icon and tag == "span":
+            self._skip_icon = False
+        elif self._in_chip and tag == "button":
+            label = " ".join("".join(self._label_parts).split())
+            self.chips.append((label, self._current_query))
+            self._in_chip = False
+            self._current_query = ""
+            self._label_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_chip and not self._skip_icon:
+            self._label_parts.append(data)
+
+
+def _example_chips() -> list[tuple[str, str]]:
+    parser = _QuickChipParser()
+    parser.feed(INDEX_HTML.read_text(encoding="utf-8"))
+    return parser.chips
+
+
+def test_every_quick_chip_has_a_non_empty_query() -> None:
+    """Clicking a chip fills the composer from `data-query`; empty is a dead button."""
+    chips = _example_chips()
+    assert chips, "index.html no longer defines .example-chip buttons"
+    for label, query in chips:
+        assert query.strip(), f"quick chip {label!r} has an empty data-query"
+
+
+def test_quick_chips_do_not_require_uninstalled_packages_or_missing_csvs() -> None:
+    """Built-in examples must run in a fresh sandbox with no uploaded files.
+
+    The sandbox image ships scikit-learn, not xgboost, and runs non-root so
+    `pip install` fails. Likewise `/workspace` starts empty, so asking for
+    "from a CSV" fails on attempt 1 for every user who clicks the chip.
+    """
+    chips = _example_chips()
+    assert chips, "index.html no longer defines .example-chip buttons"
+    for label, query in chips:
+        lower = query.lower()
+        assert "xgboost" not in lower, f"quick chip {label!r} asks for uninstalled package xgboost"
+        assert "from a csv" not in lower, (
+            f"quick chip {label!r} assumes an unspecified CSV already exists in /workspace"
+        )
+
+
+def test_structure_viewing_quick_chips_save_to_workspace() -> None:
+    """The web UI's NGL 3D viewer auto-renders PDB artifacts saved to `/workspace`.
+
+    Asking the agent to "display" a 3D structure makes it waste turns on
+    headless py3Dmol/matplotlib plots instead of writing the file to
+    `/workspace` where the viewer picks it up.
+    """
+    structure_chips = [
+        (label, query)
+        for label, query in _example_chips()
+        if "3d" in label.lower() or "3d structure" in query.lower()
+    ]
+    assert structure_chips, "index.html no longer defines a 3D structure quick chip"
+    for label, query in structure_chips:
+        assert "/workspace" in query, (
+            f"structure-viewing quick chip {label!r} must instruct saving to /workspace"
+        )
+        assert "display" not in query.lower(), (
+            f"structure-viewing quick chip {label!r} should not ask the headless sandbox to display 3D"
+        )
