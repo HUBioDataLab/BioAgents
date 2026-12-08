@@ -228,15 +228,24 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
                     target.unlink(missing_ok=True)
                     return JSONResponse({"error": "file too large"}, status_code=413)
                 handle.write(chunk)
-        return JSONResponse({"name": name, "size": written, "session_id": session.id})
+        return JSONResponse(
+            {
+                "name": name,
+                "path": name,
+                "type": ARTIFACT_KINDS.get(target.suffix.lower(), "file"),
+                "size": written,
+                "session_id": session.id,
+            }
+        )
 
     @app.post("/api/clear-artifacts")
     async def clear_artifacts(session_id: str | None = None) -> JSONResponse:
         session = sessions.get(session_id or "")
-        if session is None:
+        workspace = session.workspace if session else _workspace_for(session_id)
+        if workspace is None:
             return JSONResponse({"removed": 0})
         removed = 0
-        for path in sorted(session.workspace.rglob("*"), reverse=True):
+        for path in workspace.rglob("*"):
             if path.is_file():
                 path.unlink()
                 removed += 1

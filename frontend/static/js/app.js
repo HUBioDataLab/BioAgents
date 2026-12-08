@@ -237,7 +237,7 @@ async function reportSandbox() {
 // SESSION MANAGEMENT
 // =====================================================
 
-async function startNewSession() {
+function startNewSession() {
     const sessionId = 'session_' + Date.now();
     const session = {
         id: sessionId,
@@ -260,13 +260,6 @@ async function startNewSession() {
     // Clear the 3D viewer
     if (state.nglStage) {
         state.nglStage.removeAllComponents();
-    }
-
-    // Clear artifacts on server
-    try {
-        await fetch(`${CONFIG.apiBaseUrl}/api/clear-artifacts`, { method: 'POST' });
-    } catch (e) {
-        console.log('Could not clear server artifacts');
     }
 
     // Add to sessions list
@@ -909,7 +902,11 @@ function initFileAttachment() {
             const formData = new FormData();
             formData.append('file', file);
 
-            const response = await fetch(`${CONFIG.apiBaseUrl}/api/upload`, {
+            const uploadUrl = state.currentSessionId
+                ? `${CONFIG.apiBaseUrl}/api/upload?session_id=${encodeURIComponent(state.currentSessionId)}`
+                : `${CONFIG.apiBaseUrl}/api/upload`;
+
+            const response = await fetch(uploadUrl, {
                 method: 'POST',
                 body: formData,
             });
@@ -919,36 +916,42 @@ function initFileAttachment() {
             }
 
             const data = await response.json();
+            if (!state.currentSessionId && data.session_id) {
+                state.currentSessionId = data.session_id;
+            }
+
             const ext = file.name.split('.').pop().toLowerCase();
+            const relativePath = data.path || file.name;
+            const workspacePath = `/workspace/${relativePath}`;
 
             let prompt = '';
             if (ext === 'pdb') {
-                prompt = `I have uploaded a PDB structure: ${file.name}\nPath: ${data.path}\n\nPlease analyze this structure.`;
+                prompt = `I have uploaded a PDB structure: ${file.name}\nPath: ${workspacePath}\n\nPlease analyze this structure.`;
                 // Also try to load it in the viewer
                 const content = await file.text();
                 loadStructure(content);
             } else if (ext === 'pdf') {
-                prompt = `I have uploaded a PDF document: ${file.name}\nLocal file path: ${data.path}\n\nPlease use the extract_pdf_text_spacy_layout tool with the path "${data.path}" to read this PDF first, then analyze its contents and provide a summary of the key findings, methods, and results.`;
+                prompt = `I have uploaded a PDF document: ${file.name}\nPath: ${workspacePath}\n\nPlease read the PDF from "${workspacePath}" in Python, analyze its contents, and provide a summary of the key findings, methods, and results.`;
             } else if (ext === 'csv' || ext === 'xlsx' || ext === 'tsv') {
-                prompt = `I have uploaded a dataset: ${file.name}\nPath: ${data.path}\n\nPlease load this data and perform analysis/modeling.`;
+                prompt = `I have uploaded a dataset: ${file.name}\nPath: ${workspacePath}\n\nPlease load this data and perform analysis/modeling.`;
             } else if (ext === 'fasta' || ext === 'fa') {
                 const content = await file.text();
-                prompt = `I have uploaded a FASTA sequence: ${file.name}\nPath: ${data.path}\n\nContent:\n\`\`\`\n${content}\n\`\`\``;
+                prompt = `I have uploaded a FASTA sequence: ${file.name}\nPath: ${workspacePath}\n\nContent:\n\`\`\`\n${content}\n\`\`\``;
             } else {
-                prompt = `I have uploaded a file: ${file.name}\nPath: ${data.path}\n\nPlease process this file.`;
+                prompt = `I have uploaded a file: ${file.name}\nPath: ${workspacePath}\n\nPlease process this file.`;
             }
 
             elements.queryInput.value = prompt;
             autoResizeTextarea();
             showToast(`File uploaded successfully: ${file.name}`, 'success');
-            logTerminal(`File uploaded to: ${data.path}`);
+            logTerminal(`File uploaded to: ${workspacePath}`);
 
             // Add to artifacts list so user can see it
             addArtifact({
-                name: file.name,
-                path: data.path,
-                type: ext,
-                size: file.size,
+                name: data.name || file.name,
+                path: relativePath,
+                type: data.type || ext,
+                size: data.size ?? file.size,
                 isUpload: true
             });
 
@@ -1435,8 +1438,24 @@ function renderArtifacts() {
     });
 
     // Clear artifacts button
-    elements.artifactsList.querySelector('.clear-artifacts')?.addEventListener('click', () => {
+    elements.artifactsList.querySelector('.clear-artifacts')?.addEventListener('click', async () => {
+        if (state.currentSessionId) {
+            try {
+                const response = await fetch(
+                    `${CONFIG.apiBaseUrl}/api/clear-artifacts?session_id=${encodeURIComponent(state.currentSessionId)}`,
+                    { method: 'POST' },
+                );
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+            } catch (error) {
+                console.error('Could not clear server artifacts:', error);
+                showToast('Could not clear artifacts on server', 'error');
+                return;
+            }
+        }
         state.artifacts = [];
+        saveCurrentSession();
         renderArtifacts();
         showToast('Artifacts cleared', 'info');
     });

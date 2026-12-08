@@ -307,8 +307,40 @@ def test_an_upload_lands_in_the_session_workspace(client: TestClient, workspace_
     ).json()
 
     # Assert
-    assert body["size"] == 4
+    assert body == {
+        "name": "ligands.smi",
+        "path": "ligands.smi",
+        "type": "text",
+        "size": 4,
+        "session_id": "s2",
+    }
     assert (workspace_root / "s2" / "ligands.smi").read_text(encoding="utf-8") == "CCO\n"
+
+
+def test_an_upload_reports_artifact_metadata_and_is_downloadable(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Act: uppercase extension ensures ARTIFACT_KINDS lookup is case-insensitive.
+    body = client.post(
+        "/api/upload",
+        params={"session_id": "s_pdb"},
+        files={"file": ("POSE.PDB", b"ATOM 1\n", "chemical/x-pdb")},
+    ).json()
+
+    # Assert
+    assert body == {
+        "name": "POSE.PDB",
+        "path": "POSE.PDB",
+        "type": "pdb",
+        "size": 7,
+        "session_id": "s_pdb",
+    }
+    assert (workspace_root / "s_pdb" / "POSE.PDB").read_text(encoding="utf-8") == "ATOM 1\n"
+    download = client.get(
+        "/api/download", params={"path": body["path"], "session_id": body["session_id"]}
+    )
+    assert download.status_code == 200
+    assert download.text == "ATOM 1\n"
 
 
 def test_an_upload_cannot_choose_its_own_directory(
@@ -376,6 +408,45 @@ def test_clearing_an_unknown_session_is_not_an_error(client: TestClient) -> None
     assert client.post("/api/clear-artifacts", params={"session_id": "ghost"}).json() == {
         "removed": 0
     }
+
+
+def test_clearing_artifacts_handles_persisted_session_on_disk(
+    client: TestClient, workspace_root: Path
+) -> None:
+    # Arrange: directory exists on disk (e.g. from before a server restart)
+    # without being registered in the in-memory `sessions` map.
+    persisted = workspace_root / "persisted_s1"
+    (persisted / "nested").mkdir(parents=True)
+    (persisted / "report.csv").write_text("a,1\n", encoding="utf-8")
+    (persisted / "nested" / "plot.png").write_bytes(b"png")
+
+    sibling = workspace_root / "other_s2"
+    sibling.mkdir(parents=True)
+    (sibling / "keep.txt").write_text("stay", encoding="utf-8")
+
+    # Act
+    body = client.post("/api/clear-artifacts", params={"session_id": "persisted_s1"}).json()
+
+    # Assert
+    assert body == {"removed": 2}
+    assert list_artifacts(persisted) == []
+    assert [a["name"] for a in list_artifacts(sibling)] == ["keep.txt"]
+
+
+@pytest.mark.parametrize("session_id", ["../escape", "../../etc", "a/../../b", "/abs"])
+def test_clearing_artifacts_refuses_session_id_traversal(
+    client: TestClient, workspace_root: Path, session_id: str
+) -> None:
+    # Arrange: create a file outside workspace_root that must not be deleted.
+    outside = workspace_root.parent / "keep_secret.txt"
+    outside.write_text("precious", encoding="utf-8")
+
+    # Act
+    body = client.post("/api/clear-artifacts", params={"session_id": session_id}).json()
+
+    # Assert
+    assert body == {"removed": 0}
+    assert outside.read_text(encoding="utf-8") == "precious"
 
 
 # -- the REST fallback --------------------------------------------------
