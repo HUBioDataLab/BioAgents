@@ -291,13 +291,13 @@ biokit.data.pubmed.parse_articles(xml_text: 'str') -> 'list[Article]'
 
 biokit.data.variants.ClinVar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None) -> 'None'
     Client for ClinVar over NCBI E-utilities.
-    ClinVar.gene(self, symbol: 'str', *, max_records: 'int' = 500) -> 'list[Variant]'
-        Every ClinVar record filed under *symbol*.
+    ClinVar.gene(self, symbol: 'str', *, max_records: 'int' = 500, significance: 'str | Sequence[str] | None' = None, consequence: 'str | Sequence[str] | None' = None) -> 'list[Variant]'
+        ClinVar records for *symbol*, optionally filtered server-side.
     ClinVar.records(self, ids: 'Sequence[str]') -> 'list[Variant]'
         Fetch variant summaries for many variation ids, batched.
     ClinVar.search(self, query: 'str', *, max_records: 'int' = 500, page_size: 'int' = 200, max_pages: 'int' = 10) -> 'Page'
         Search ClinVar and return a capped page of variation ids.
-biokit.data.variants.Variant(variation_id: 'str', accession: 'str' = '', title: 'str' = '', genes: 'tuple[str, ...]' = (), protein_changes: 'tuple[str, ...]' = (), significance: 'str' = '', review_status: 'str' = '', conditions: 'tuple[str, ...]' = (), variant_type: 'str' = '') -> None
+biokit.data.variants.Variant(variation_id: 'str', accession: 'str' = '', title: 'str' = '', genes: 'tuple[str, ...]' = (), protein_changes: 'tuple[str, ...]' = (), significance: 'str' = '', review_status: 'str' = '', conditions: 'tuple[str, ...]' = (), variant_type: 'str' = '', consequences: 'tuple[str, ...]' = ()) -> None
     One ClinVar record, reduced to what deciding about a mutation needs.
     Variant.render(self) -> 'str'
         One line, for putting in front of a model or into a report.
