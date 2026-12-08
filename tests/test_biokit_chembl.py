@@ -632,3 +632,306 @@ def test_active_inhibitors_skips_records_missing_id_or_value(
     assert actives[0]["pref_name"] == "Ethanol"
     # Default potency threshold (1000 nM) must be forwarded to the ChEMBL query.
     assert chembl.calls[0][1]["standard_value__lte"] == 1000.0  # type: ignore[attr-defined]  # test double
+
+
+# -- molecule search and resolution -------------------------------------
+
+_IBUPROFEN_HITS = [
+    {
+        "molecule_chembl_id": "CHEMBL1200633",
+        "pref_name": "IBUPROFEN SODIUM",
+        "max_phase": 4.0,
+        "molecule_structures": {"canonical_smiles": "CC(C)Cc1ccc(C(C)C(=O)[O-])cc1.[Na+]"},
+        "molecule_synonyms": [{"molecule_synonym": "Ibuprofen sodium"}],
+    },
+    {
+        "molecule_chembl_id": "CHEMBL2103871",
+        "pref_name": "IBUPROFEN LYSINE",
+        "max_phase": 4.0,
+        "molecule_structures": {"canonical_smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1.NCCCCC(N)C(=O)O"},
+        "molecule_synonyms": [{"molecule_synonym": "Ibuprofen"}],
+    },
+    {
+        "molecule_chembl_id": "CHEMBL521",
+        "pref_name": "IBUPROFEN",
+        "max_phase": 4.0,
+        "molecule_structures": {"canonical_smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"},
+        "molecule_synonyms": [
+            {"molecule_synonym": "Advil"},
+            {"synonyms": "Motrin"},
+        ],
+    },
+]
+
+
+def test_search_molecules_queries_search_endpoint_with_stripped_query_and_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """search_molecules hits molecule/search.json with stripped query and limit."""
+    client = Chembl()
+    calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append((path, params))
+        return {"molecules": [{"molecule_chembl_id": "CHEMBL25", "pref_name": "ASPIRIN"}]}
+
+    monkeypatch.setattr(client, "_get", fake_get)
+
+    default_hits = client.search_molecules("  aspirin  ")
+    limited_hits = client.search_molecules("aspirin", limit=5)
+
+    assert len(default_hits) == 1
+    assert default_hits[0]["molecule_chembl_id"] == "CHEMBL25"
+    assert len(limited_hits) == 1
+    assert calls == [
+        ("molecule/search.json", {"q": "aspirin", "limit": 20}),
+        ("molecule/search.json", {"q": "aspirin", "limit": 5}),
+    ]
+
+
+def test_search_molecules_returns_empty_list_when_key_missing_or_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    monkeypatch.setattr(client, "_get", lambda _path, _params=None: {"molecules": None})
+
+    assert client.search_molecules("aspirin") == []
+
+
+@pytest.mark.parametrize("blank", ["", "   \t\n"])
+def test_search_molecules_refuses_blank_query_without_requests(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    client = Chembl()
+    calls: list[tuple[str, dict[str, Any] | None]] = []
+    monkeypatch.setattr(
+        client, "_get", lambda path, params=None: calls.append((path, params)) or {}
+    )
+
+    with pytest.raises(ValueError, match="non-empty query"):
+        client.search_molecules(blank)
+
+    assert calls == []
+
+
+def test_score_molecule_tiers_pref_name_synonym_substring_and_unmatched() -> None:
+    """Exact pref_name (3) > exact synonym (2) > substring (1) > unmatched (0)."""
+    smiles = {"canonical_smiles": "CCO"}
+    exact_pref = {
+        "pref_name": " ASPIRIN ",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+    }
+    exact_syn_primary = {
+        "pref_name": "ACETYLSALICYLIC ACID",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+        "molecule_synonyms": [
+            {"molecule_synonym": "", "synonyms": None},
+            {"molecule_synonym": " Aspirin "},
+        ],
+    }
+    exact_syn_fallback = {
+        "pref_name": "ACETYLSALICYLIC ACID",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+        "molecule_synonyms": [{"synonyms": "ASPIRIN"}],
+    }
+    sub_pref = {
+        "pref_name": "ASPIRIN ALUMINUM",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+    }
+    sub_syn = {
+        "pref_name": "OTHER DRUG",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+        "molecule_synonyms": [{"molecule_synonym": "Buffered aspirin tablet"}],
+    }
+    unmatched = {
+        "pref_name": "CAFFEINE",
+        "max_phase": 4.0,
+        "molecule_structures": smiles,
+        "molecule_synonyms": None,
+    }
+
+    assert Chembl.score_molecule(exact_pref, " aspirin ") == (3, 1, 4.0)
+    assert Chembl.score_molecule(exact_syn_primary, "aspirin") == (2, 1, 4.0)
+    assert Chembl.score_molecule(exact_syn_fallback, "aspirin") == (2, 1, 4.0)
+    assert Chembl.score_molecule(sub_pref, "aspirin") == (1, 1, 4.0)
+    assert Chembl.score_molecule(sub_syn, "aspirin") == (1, 1, 4.0)
+    assert Chembl.score_molecule(unmatched, "aspirin") == (0, 1, 4.0)
+
+
+def test_score_molecule_prefers_smiles_then_higher_max_phase() -> None:
+    with_smiles_unapproved = {
+        "pref_name": "ASPIRIN",
+        "max_phase": None,
+        "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+    }
+    without_smiles_approved = {
+        "pref_name": "ASPIRIN",
+        "max_phase": 4.0,
+        "molecule_structures": None,
+    }
+    string_phase = {
+        "pref_name": "ASPIRIN",
+        "max_phase": "4.0",
+        "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+    }
+    bad_phase = {
+        "pref_name": "ASPIRIN",
+        "max_phase": "n/a",
+        "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+    }
+
+    s_with = Chembl.score_molecule(with_smiles_unapproved, "aspirin")
+    s_without = Chembl.score_molecule(without_smiles_approved, "aspirin")
+    s_string = Chembl.score_molecule(string_phase, "aspirin")
+    s_bad = Chembl.score_molecule(bad_phase, "aspirin")
+
+    assert s_with == (3, 1, 0.0)
+    assert s_without == (3, 0, 4.0)
+    assert s_string == (3, 1, 4.0)
+    assert s_bad == (3, 1, 0.0)
+    assert s_string > s_with > s_without
+
+
+def test_resolve_molecule_picks_exact_pref_name_regardless_of_chembl_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    monkeypatch.setattr(client, "search_molecules", lambda _q, **_kw: list(_IBUPROFEN_HITS))
+
+    mol = client.resolve_molecule("  ibuprofen  ")
+
+    assert mol["molecule_chembl_id"] == "CHEMBL521"
+    assert canonical_smiles(mol) == "CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+
+
+def test_resolve_molecule_matches_exact_synonym_when_pref_name_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    hits = [
+        {
+            "molecule_chembl_id": "CHEMBL999",
+            "pref_name": "ADVIL PM",
+            "max_phase": 4.0,
+            "molecule_structures": {"canonical_smiles": "C"},
+        },
+        _IBUPROFEN_HITS[2],
+    ]
+    monkeypatch.setattr(client, "search_molecules", lambda _q, **_kw: list(hits))
+
+    mol = client.resolve_molecule("Advil")
+
+    assert mol["molecule_chembl_id"] == "CHEMBL521"
+
+
+def test_resolve_molecule_prefers_entry_with_canonical_smiles_over_structureless(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    hits = [
+        {
+            "molecule_chembl_id": "CHEMBL_NO_STRUCT",
+            "pref_name": "ASPIRIN",
+            "max_phase": 4.0,
+            "molecule_structures": None,
+        },
+        {
+            "molecule_chembl_id": "CHEMBL25",
+            "pref_name": "ASPIRIN",
+            "max_phase": 2.0,
+            "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+        },
+    ]
+    monkeypatch.setattr(client, "search_molecules", lambda _q, **_kw: list(hits))
+
+    mol = client.resolve_molecule("aspirin")
+
+    assert mol["molecule_chembl_id"] == "CHEMBL25"
+    assert canonical_smiles(mol) == "CC(=O)Oc1ccccc1C(=O)O"
+
+
+def test_resolve_molecule_resolves_chembl_id_directly_via_get_molecules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    fetched_ids: list[list[str]] = []
+
+    def fake_get_molecules(ids: list[str]) -> dict[str, dict[str, Any]]:
+        fetched_ids.append(ids)
+        return {
+            "CHEMBL25": {
+                "molecule_chembl_id": "CHEMBL25",
+                "pref_name": "ASPIRIN",
+                "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+            }
+        }
+
+    def fail_search(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("search_molecules must not be called for a ChEMBL id")
+
+    monkeypatch.setattr(client, "get_molecules", fake_get_molecules)
+    monkeypatch.setattr(client, "search_molecules", fail_search)
+
+    mol = client.resolve_molecule(" chembl25 ")
+
+    assert fetched_ids == [["CHEMBL25"]]
+    assert mol["molecule_chembl_id"] == "CHEMBL25"
+    assert mol["pref_name"] == "ASPIRIN"
+
+
+def test_resolve_molecule_raises_when_chembl_id_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    monkeypatch.setattr(client, "get_molecules", lambda _ids: {})
+
+    with pytest.raises(ValueError, match="no molecule with id 'CHEMBL999999'"):
+        client.resolve_molecule("chembl999999")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_resolve_molecule_refuses_blank_name_without_requests(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    client = Chembl()
+    calls: list[Any] = []
+    monkeypatch.setattr(client, "_get", lambda *args: calls.append(args) or {})
+
+    with pytest.raises(ValueError, match="No molecule resolved"):
+        client.resolve_molecule(blank)
+
+    assert calls == []
+
+
+def test_resolve_molecule_raises_when_search_returns_no_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    monkeypatch.setattr(client, "search_molecules", lambda _q, **_kw: [])
+
+    with pytest.raises(ValueError, match="ChEMBL has no molecule matching 'notadrug'"):
+        client.resolve_molecule("notadrug")
+
+
+def test_resolve_molecule_raises_with_top_five_closest_hits_when_no_name_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Chembl()
+    unrelated = [
+        {"molecule_chembl_id": f"CHEMBL{i}", "pref_name": f"OTHER_{i}", "max_phase": 4.0}
+        for i in range(1, 7)
+    ]
+    monkeypatch.setattr(client, "search_molecules", lambda _q, **_kw: list(unrelated))
+
+    with pytest.raises(ValueError, match="No ChEMBL molecule name matches 'aspirin'") as exc_info:
+        client.resolve_molecule("aspirin")
+
+    message = str(exc_info.value)
+    for i in range(1, 6):
+        assert f"CHEMBL{i} (OTHER_{i})" in message
+    assert "CHEMBL6" not in message

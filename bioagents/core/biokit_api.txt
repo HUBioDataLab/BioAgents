@@ -203,12 +203,18 @@ biokit.data.chembl.Chembl(cache_dir: 'Path | str | None' = None) -> 'None'
         Batch-fetch molecule records, keyed by ChEMBL id.
     Chembl.get_target(self, target_chembl_id: 'str') -> 'dict[str, Any] | None'
         Return a target record, or None when ChEMBL has no such target.
+    Chembl.resolve_molecule(self, name: 'str') -> 'dict[str, Any]'
+        Resolve a molecule by ChEMBL id or ranked name search; pair with canonical_smiles().
     Chembl.resolve_target(self, target_chembl_id: 'str | None' = None, target_name: 'str | None' = None, *, organism: 'str | None' = 'Homo sapiens') -> 'dict[str, Any]'
         Resolve a target by id, else by ranked name search.
+    Chembl.score_molecule(cls, molecule: 'dict[str, Any]', query: 'str') -> 'tuple[int, int, float]'
+        Rank a molecule search hit against *query*. Higher sorts first.
     Chembl.score_target(cls, target: 'dict[str, Any]', query: 'str', organism: 'str | None') -> 'tuple[int, int, int]'
         Rank a search hit against *query*. Higher sorts first.
     Chembl.search_activities(self, target_chembl_id: 'str', *, activity_types: 'str | Sequence[str]' = 'IC50', max_value_nM: 'float | None' = None, max_records: 'int' = 1000, max_pages: 'int' = 10) -> 'Page'
         Return bounded nM activities for one target.
+    Chembl.search_molecules(self, query: 'str', *, limit: 'int' = 20) -> 'list[dict[str, Any]]'
+        Free-text molecule search by name or synonym.
     Chembl.search_targets(self, query: 'str', *, limit: 'int' = 20) -> 'list[dict[str, Any]]'
         Free-text target search.
 biokit.data.chembl.canonical_smiles(molecule: 'dict[str, Any]') -> 'str | None'

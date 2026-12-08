@@ -275,6 +275,92 @@ class Chembl:
 
     # -- molecules ------------------------------------------------------
 
+    def search_molecules(self, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Free-text molecule search by name or synonym."""
+        cleaned = query.strip()
+        if not cleaned:
+            raise ValueError("search_molecules requires a non-empty query.")
+        data = self._get("molecule/search.json", {"q": cleaned, "limit": limit})
+        return list(data.get("molecules") or [])
+
+    @staticmethod
+    def _molecule_synonyms(molecule: dict[str, Any]) -> list[str]:
+        """Synonyms recorded on a ChEMBL molecule entry."""
+        names: list[str] = []
+        for entry in molecule.get("molecule_synonyms") or []:
+            value = entry.get("molecule_synonym") or entry.get("synonyms")
+            if value:
+                names.append(str(value))
+        return names
+
+    @staticmethod
+    def _max_phase(molecule: dict[str, Any]) -> float:
+        """Numeric clinical phase (0.0 when absent or unparseable)."""
+        raw = molecule.get("max_phase")
+        if raw is None:
+            return 0.0
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @classmethod
+    def score_molecule(cls, molecule: dict[str, Any], query: str) -> tuple[int, int, float]:
+        """Rank a molecule search hit against *query*. Higher sorts first.
+
+        Prefers exact ``pref_name`` matches over exact synonym matches over
+        substring matches, then entries carrying a canonical SMILES, then
+        higher clinical development phase (``max_phase``).
+        """
+        wanted = query.strip().casefold()
+        pref = str(molecule.get("pref_name") or "").strip().casefold()
+        synonyms = [syn.strip().casefold() for syn in cls._molecule_synonyms(molecule)]
+
+        if pref == wanted:
+            name_score = 3
+        elif any(syn == wanted for syn in synonyms):
+            name_score = 2
+        elif wanted in pref or any(wanted in syn for syn in synonyms):
+            name_score = 1
+        else:
+            name_score = 0
+
+        smiles_score = 1 if canonical_smiles(molecule) else 0
+        return (name_score, smiles_score, cls._max_phase(molecule))
+
+    def resolve_molecule(self, name: str) -> dict[str, Any]:
+        """Resolve a molecule by ChEMBL id or ranked name search; pair with canonical_smiles().
+
+        Raises:
+            ValueError: when *name* is blank, the ChEMBL id does not exist, or
+                no search candidate matches *name*.
+        """
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError(
+                "No molecule resolved. Pass a compound name or a ChEMBL molecule id (CHEMBL...)."
+            )
+        if is_chembl_id(cleaned):
+            mol_id = cleaned.upper()
+            molecule = self.get_molecules([mol_id]).get(mol_id)
+            if molecule is None:
+                raise ValueError(f"ChEMBL has no molecule with id {mol_id!r}")
+            return molecule
+
+        candidates = self.search_molecules(cleaned)
+        if not candidates:
+            raise ValueError(f"ChEMBL has no molecule matching {cleaned!r}")
+
+        best = max(candidates, key=lambda m: self.score_molecule(m, cleaned))
+        if self.score_molecule(best, cleaned)[0] == 0:
+            raise ValueError(
+                f"No ChEMBL molecule name matches {cleaned!r}. Closest hits: "
+                + ", ".join(
+                    f"{m.get('molecule_chembl_id')} ({m.get('pref_name')})" for m in candidates[:5]
+                )
+            )
+        return best
+
     def get_molecules(self, chembl_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Batch-fetch molecule records, keyed by ChEMBL id."""
         out: dict[str, dict[str, Any]] = {}
