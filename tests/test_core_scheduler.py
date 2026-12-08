@@ -20,7 +20,12 @@ import pytest
 
 from bioagents.core.blackboard import Blackboard
 from bioagents.core.plan import Node, TaskGraph
-from bioagents.core.scheduler import NodeResult, ProducedFile, Scheduler
+from bioagents.core.scheduler import (
+    DISPATCH_GRACE_SEC,
+    NodeResult,
+    ProducedFile,
+    Scheduler,
+)
 from bioagents.core.verify import deliverables_verifier
 
 if TYPE_CHECKING:
@@ -815,3 +820,60 @@ def test_second_failure_still_skips_its_own_unsettled_descendants() -> None:
     by_id = {o.node_id: o for o in report.outcomes}
     assert by_id["a_shared"].detail == "blocked by left, which failed"
     assert by_id["z_only_right"].detail == "blocked by right, which failed"
+
+
+class TestExactBudgetDispatchGrace:
+    """A plan whose node budget matches the run budget must not die on dispatch jitter.
+
+    ``plan_run`` accepts ``critical_path_sec == budget_sec`` and its fallback
+    ``single_node_plan`` sets ``node.budget_sec = budget_sec``. On a real
+    clock, emitting ``run_started`` and entering the thread pool spends
+    milliseconds, so ``remaining`` is ``budget_sec - 0.001`` and a strict
+    ``node.budget_sec > remaining`` check skipped the sole node as unfunded
+    with zero seconds spent.
+    """
+
+    def test_a_full_budget_node_runs_on_a_real_clock(self) -> None:
+        seen_budgets: list[float] = []
+
+        def record_budget(node: Node, context: str, *, budget: float) -> NodeResult:
+            seen_budgets.append(budget)
+            return NodeResult(ok=True, summary="done")
+
+        # Real monotonic clock: elapsed between start and dispatch is > 0.
+        report = Scheduler(_one_node(300.0), record_budget, budget_sec=300.0).run()
+
+        assert report.ok
+        assert len(seen_budgets) == 1
+        # Funded time is still clamped to the run's remaining wall clock.
+        assert 299.0 <= seen_budgets[0] <= 300.0
+
+    def test_dispatch_grace_boundary_accepts_within_grace_and_refuses_beyond(self) -> None:
+        # Exact grace boundary: remaining = 299.0 for a 300.0s node still dispatches
+        # and funds at remaining (299.0), never exceeding the run deadline.
+        seen_budgets: list[float] = []
+
+        def record_budget(node: Node, context: str, *, budget: float) -> NodeResult:
+            seen_budgets.append(budget)
+            return NodeResult(ok=True, summary="done")
+
+        within = iter([0.0, DISPATCH_GRACE_SEC])
+        ok_report = Scheduler(
+            _one_node(300.0),
+            record_budget,
+            budget_sec=300.0,
+            clock=lambda: next(within, DISPATCH_GRACE_SEC),
+        ).run()
+        assert ok_report.ok
+        assert seen_budgets == [pytest.approx(300.0 - DISPATCH_GRACE_SEC)]
+
+        # Strictly beyond the grace window: still refused as unfunded.
+        beyond = iter([0.0, DISPATCH_GRACE_SEC + 0.1])
+        refused = Scheduler(
+            _one_node(300.0),
+            _Recorder(),
+            budget_sec=300.0,
+            clock=lambda: next(beyond, DISPATCH_GRACE_SEC + 0.1),
+        ).run()
+        assert refused.outcomes[0].status == "unfunded"
+        assert refused.budget_exhausted is True
