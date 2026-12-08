@@ -180,6 +180,32 @@ def test_every_declared_kind_is_a_lowercase_extension() -> None:
     assert all(k.startswith(".") and k == k.lower() for k in ARTIFACT_KINDS)
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "p53_sequence.fasta",
+        "insulin.fa",
+        "proteins.faa",
+        "ligands.smi",
+        "aspirin.smiles",
+        "ibuprofen.sdf",
+        "docked.pdbqt",
+    ],
+)
+def test_bio_and_chem_text_artifacts_are_classified_as_text(tmp_path: Path, filename: str) -> None:
+    # Arrange
+    path = tmp_path / filename
+    path.write_text("content\n", encoding="utf-8")
+
+    # Act
+    entry = artifact_entry(path, tmp_path)
+
+    # Assert
+    assert entry["type"] == "text"
+    assert entry["name"] == filename
+    assert entry["path"] == filename
+
+
 # -- structures ---------------------------------------------------------
 
 

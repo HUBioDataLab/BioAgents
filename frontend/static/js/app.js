@@ -1312,27 +1312,13 @@ function setActiveAgent(agentId, progress = 50) {
 // =====================================================
 
 function addArtifact(artifact) {
-    // Extract protein ID from PDB filename (e.g., "AF-P01308-F1-model_v6.pdb" -> "P01308")
-    const extractProteinId = (name) => {
-        if (!name) return null;
-        // Match UniProt ID pattern in filename
-        const match = name.match(/([A-Z][A-Z0-9]{4,5})/i);
-        return match ? match[1].toUpperCase() : null;
-    };
-
-    const newProteinId = artifact.type === 'pdb' ? extractProteinId(artifact.name) : null;
-
-    // Avoid duplicates by checking path, name, or protein ID for PDB files
+    // Avoid duplicates by exact path when both have a path, or by name when
+    // neither carries a path. Distinct files (such as receptor_raw.pdb and
+    // receptor_clean.pdb, or same basename in different subdirectories) are
+    // never collapsed together.
     const isDuplicate = state.artifacts.some(a => {
-        // Exact matches
-        if (a.path === artifact.path || a.name === artifact.name) return true;
-
-        // For PDB files, check if same protein ID
-        if (a.type === 'pdb' && artifact.type === 'pdb' && newProteinId) {
-            const existingProteinId = extractProteinId(a.name);
-            if (existingProteinId === newProteinId) return true;
-        }
-
+        if (a.path && artifact.path) return a.path === artifact.path;
+        if (!a.path && !artifact.path) return Boolean(a.name && a.name === artifact.name);
         return false;
     });
 
@@ -1478,7 +1464,7 @@ function artifactKind(artifact) {
 }
 
 const IMAGE_KINDS = ['png', 'jpg', 'gif', 'svg'];
-const TEXT_KINDS = ['csv', 'tsv', 'json', 'md', 'txt', 'py', 'js', 'sh', 'fasta', 'fa', 'faa', 'log', 'yaml', 'yml'];
+const TEXT_KINDS = ['csv', 'tsv', 'json', 'md', 'txt', 'py', 'js', 'sh', 'fasta', 'fa', 'faa', 'smi', 'smiles', 'sdf', 'pdbqt', 'log', 'yaml', 'yml'];
 
 // What a text preview shows. A whole results table does not belong in a modal.
 const PREVIEW_CHARS = 20000;
@@ -1499,7 +1485,7 @@ function previewArtifact(artifact) {
         // Nothing the server sends carries the file's content, so the
         // preview read `artifact.preview`, found nothing, and every modal
         // said "No preview available". It is fetched when it is wanted.
-        fetch(artifactUrl(artifact.path))
+        fetch(artifactUrl(artifact))
             .then(response => {
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 return response.text();
@@ -1546,6 +1532,12 @@ function showArtifactPreviewModal(artifact) {
         py: { icon: 'code', color: 'yellow', label: 'Python Code' },
         js: { icon: 'code', color: 'yellow', label: 'JavaScript' },
         fasta: { icon: 'genetics', color: 'primary', label: 'Sequence' },
+        fa: { icon: 'genetics', color: 'primary', label: 'Sequence' },
+        faa: { icon: 'genetics', color: 'primary', label: 'Sequence' },
+        smi: { icon: 'science', color: 'teal', label: 'SMILES' },
+        smiles: { icon: 'science', color: 'teal', label: 'SMILES' },
+        sdf: { icon: 'science', color: 'teal', label: 'Molecule' },
+        pdbqt: { icon: 'view_in_ar', color: 'indigo', label: 'Docking Structure' },
         txt: { icon: 'article', color: 'slate', label: 'Text' },
         sh: { icon: 'terminal', color: 'green', label: 'Shell Script' },
     };
@@ -1606,7 +1598,7 @@ function showArtifactPreviewModal(artifact) {
         } else {
             previewHtml = `<pre class="text-xs whitespace-pre-wrap overflow-auto max-h-96">${escapeHtml(preview)}</pre>`;
         }
-    } else {
+    } else if (preview) {
         // Code or text
         previewHtml = `<pre class="text-xs font-mono whitespace-pre-wrap overflow-auto max-h-96 text-text-theme">${escapeHtml(preview)}</pre>`;
     }
