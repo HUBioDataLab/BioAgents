@@ -62,6 +62,13 @@ ARTIFACT_KINDS = {
     ".pkl": "model",
     ".txt": "text",
     ".md": "text",
+    ".fasta": "text",
+    ".fa": "text",
+    ".faa": "text",
+    ".smi": "text",
+    ".smiles": "text",
+    ".sdf": "text",
+    ".pdbqt": "text",
 }
 
 
