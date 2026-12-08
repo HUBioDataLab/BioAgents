@@ -541,10 +541,13 @@ def test_run_task_wires_default_chat_gpus_budgets_and_logs_summary(
     with caplog.at_level(logging.INFO, logger="bioagents.core.run"):
         result = run_task("dock ligands", cfg)
 
-    # Assert — planner saw requirements, synthesizer saw the raw task.
+    # Assert — planner saw requirements, budget, and non-default step cap;
+    # synthesizer saw the raw task.
     planner_prompt = scripted.calls[0][1][-1].content
     assert "dock ligands" in planner_prompt
     assert "scores.csv" in planner_prompt
+    assert "120s" in planner_prompt
+    assert "5 code cells" in planner_prompt
     synth_prompt = scripted.calls[-1][1][-1].content
     assert "Task: dock ligands" in synth_prompt
 
