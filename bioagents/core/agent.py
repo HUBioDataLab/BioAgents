@@ -72,15 +72,33 @@ MIN_CELL_SEC = 15.0
 #: disk.
 REPORTING_RESERVE_SEC = 90.0
 
-#: Below this there is no time to work, only time to report. The floor
-#: exists because the two constants above used to fight: `_cell_budget`
-#: floored its answer at MIN_CELL_SEC, which overrode the subtraction that
-#: protects the reserve, so with 100s left a cell was handed 15s, ran into
-#: the reserve and was killed with heartbeat 0 -- it never started. The
-#: agent then did the same with every turn it had left. Task 3's
-#: blast_viral node spent its last turns exactly so, after one real cell
-#: had already timed out on the NCBI queue.
+#: Maximum share of a node's budget held back for reporting, capped at
+#: :data:`REPORTING_RESERVE_SEC`. On a 600s-3600s batch node the 90s cap wins
+#: unchanged; on a 60s-130s interactive node, a flat 90s reserve locks away
+#: 69%-150% of the node so it either cannot run at all or gets killed seconds
+#: after finishing its first cell with its deliverables already on disk.
+REPORTING_RESERVE_SHARE = 0.15
+
+#: Below this there is no time to work on a batch node, only time to report.
+#: Kept as the cap for :func:`working_floor`; shorter nodes scale the reserve
+#: down with :func:`reporting_reserve` so they can still execute cells.
 WORKING_FLOOR_SEC = MIN_CELL_SEC + REPORTING_RESERVE_SEC
+
+
+def reporting_reserve(budget: float) -> float:
+    """Seconds of *budget* held back so a timed-out node still has room to report.
+
+    Capped at :data:`REPORTING_RESERVE_SEC` for long batch nodes (600s+), and
+    scaled to :data:`REPORTING_RESERVE_SHARE` for shorter interactive nodes so
+    a 60s or 130s node is not locked out of its own budget.
+    """
+    return min(REPORTING_RESERVE_SEC, max(0.0, budget) * REPORTING_RESERVE_SHARE)
+
+
+def working_floor(budget: float) -> float:
+    """Minimum remaining seconds needed to justify running a cell for *budget*."""
+    return MIN_CELL_SEC + reporting_reserve(budget)
+
 
 #: Similarity at which a cell is a corrected copy of the last one rather
 #: than the next step. Task 2's interactions_rank node sent eight in a row
@@ -125,6 +143,9 @@ Available to you:
   `biokit.fold`, `biokit.homology`,
   `biokit.data.pdb`, `biokit.data.chembl`, `biokit.data.uniprot`,
   `biokit.data.blast`, `biokit.data.pubmed`, `biokit.data.variants`.
+  For AlphaFold DB structures, query
+  `https://alphafold.ebi.ac.uk/api/prediction/<ACCESSION>` and read its
+  `pdbUrl` or `cifUrl` rather than guessing a `model_vN` filename.
 - rdkit, numpy, pandas, scikit-learn, torch, transformers, biopython, vina,
   meeko, gemmi, matplotlib.
 - `/workspace`, a directory shared with every other agent on this task. Write
@@ -510,16 +531,21 @@ class CodeAgent:
         # and a monotonic clock has no relation to one.
         started_wall = time.time()
         deadline = started + budget
+        reserve = reporting_reserve(budget)
+        floor = MIN_CELL_SEC + reserve
         messages = self.instructions(node, context)
         transcript: list[str] = []
         model = model_for(node.tier)
         nudged = False
         previous_code = ""
+        ran_cell = False
 
         for step in range(1, self.max_steps + 1):
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return self._stopped(node, "ran out of time", step - 1, started, transcript)
+            if remaining < floor:
+                return self._out_of_time(
+                    node, messages, model, deadline, started, step - 1, transcript, ran_cell
+                )
 
             reply_text = self._ask_model(
                 node, messages, step=step, model=model, remaining=remaining
@@ -551,12 +577,22 @@ class CodeAgent:
             previous_code = code
 
             remaining = deadline - time.monotonic()
-            if remaining < WORKING_FLOOR_SEC:
-                return self._stopped(node, "ran out of time", step, started, transcript)
+            # Before any cell has run there is no partial work on disk to hold a
+            # large initial reserve for: scale the first cell's reserve to what
+            # actually remains so a slow first model call does not discard code
+            # that still has ample time to run.
+            cell_reserve = reserve if ran_cell else min(reserve, reporting_reserve(remaining))
+            if remaining < MIN_CELL_SEC + cell_reserve:
+                return self._out_of_time(
+                    node, messages, model, deadline, started, step, transcript, ran_cell
+                )
 
+            ran_cell = True
             cell_started = time.monotonic()
             try:
-                result = self.sandbox.execute(code, budget=self._cell_budget(remaining))
+                result = self.sandbox.execute(
+                    code, budget=self._cell_budget(remaining, reserve=cell_reserve)
+                )
             except Exception as exc:  # a sandbox may raise anything  # noqa: BLE001
                 # Not the end of the node. The exception used to travel to
                 # the scheduler, which failed the node outright, so a cell
@@ -636,16 +672,36 @@ class CodeAgent:
             return False
         return bool(verify_deliverables(node, self.workspace, since=started_at))
 
-    def _cell_budget(self, remaining: float) -> float:
-        """How long one cell may run, keeping a reserve to report with.
+    def _cell_budget(self, remaining: float, *, reserve: float = REPORTING_RESERVE_SEC) -> float:
+        """How long one cell may run, keeping *reserve* seconds to report with.
 
         No floor: the caller does not get here with less than
-        :data:`WORKING_FLOOR_SEC` left, so the subtraction is always at
+        ``MIN_CELL_SEC + reserve`` left, so the subtraction is always at
         least :data:`MIN_CELL_SEC`. A floor here would override the
         subtraction and spend the reserve, which is the bug it looked like
         a safeguard against.
         """
-        return remaining - REPORTING_RESERVE_SEC
+        return remaining - reserve
+
+    def _out_of_time(
+        self,
+        node: Node,
+        messages: list[Message],
+        model: str,
+        deadline: float,
+        started: float,
+        steps: int,
+        transcript: list[str],
+        ran_cell: bool,
+    ) -> AgentResult:
+        """Stop when no working time remains, spending any reserve to report prior work."""
+        if ran_cell:
+            salvaged = self._last_call(
+                node, messages, model, deadline, started, reason="time", steps=steps
+            )
+            if salvaged is not None:
+                return salvaged
+        return self._stopped(node, "ran out of time", steps, started, transcript)
 
     def _steps_left(self, step: int) -> str:
         """The turn counter the model needs to decide when to stop."""
@@ -667,6 +723,9 @@ class CodeAgent:
         model: str,
         deadline: float,
         started: float,
+        *,
+        reason: str = "turns",
+        steps: int | None = None,
     ) -> AgentResult | None:
         """One extra turn, for a final answer over work already done.
 
@@ -677,10 +736,11 @@ class CodeAgent:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
+        exhausted = "out of time" if reason == "time" else "out of turns"
         messages.append(
             Message(
                 "user",
-                "You are out of turns. Reply with prose, not code: summarise what you "
+                f"You are {exhausted}. Reply with prose, not code: summarise what you "
                 "achieved, name the files you left in /workspace, and say plainly what "
                 "is missing. This is the only thing that will be reported.",
             )
@@ -695,11 +755,15 @@ class CodeAgent:
         if not summary:
             return None
         self._emit("thought", node_id=node.id, text=clip(summary, 500))
-        logger.info("node %s ran out of steps; salvaged a summary", node.id)
+        logger.info(
+            "node %s ran out of %s; salvaged a summary",
+            node.id,
+            "time" if reason == "time" else "steps",
+        )
         return AgentResult(
             ok=False,
             summary=clip(summary, 1500),
-            steps=self.max_steps,
+            steps=self.max_steps if steps is None else steps,
             elapsed_sec=time.monotonic() - started,
             transcript=(),
         )
@@ -818,6 +882,7 @@ __all__ = [
     "MAX_OBSERVATION_CHARS",
     "MIN_CELL_SEC",
     "REPORTING_RESERVE_SEC",
+    "REPORTING_RESERVE_SHARE",
     "RESEND_MIN_DUPLICATED_CHARS",
     "RESEND_MIN_RATIO",
     "ROLE_NOTES",
@@ -831,5 +896,7 @@ __all__ = [
     "extract_code",
     "prose_of",
     "report_container_output",
+    "reporting_reserve",
     "system_prompt",
+    "working_floor",
 ]

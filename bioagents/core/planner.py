@@ -172,6 +172,29 @@ def _is_a_chain(graph: TaskGraph) -> bool:
     return len(graph.nodes) >= CHAIN_LENGTH and graph.width == 1
 
 
+def _planning_prompt(
+    task: str, *, budget_sec: float | None = None, max_steps: int | None = None
+) -> str:
+    """Attach the run's real limits to the user message, keeping the system prefix cached.
+
+    Without the run budget in the first turn, every interactive run (300s) is
+    planned against the system prompt's batch examples, rejected by
+    :func:`_does_not_fit`, and forced to pay a second strong-model call just
+    to learn what the budget was.
+    """
+    limits: list[str] = []
+    if budget_sec is not None:
+        limits.append(
+            f"Wall-clock budget for this run: {budget_sec:.0f}s "
+            "(keep the plan's critical path within it)."
+        )
+    if max_steps is not None and max_steps != DEFAULT_MAX_STEPS:
+        limits.append(f"Each node gets {max_steps} code cells.")
+    if not limits:
+        return task
+    return task + "\n\n" + " ".join(limits)
+
+
 def plan_run(
     chat: Chat,
     task: str,
@@ -179,6 +202,7 @@ def plan_run(
     usage: Usage | None = None,
     max_attempts: int = MAX_PLAN_ATTEMPTS,
     budget_sec: float | None = None,
+    max_steps: int | None = None,
 ) -> TaskGraph:
     """Ask the model for a plan, validating and repairing it.
 
@@ -198,7 +222,10 @@ def plan_run(
             a structure and no RMSD.
     """
     counter = usage if usage is not None else Usage()
-    messages = [Message("system", PLANNER_SYSTEM), Message("user", task)]
+    messages = [
+        Message("system", PLANNER_SYSTEM),
+        Message("user", _planning_prompt(task, budget_sec=budget_sec, max_steps=max_steps)),
+    ]
     last_error = ""
     questioned = False
 

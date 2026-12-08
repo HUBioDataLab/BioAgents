@@ -603,6 +603,25 @@ class TestAPlanMustFitTheRunItIsFor:
         assert len(graph.nodes) == 2
         assert len(chat.seen) == 1
 
+    def test_the_first_prompt_states_the_run_budget_and_non_default_step_cap(self) -> None:
+        """Without the budget up front, every 300s interactive run paid a wasted repair call."""
+        from bioagents.core.agent import DEFAULT_MAX_STEPS
+
+        chat = StubChat(self._plan(60, 110))
+        plan_run(chat, "analyse p53", budget_sec=300.0, max_steps=6)
+
+        assert chat.seen[0][0] == Message("system", PLANNER_SYSTEM)
+        user_prompt = chat.seen[0][1].content
+        assert "analyse p53" in user_prompt
+        assert "300s" in user_prompt
+        assert "6 code cells" in user_prompt
+
+        # Default step cap is already in PLANNER_SYSTEM, so it is not repeated.
+        default_chat = StubChat(self._plan(600))
+        plan_run(default_chat, "analyse p53", budget_sec=3600.0, max_steps=DEFAULT_MAX_STEPS)
+        assert "3600s" in default_chat.seen[0][1].content
+        assert "code cells" not in default_chat.seen[0][1].content
+
     def test_without_a_budget_nothing_is_checked(self) -> None:
         # The planner is used in places that do not fund a run.
         chat = StubChat(self._plan(2000, 2000))

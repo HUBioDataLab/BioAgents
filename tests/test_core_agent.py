@@ -19,7 +19,9 @@ import pytest
 from bioagents.core.agent import (
     CONTAINER_LOG_LINES,
     MAX_OBSERVATION_CHARS,
+    MIN_CELL_SEC,
     REPORTING_RESERVE_SEC,
+    REPORTING_RESERVE_SHARE,
     RESEND_MIN_DUPLICATED_CHARS,
     RESEND_MIN_RATIO,
     ROLE_NOTES,
@@ -32,7 +34,9 @@ from bioagents.core.agent import (
     code_executor,
     extract_code,
     report_container_output,
+    reporting_reserve,
     system_prompt,
+    working_floor,
 )
 from bioagents.core.llm import Message, Reply, Usage
 from bioagents.core.plan import ALL_ROLES, ROLES, Node
@@ -722,19 +726,154 @@ class TestTheReportingReserveIsNotSpentOnCells:
         assert WORKING_FLOOR_SEC == MIN_CELL_SEC + REPORTING_RESERVE_SEC
 
     def test_a_node_inside_the_floor_stops_rather_than_sending_a_doomed_cell(self) -> None:
-        # Arrange
-        from bioagents.core.agent import WORKING_FLOOR_SEC
-
+        # Arrange: a node whose remaining budget is below its own working floor
+        # cannot safely start a cell and stops without burning a model call.
         sandbox = _Sandbox([_Exec()])
-        agent = CodeAgent(_Chat(["```python\nprint(1)\n```"]), sandbox)
+        chat = _Chat(["```python\nprint(1)\n```"])
+        agent = CodeAgent(chat, sandbox)
 
-        # Act: a node whose whole budget is already inside the floor.
-        result = agent.run(_node(), budget=WORKING_FLOOR_SEC - 1.0)
+        # Act: below MIN_CELL_SEC / (1 - REPORTING_RESERVE_SHARE), the node starts
+        # inside its own floor.
+        result = agent.run(_node(), budget=MIN_CELL_SEC)
 
-        # Assert: no cell was issued, and the node said why.
+        # Assert: no model call and no cell were issued, and the node said why.
+        assert chat.seen == []
         assert sandbox.ran == []
         assert not result.ok
         assert "time" in result.summary.lower()
+
+    def test_a_short_interactive_node_scales_its_reserve_instead_of_locking_itself_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A flat 90s reserve made 60s-130s interactive nodes unrunnable.
+
+        In a 300s browser run, fetch_uniprot was funded 130s; with a fixed
+        105s floor it only had 25s to work, finished downloading both files at
+        25s, and was killed on step 2 with 98.5s still left on its clock.
+        """
+        # Batch nodes (600s+) keep the full 90s reserve; short nodes scale by 15%.
+        assert reporting_reserve(3600.0) == REPORTING_RESERVE_SEC
+        assert reporting_reserve(600.0) == REPORTING_RESERVE_SEC
+        assert reporting_reserve(130.0) == pytest.approx(130.0 * REPORTING_RESERVE_SHARE)
+        assert reporting_reserve(60.0) == pytest.approx(60.0 * REPORTING_RESERVE_SHARE)
+        assert reporting_reserve(-5.0) == 0.0
+        assert working_floor(600.0) == WORKING_FLOOR_SEC
+        assert working_floor(130.0) == pytest.approx(MIN_CELL_SEC + 130.0 * REPORTING_RESERVE_SHARE)
+
+        # Simulate run 7451f62e8a0e: 130s funded, step 1 finishes at 25s,
+        # step 2 LLM replies at 31.5s (98.5s remaining < 105s old floor).
+        clock = [1000.0]
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: clock[0])
+
+        class _TimedChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                clock[0] += 10.0 if len(self.seen) == 0 else 6.5
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        class _TimedSandbox(_Sandbox):
+            def __init__(self) -> None:
+                super().__init__(
+                    [_Exec(stdout="fetched"), _Exec(status="final_answer", value="ok")]
+                )
+                self.budgets: list[float] = []
+
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.budgets.append(kwargs["budget"])
+                if len(self.ran) == 0:
+                    clock[0] += 15.0
+                return super().execute(code, **kwargs)
+
+        sandbox = _TimedSandbox()
+        chat = _TimedChat(["```python\nfetch()\n```", "```python\nfinal_answer('ok')\n```"])
+        result = CodeAgent(chat, sandbox).run(_node(id="fetch_uniprot"), budget=130.0)
+
+        assert result.ok is True
+        assert result.steps == 2
+        assert len(sandbox.ran) == 2
+        # Step 1 (no prior cell) ran at t=10s (120s left) with reserve scaled to 120s -> 102.0s.
+        assert sandbox.budgets[0] == pytest.approx(120.0 - reporting_reserve(120.0))
+        # Step 2 (after cell 1 ran) keeps the full 130s reserve -> 79.0s.
+        assert sandbox.budgets[1] == pytest.approx(98.5 - reporting_reserve(130.0))
+
+        # Step 1 after a slow model call (e.g., 179s of 218s, 39s remaining):
+        # no partial work exists yet, so the reserve scales to what remains and
+        # the already-generated cell runs rather than being discarded.
+        slow_clock = [0.0]
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: slow_clock[0])
+
+        class _SlowFirstCallChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                slow_clock[0] += 179.0
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        slow_sandbox = _TimedSandbox()
+        slow_sandbox.results = [_Exec(status="final_answer", value="done")]
+        slow_result = CodeAgent(
+            _SlowFirstCallChat(["```python\nfinal_answer('done')\n```"]), slow_sandbox
+        ).run(_node(id="structure_analysis"), budget=218.0)
+
+        assert slow_result.ok is True
+        assert slow_result.steps == 1
+        assert slow_sandbox.budgets[0] == pytest.approx(39.0 - reporting_reserve(39.0))
+
+    def test_entering_the_reserve_after_work_ran_salvages_a_summary(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The reporting reserve exists so a timed-out node can report what is on disk."""
+        clock = [0.0]
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: clock[0])
+
+        class _TimeoutSandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.ran.append(code)
+                clock[0] += 810.0
+                raise RuntimeError("Cell exceeded its 800s budget")
+
+        chat = _Chat(["```python\nblast()\n```", "Partial BLAST output saved to hits.tsv."])
+        sandbox = _TimeoutSandbox([])
+
+        with caplog.at_level(logging.INFO, logger="bioagents.core.agent"):
+            result = CodeAgent(chat, sandbox).run(_node(id="blast"), budget=900.0)
+
+        assert result.ok is False
+        assert result.steps == 1
+        assert len(sandbox.ran) == 1
+        assert "hits.tsv" in result.summary
+        assert "You are out of time." in chat.seen[-1][-1].content
+        assert "node blast ran out of time; salvaged a summary" in caplog.messages
+
+    def test_entering_the_reserve_falls_back_to_stopped_when_salvage_returns_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = [0.0]
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: clock[0])
+
+        class _SlowSandbox(_Sandbox):
+            def execute(self, code: str, **kwargs: Any) -> _Exec:
+                self.ran.append(code)
+                clock[0] += 810.0
+                return _Exec(stdout="partial")
+
+        class _EmptySalvageChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                if len(self.seen) == 0:
+                    return super().__call__(messages, model=model, timeout=timeout)
+                self.seen.append(list(messages))
+                return Reply(text="", model=model)
+
+        result = CodeAgent(_EmptySalvageChat(["```python\nwork()\n```"]), _SlowSandbox([])).run(
+            _node(), budget=900.0
+        )
+
+        assert result.ok is False
+        assert result.steps == 1
+        assert result.summary == "node 'dock' ran out of time without calling final_answer"
+
+    def test_the_system_prompt_points_alphafold_lookups_at_the_prediction_api(self) -> None:
+        # Hard-coded model_v1..v4 filenames broke once AlphaFold DB moved to v6,
+        # and structure/coder nodes fetch AlphaFold models just as often as retrieval.
+        assert "alphafold.ebi.ac.uk/api/prediction/" in SYSTEM_PROMPT
+        assert "pdbUrl" in SYSTEM_PROMPT
 
 
 class TestTheGenomicsNoteNamesWhereSubjectsComeFrom:
@@ -1282,14 +1421,35 @@ class TestAgentDetailsAndEdgeCases:
         assert zero.summary == "node 'dock' ran out of time without calling final_answer"
         assert "node dock stopped: ran out of time" in caplog.messages
 
-        # Sub-second budget (0.5s): enters loop, gets code, then hits WORKING_FLOOR_SEC.
-        sub = CodeAgent(_Chat(["```python\nx = 1\n```"]), _Sandbox([])).run(_node(), budget=0.5)
+        # Sub-second budget (0.5s): already below floor, stops before calling the model.
+        sub_chat = _Chat(["```python\nx = 1\n```"])
+        sub = CodeAgent(sub_chat, _Sandbox([])).run(_node(), budget=0.5)
         assert sub.ok is False
-        assert sub.steps == 1
-        assert sub.transcript == ("x = 1",)
+        assert sub.steps == 0
+        assert sub.transcript == ()
+        assert sub_chat.seen == []
         assert sub.summary == "node 'dock' ran out of time without calling final_answer"
 
-        # Exactly WORKING_FLOOR_SEC remaining (pinned clock) executes the cell.
+        # Crossing the floor *during* the model call stops without running a doomed cell.
+        clock = [100.0]
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: clock[0])
+
+        class _SlowModelChat(_Chat):
+            def __call__(self, messages: Any, *, model: str, timeout: float = 180.0) -> Reply:
+                clock[0] += 45.0
+                return super().__call__(messages, model=model, timeout=timeout)
+
+        cross_sandbox = _Sandbox([_Exec()])
+        crossed = CodeAgent(_SlowModelChat(["```python\nx = 1\n```"]), cross_sandbox).run(
+            _node(), budget=60.0
+        )
+        assert crossed.ok is False
+        assert crossed.steps == 1
+        assert crossed.transcript == ("x = 1",)
+        assert cross_sandbox.ran == []
+        assert crossed.summary == "node 'dock' ran out of time without calling final_answer"
+
+        # Exactly working_floor(budget) remaining (pinned clock) executes the cell.
         monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: 100.0)
         sandbox = _Sandbox([_Exec(status="final_answer", value="done")])
         exact = CodeAgent(_Chat(["```python\nfinal_answer('done')\n```"]), sandbox).run(
@@ -1543,7 +1703,7 @@ class TestAgentDetailsAndEdgeCases:
         result = executor(_node(deliverables=("res.csv",)), "", budget=200.0)
 
         assert result.ok is True
-        assert seen_budgets[0] == pytest.approx(200.0 - REPORTING_RESERVE_SEC, abs=1.0)
+        assert seen_budgets[0] == pytest.approx(200.0 - reporting_reserve(200.0), abs=1.0)
         assert any(k == "code" for k, _ in events)
         # Workspace was wired so the deliverable nudge fired after step 1.
         assert "/workspace now holds every file" in chat.seen[1][-1].content
