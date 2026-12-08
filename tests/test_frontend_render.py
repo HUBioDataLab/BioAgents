@@ -409,3 +409,268 @@ class TestBioAndChemArtifactPreview:
         assert result["fetchCalls"] == []
         assert len(result["modals"]) == 1
         assert "No preview available" in result["modals"][0]
+
+
+def _run_app_scenario(scenario_js: str) -> dict[str, Any]:
+    """Execute *scenario_js* against the real `app.js` in a minimal Node VM."""
+    harness = f"""
+const fs = require('fs');
+const vm = require('vm');
+const render = require({json.dumps(str(RENDER_JS))});
+const appSource = fs.readFileSync({json.dumps(str(APP_JS))}, 'utf8');
+
+function makeElement(tag) {{
+    const listeners = {{}};
+    return {{
+        tagName: (tag || 'div').toUpperCase(),
+        style: {{}},
+        classList: {{ add() {{}}, remove() {{}}, toggle() {{}}, contains() {{ return false; }} }},
+        dataset: {{}},
+        children: [],
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        scrollHeight: 40,
+        appendChild(child) {{ this.children.push(child); return child; }},
+        addEventListener(type, fn) {{ (listeners[type] ||= []).push(fn); }},
+        async dispatch(type, event) {{
+            for (const fn of (listeners[type] || [])) {{ await fn(event); }}
+        }},
+        querySelector(sel) {{ return this._selectors?.[sel] || null; }},
+        querySelectorAll(sel) {{ return this._allSelectors?.[sel] || []; }},
+        click() {{}},
+        remove() {{}},
+    }};
+}}
+
+const attachBtn = makeElement('button');
+const queryInput = makeElement('textarea');
+const clearBtn = makeElement('button');
+const artifactsList = makeElement('div');
+artifactsList._selectors = {{ '.clear-artifacts': clearBtn }};
+const projectTitle = makeElement('span');
+const body = makeElement('body');
+const storage = new Map();
+const fetchCalls = [];
+let fetchHandler = async (url, opts) => ({{ ok: true, status: 200, statusText: 'OK', json: async () => ({{}}) }});
+
+const sandbox = {{
+    ...render,
+    console: {{ log() {{}}, error() {{}}, warn() {{}} }},
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    URLSearchParams,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    FormData: class {{
+        constructor() {{ this.fields = {{}}; }}
+        append(k, v) {{ this.fields[k] = v; }}
+    }},
+    navigator: {{ userAgent: 'node-test' }},
+    screen: {{ width: 1280, height: 800 }},
+    localStorage: {{
+        getItem(k) {{ return storage.has(k) ? storage.get(k) : null; }},
+        setItem(k, v) {{ storage.set(k, String(v)); }},
+    }},
+    window: {{
+        location: {{ protocol: 'http:', origin: 'http://localhost:8000', host: 'localhost:8000' }},
+    }},
+    document: {{
+        head: makeElement('head'),
+        body,
+        addEventListener() {{}},
+        createElement: makeElement,
+        getElementById(id) {{
+            if (id === 'queryInput') return queryInput;
+            if (id === 'artifactsList') return artifactsList;
+            if (id === 'projectTitle') return projectTitle;
+            return makeElement('div');
+        }},
+        querySelector(sel) {{
+            if (sel === 'button[title="Attach File"]') return attachBtn;
+            return null;
+        }},
+        querySelectorAll() {{ return []; }},
+    }},
+    fetch: async (url, opts) => {{
+        fetchCalls.push({{ url: String(url), method: opts?.method || 'GET' }});
+        return fetchHandler(String(url), opts);
+    }},
+    _harness: {{
+        attachBtn,
+        queryInput,
+        clearBtn,
+        artifactsList,
+        projectTitle,
+        body,
+        fetchCalls,
+        setFetchHandler(fn) {{ fetchHandler = fn; }},
+    }},
+}};
+sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+vm.runInContext(appSource, ctx);
+vm.runInContext(`
+    elements.queryInput = _harness.queryInput;
+    elements.artifactsList = _harness.artifactsList;
+    elements.projectTitle = _harness.projectTitle;
+    elements.terminalContent = null;
+    elements.toastContainer = null;
+    elements.recentSessions = null;
+    elements.chatMessages = null;
+    elements.welcomeState = null;
+    loadStructure = () => {{}};
+`, ctx);
+
+(async () => {{
+    const result = await vm.runInContext(`(async () => {{ {scenario_js} }})()`, ctx);
+    process.stdout.write(JSON.stringify(result));
+}})().catch((err) => {{
+    process.stderr.write(String(err && err.stack || err));
+    process.exit(1);
+}});
+"""
+    done = subprocess.run(
+        ["node", "-e", harness],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return dict(json.loads(done.stdout))
+
+
+class TestUploadAndClearArtifactsFlow:
+    """End-to-end JS behavior for uploads, prompts, and clearing artifacts."""
+
+    def test_pdf_upload_passes_session_id_and_uses_v2_workspace_prompt(self) -> None:
+        result = _run_app_scenario("""
+            state.currentSessionId = 'session_42';
+            _harness.setFetchHandler(async () => ({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                json: async () => ({
+                    name: 'paper.pdf',
+                    path: 'paper.pdf',
+                    type: 'file',
+                    size: 1234,
+                    session_id: 'session_42',
+                }),
+            }));
+            initFileAttachment();
+            const fileInput = _harness.body.children.find(c => c.id === 'fileInput');
+            await fileInput.dispatch('change', {
+                target: { files: [{ name: 'paper.pdf', size: 1234, text: async () => '' }] },
+            });
+            return {
+                fetchCalls: _harness.fetchCalls,
+                prompt: _harness.queryInput.value,
+                artifacts: state.artifacts,
+            };
+        """)
+
+        assert result["fetchCalls"] == [
+            {"url": "http://localhost:8000/api/upload?session_id=session_42", "method": "POST"}
+        ]
+        assert "/workspace/paper.pdf" in result["prompt"]
+        assert "undefined" not in result["prompt"]
+        assert "extract_pdf_text_spacy_layout" not in result["prompt"]
+        assert result["artifacts"] == [
+            {
+                "name": "paper.pdf",
+                "path": "paper.pdf",
+                "type": "file",
+                "size": 1234,
+                "isUpload": True,
+            }
+        ]
+
+    def test_upload_without_session_adopts_server_session_id(self) -> None:
+        result = _run_app_scenario("""
+            state.currentSessionId = null;
+            _harness.setFetchHandler(async () => ({
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                json: async () => ({
+                    name: '1abc.pdb',
+                    path: '1abc.pdb',
+                    type: 'pdb',
+                    size: 512,
+                    session_id: 's_server_99',
+                }),
+            }));
+            initFileAttachment();
+            const fileInput = _harness.body.children.find(c => c.id === 'fileInput');
+            await fileInput.dispatch('change', {
+                target: { files: [{ name: '1abc.pdb', size: 512, text: async () => 'ATOM' }] },
+            });
+            return {
+                fetchCalls: _harness.fetchCalls,
+                sessionId: state.currentSessionId,
+                prompt: _harness.queryInput.value,
+                artifacts: state.artifacts,
+            };
+        """)
+
+        assert result["fetchCalls"] == [
+            {"url": "http://localhost:8000/api/upload", "method": "POST"}
+        ]
+        assert result["sessionId"] == "s_server_99"
+        assert "/workspace/1abc.pdb" in result["prompt"]
+        assert "undefined" not in result["prompt"]
+        assert result["artifacts"][0]["path"] == "1abc.pdb"
+        assert result["artifacts"][0]["type"] == "pdb"
+
+    def test_start_new_session_skips_clear_and_clear_button_passes_session_id(self) -> None:
+        result = _run_app_scenario("""
+            startNewSession();
+            const callsAfterStart = [..._harness.fetchCalls];
+            const sid = state.currentSessionId;
+            state.artifacts = [{ name: 'a.csv', path: 'a.csv', type: 'data', size: 10 }];
+            renderArtifacts();
+            await _harness.clearBtn.dispatch('click', {});
+            return {
+                callsAfterStart,
+                sid,
+                allCalls: _harness.fetchCalls,
+                artifactsAfterClear: state.artifacts,
+            };
+        """)
+
+        assert result["callsAfterStart"] == []
+        assert result["allCalls"] == [
+            {
+                "url": f"http://localhost:8000/api/clear-artifacts?session_id={result['sid']}",
+                "method": "POST",
+            }
+        ]
+        assert result["artifactsAfterClear"] == []
+
+    def test_clear_button_handles_server_error_gracefully(self) -> None:
+        result = _run_app_scenario("""
+            state.currentSessionId = 'session_err';
+            state.artifacts = [{ name: 'a.csv', path: 'a.csv', type: 'data', size: 10 }];
+            _harness.setFetchHandler(async () => ({ ok: false, status: 500, statusText: 'Boom' }));
+            renderArtifacts();
+            await _harness.clearBtn.dispatch('click', {});
+            return {
+                calls: _harness.fetchCalls,
+                artifacts: state.artifacts,
+            };
+        """)
+
+        assert result["calls"] == [
+            {
+                "url": "http://localhost:8000/api/clear-artifacts?session_id=session_err",
+                "method": "POST",
+            }
+        ]
+        assert len(result["artifacts"]) == 1

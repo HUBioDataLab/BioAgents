@@ -188,3 +188,12 @@ def test_structure_viewing_quick_chips_save_to_workspace() -> None:
         assert "display" not in query.lower(), (
             f"structure-viewing quick chip {label!r} should not ask the headless sandbox to display 3D"
         )
+
+
+def test_upload_and_clear_artifacts_carry_session_id_and_v2_paths(source: str) -> None:
+    """Uploads and clears must scope to the active session and use v2 paths."""
+    assert "extract_pdf_text_spacy_layout" not in source
+    assert "/api/upload?session_id=${encodeURIComponent(state.currentSessionId)}" in source
+    assert "/api/clear-artifacts?session_id=${encodeURIComponent(state.currentSessionId)}" in source
+    assert "`${CONFIG.apiBaseUrl}/api/clear-artifacts`" not in source
+    assert "/workspace/${relativePath}" in source
