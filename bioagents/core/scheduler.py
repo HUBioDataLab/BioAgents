@@ -41,6 +41,13 @@ DEFAULT_MAX_WORKERS = 6
 #: Whole-run wall-clock budget.
 DEFAULT_RUN_BUDGET_SEC = 3600.0
 
+#: Clock jitter and event-listener overhead tolerated between starting a run
+#: and dispatching a ready node. A plan whose node budget equals the run
+#: budget (including :func:`~bioagents.core.plan.single_node_plan`) otherwise
+#: misses ``node.budget_sec <= remaining`` by milliseconds and is skipped
+#: unfunded with zero seconds spent.
+DISPATCH_GRACE_SEC = 1.0
+
 Status = Literal["ok", "failed", "skipped", "unfunded"]
 
 
@@ -275,7 +282,7 @@ class Scheduler:
 
         for node in ready:
             remaining = deadline - self.clock()
-            if remaining <= 0 or node.budget_sec > remaining:
+            if remaining <= 0 or node.budget_sec > remaining + DISPATCH_GRACE_SEC:
                 # Refused rather than started and killed: a container begun
                 # with no budget is pure cost. The old tree started them.
                 state.settled[node.id] = Outcome(
@@ -316,7 +323,7 @@ class Scheduler:
         reserved = sum(
             self.graph.by_id[node_id].budget_sec for node_id in self.graph.descendants(node.id)
         )
-        return max(node.budget_sec, min(remaining, remaining - reserved))
+        return min(remaining, max(node.budget_sec, remaining - reserved))
 
     def _attempt(self, node: Node, context: str, deadline: float) -> Outcome:
         """Run one node, retrying up to its own attempt budget.
@@ -449,6 +456,7 @@ class Scheduler:
 __all__ = [
     "DEFAULT_MAX_WORKERS",
     "DEFAULT_RUN_BUDGET_SEC",
+    "DISPATCH_GRACE_SEC",
     "Executor",
     "NodeResult",
     "Outcome",
