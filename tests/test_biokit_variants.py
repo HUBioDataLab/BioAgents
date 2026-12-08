@@ -18,9 +18,11 @@ import pytest
 from biokit._http import HttpClient
 from biokit.data.variants import (
     BATCH_SIZE,
+    CONSEQUENCE_FILTERS,
     HOST,
     RATE_LIMIT_ANONYMOUS,
     RATE_LIMIT_WITH_KEY,
+    SIGNIFICANCE_FILTERS,
     ClinVar,
     Variant,
     normalise_change,
@@ -36,8 +38,9 @@ def _summary(
     significance: str = "Uncertain significance",
     review: str = "criteria provided, single submitter",
     oncogenicity: str = "",
+    consequences: list[Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "uid": uid,
         "accession": f"VCV{int(uid):09d}",
         "obj_type": "single nucleotide variant",
@@ -55,6 +58,9 @@ def _summary(
             "trait_set": [],
         },
     }
+    if consequences is not None:
+        payload["molecular_consequence_list"] = consequences
+    return payload
 
 
 def _esummary(*records: dict[str, Any]) -> dict[str, Any]:
@@ -421,3 +427,127 @@ def test_gene_logs_truncation_notice_when_hit_cap_is_reached(
     # Assert
     assert len(variants) == 2
     assert "ClinVar TP53:" in caplog.text
+
+
+class TestServerSideGeneFilters:
+    """Large genes exceed max_records unfiltered; server-side clauses narrow
+    the Entrez search before paging so pathogenic missense variants are not
+    crowded out by thousands of nonsense, frameshift, and VUS records.
+    """
+
+    def test_unfiltered_gene_query_keeps_plain_gene_term(self) -> None:
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+
+        client.gene("CDK2")
+
+        assert transport.requests_to("esearch")[0]["term"] == "CDK2[gene]"
+
+    @pytest.mark.parametrize(("name", "entrez"), sorted(SIGNIFICANCE_FILTERS.items()))
+    def test_every_significance_filter_maps_to_clinvar_properties(
+        self, name: str, entrez: str
+    ) -> None:
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+
+        client.gene("BRCA1", significance=name)
+
+        assert (
+            transport.requests_to("esearch")[0]["term"] == f'BRCA1[gene] AND "{entrez}"[Properties]'
+        )
+
+    @pytest.mark.parametrize(("name", "entrez"), sorted(CONSEQUENCE_FILTERS.items()))
+    def test_every_consequence_filter_maps_to_molecular_consequence(
+        self, name: str, entrez: str
+    ) -> None:
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+
+        client.gene("BRCA1", consequence=name)
+
+        assert (
+            transport.requests_to("esearch")[0]["term"]
+            == f'BRCA1[gene] AND "{entrez}"[Molecular consequence]'
+        )
+
+    def test_combined_multi_value_filters_normalise_punctuation_and_case(self) -> None:
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+
+        client.gene(
+            "BRCA1",
+            significance=("Pathogenic", "  likely_pathogenic  "),
+            consequence=("missense_variant", "Non-Coding Transcript Variant"),
+        )
+
+        assert transport.requests_to("esearch")[0]["term"] == (
+            'BRCA1[gene] AND ("clinsig pathogenic"[Properties]'
+            ' OR "clinsig likely pathogenic"[Properties])'
+            ' AND ("missense variant"[Molecular consequence]'
+            ' OR "non-coding transcript variant"[Molecular consequence])'
+        )
+
+    def test_duplicate_filter_values_and_aliases_collapse_to_a_single_term(self) -> None:
+        client, transport = _clinvar(esearch=_esearch(["1"]), esummary=_esummary(_summary("1")))
+
+        client.gene(
+            "BRCA1",
+            significance=["vus", "Uncertain-Significance"],
+            consequence=["missense", "missense variant"],
+        )
+
+        assert transport.requests_to("esearch")[0]["term"] == (
+            'BRCA1[gene] AND "clinsig vus"[Properties]'
+            ' AND "missense variant"[Molecular consequence]'
+        )
+
+    def test_unknown_significance_raises_before_making_requests(self) -> None:
+        client, transport = _clinvar()
+
+        with pytest.raises(ValueError, match=r"unknown significance filter.*pathogenic"):
+            client.gene("BRCA1", significance="pathogenic variant")
+
+        assert transport.calls == []
+
+    def test_unknown_consequence_raises_before_making_requests(self) -> None:
+        client, transport = _clinvar()
+
+        with pytest.raises(ValueError, match=r"unknown consequence filter.*missense"):
+            client.gene("BRCA1", consequence="stop_gained")
+
+        assert transport.calls == []
+
+    @pytest.mark.parametrize("bad_value", [[], "", "   "])
+    def test_empty_significance_filter_raises_before_making_requests(self, bad_value: Any) -> None:
+        client, transport = _clinvar()
+
+        with pytest.raises(ValueError, match="significance filter"):
+            client.gene("BRCA1", significance=bad_value)
+
+        assert transport.calls == []
+
+    @pytest.mark.parametrize("bad_value", [[], "", "   ", "variant"])
+    def test_empty_or_bare_consequence_filter_raises_before_making_requests(
+        self, bad_value: Any
+    ) -> None:
+        client, transport = _clinvar()
+
+        with pytest.raises(ValueError, match="consequence filter"):
+            client.gene("BRCA1", consequence=bad_value)
+
+        assert transport.calls == []
+
+    def test_summary_molecular_consequences_are_exposed_on_variant(self) -> None:
+        client, _ = _clinvar(
+            esummary=_esummary(
+                _summary(
+                    "10",
+                    consequences=["missense variant", "", 42, "non-coding transcript variant"],
+                )
+            )
+        )
+
+        variant = client.records(["10"])[0]
+
+        assert variant.consequences == ("missense variant", "non-coding transcript variant")
+
+    def test_missing_molecular_consequence_list_defaults_to_empty_tuple(self) -> None:
+        client, _ = _clinvar(esummary=_esummary(_summary("11")))
+
+        assert client.records(["11"])[0].consequences == ()

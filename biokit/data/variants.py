@@ -76,6 +76,35 @@ THREE_TO_ONE: dict[str, str] = {
     "Ter": "*", "Sec": "U", "Pyl": "O",
 }  # fmt: skip
 
+#: Clinical-significance filter names mapped to ClinVar Entrez ``[Properties]`` terms.
+SIGNIFICANCE_FILTERS: dict[str, str] = {
+    "pathogenic": "clinsig pathogenic",
+    "likely pathogenic": "clinsig likely pathogenic",
+    "uncertain significance": "clinsig vus",
+    "vus": "clinsig vus",
+    "likely benign": "clinsig likely benign",
+    "benign": "clinsig benign",
+    "conflicting": "clinsig has conflicts",
+}
+
+#: Molecular-consequence filter names mapped to ClinVar Entrez
+#: ``[Molecular consequence]`` terms.
+CONSEQUENCE_FILTERS: dict[str, str] = {
+    "missense": "missense variant",
+    "nonsense": "nonsense",
+    "frameshift": "frameshift variant",
+    "synonymous": "synonymous variant",
+    "splice donor": "splice donor variant",
+    "splice acceptor": "splice acceptor variant",
+    "inframe indel": "inframe indel",
+    "inframe deletion": "inframe deletion",
+    "inframe insertion": "inframe insertion",
+    "intron": "intron variant",
+    "3 prime utr": "3 prime UTR variant",
+    "5 prime utr": "5 prime UTR variant",
+    "non coding transcript": "non-coding transcript variant",
+}
+
 _ONE_LETTER_RE = re.compile(r"^([A-Z*])(\d+)([A-Z*=])$")
 _THREE_LETTER_RE = re.compile(r"^([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2}|=)$")
 
@@ -133,6 +162,8 @@ class Variant:
             are both classifications and they are not comparable evidence.
         conditions: Trait names the classification was made against.
         variant_type: ``single nucleotide variant``, ``Deletion``, and so on.
+        consequences: Sequence Ontology molecular consequences reported by
+            ClinVar, e.g. ``("missense variant",)``.
     """
 
     variation_id: str
@@ -144,6 +175,7 @@ class Variant:
     review_status: str = ""
     conditions: tuple[str, ...] = ()
     variant_type: str = ""
+    consequences: tuple[str, ...] = ()
 
     @property
     def url(self) -> str:
@@ -185,6 +217,11 @@ def _variant_from_summary(record: dict[str, Any]) -> Variant:
             if isinstance(trait, dict) and trait.get("trait_name")
         ),
         variant_type=str(record.get("obj_type") or ""),
+        consequences=tuple(
+            item
+            for item in record.get("molecular_consequence_list") or []
+            if isinstance(item, str) and item
+        ),
     )
 
 
@@ -205,6 +242,38 @@ def reported(variants: Iterable[Variant], changes: Sequence[str]) -> dict[str, t
 def _clean_ids(ids: Sequence[str]) -> list[str]:
     seen = {str(value).strip() for value in ids}
     return sorted(value for value in seen if value.isdigit())
+
+
+def _normalise_filter_key(value: str, *, strip_variant_suffix: bool = False) -> str:
+    key = " ".join(str(value or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if strip_variant_suffix and key.endswith(" variant"):
+        return key.removesuffix(" variant")
+    return key
+
+
+def _filter_clause(
+    values: str | Sequence[str],
+    *,
+    kind: str,
+    field: str,
+    mapping: dict[str, str],
+    strip_variant_suffix: bool = False,
+) -> str:
+    items = [values] if isinstance(values, str) else list(values)
+    if not items:
+        raise ValueError(f"{kind} filter must not be empty")
+    terms: list[str] = []
+    for raw in items:
+        key = _normalise_filter_key(raw, strip_variant_suffix=strip_variant_suffix)
+        entrez = mapping.get(key)
+        if entrez is None:
+            valid = ", ".join(sorted(mapping))
+            raise ValueError(f"unknown {kind} filter {raw!r}; expected one of: {valid}")
+        terms.append(f'"{entrez}"[{field}]')
+    unique = list(dict.fromkeys(terms))
+    if len(unique) == 1:
+        return unique[0]
+    return "(" + " OR ".join(unique) + ")"
 
 
 class ClinVar:
@@ -308,17 +377,65 @@ class ClinVar:
                     variants.append(_variant_from_summary(record))
         return variants
 
-    def gene(self, symbol: str, *, max_records: int = DEFAULT_MAX_RECORDS) -> list[Variant]:
-        """Every ClinVar record filed under *symbol*.
+    def gene(
+        self,
+        symbol: str,
+        *,
+        max_records: int = DEFAULT_MAX_RECORDS,
+        significance: str | Sequence[str] | None = None,
+        consequence: str | Sequence[str] | None = None,
+    ) -> list[Variant]:
+        """ClinVar records for *symbol*, optionally filtered server-side.
 
         The usual entry point: search and summaries in one call, because the
         two are never wanted apart and splitting them is a round trip an
         agent pays for with a whole model turn.
+
+        Large genes such as ``BRCA1`` or ``TP53`` carry tens of thousands of
+        ClinVar entries, so an unfiltered call hits ``max_records`` before
+        reaching rarer classes such as pathogenic missense variants. Passing
+        *significance* and/or *consequence* narrows the Entrez query on the
+        server before paging.
+
+        Args:
+            symbol: HGNC gene symbol, e.g. ``"BRCA1"``.
+            max_records: Cap on variation ids fetched.
+            significance: One or more clinical-significance filters from
+                :data:`SIGNIFICANCE_FILTERS`, e.g. ``"pathogenic"`` or
+                ``("pathogenic", "likely_pathogenic")``.
+            consequence: One or more molecular-consequence filters from
+                :data:`CONSEQUENCE_FILTERS`, e.g. ``"missense"`` or
+                ``("splice_donor", "splice_acceptor")``.
+
+        Raises:
+            ValueError: for an empty gene symbol, an empty filter sequence, or
+                an unrecognised filter value.
         """
         name = str(symbol or "").strip()
         if not name:
             raise ValueError("gene requires a symbol, e.g. 'CDK2'")
-        page = self.search(f"{name}[gene]", max_records=max_records)
+        clauses = [f"{name}[gene]"]
+        if significance is not None:
+            clauses.append(
+                _filter_clause(
+                    significance,
+                    kind="significance",
+                    field="Properties",
+                    mapping=SIGNIFICANCE_FILTERS,
+                )
+            )
+        if consequence is not None:
+            clauses.append(
+                _filter_clause(
+                    consequence,
+                    kind="consequence",
+                    field="Molecular consequence",
+                    mapping=CONSEQUENCE_FILTERS,
+                    strip_variant_suffix=True,
+                )
+            )
+        query = " AND ".join(clauses)
+        page = self.search(query, max_records=max_records)
         if page.truncated:
             logger.info("ClinVar %s: %s", name, page.summary())
         return self.records([str(value) for value in page.records])
@@ -327,11 +444,13 @@ class ClinVar:
 __all__ = [
     "BATCH_SIZE",
     "CACHE_TTL",
+    "CONSEQUENCE_FILTERS",
     "DEFAULT_MAX_RECORDS",
     "HOST",
     "MAX_PAGE_SIZE",
     "RATE_LIMIT_ANONYMOUS",
     "RATE_LIMIT_WITH_KEY",
+    "SIGNIFICANCE_FILTERS",
     "THREE_TO_ONE",
     "ClinVar",
     "Variant",

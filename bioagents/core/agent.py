@@ -249,8 +249,11 @@ ROLE_NOTES: dict[str, str] = {
     ),
     "mutation_db": (
         "Ask the databases, do not write your own HTTP. "
-        "biokit.data.variants.ClinVar().gene(symbol) is every clinical record "
-        "for a gene in one call, and variants.reported(records, changes) says "
+        "biokit.data.variants.ClinVar().gene(symbol, significance=..., consequence=...) "
+        "fetches clinical records for a gene in one call — pass significance "
+        "(e.g. 'pathogenic', 'likely_pathogenic') and/or consequence "
+        "(e.g. 'missense') on large genes so server-side filtering avoids "
+        "truncation — and variants.reported(records, changes) says "
         "which of your substitutions are already known — including the ones "
         "that are not, which is usually the answer. UniProt's mutagenesis and "
         "natural-variant features are the curated half of the same question. "
