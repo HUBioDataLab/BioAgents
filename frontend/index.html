@@ -438,7 +438,7 @@
                             <span class="material-symbols-outlined text-sm text-primary">biotech</span>
                             Analyze p53 Protein
                         </button>
-                        <button class="example-chip flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-card border border-border-dark hover:border-primary/50 text-xs text-text-subtle hover:text-text-theme transition-all" data-query="Fetch and display the 3D structure of human insulin (UniProt: P01308) from AlphaFold.">
+                        <button class="example-chip flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-card border border-border-dark hover:border-primary/50 text-xs text-text-subtle hover:text-text-theme transition-all" data-query="Fetch the AlphaFold 3D structure of human insulin (UniProt: P01308) and save the PDB file to /workspace so it opens in the 3D viewer. Provide a brief summary of its residue count and pLDDT confidence.">
                             <span class="material-symbols-outlined text-sm text-purple-500">view_in_ar</span>
                             View Insulin 3D
                         </button>
@@ -446,7 +446,7 @@
                             <span class="material-symbols-outlined text-sm text-green-500">menu_book</span>
                             CRISPR Literature
                         </button>
-                        <button class="example-chip flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-card border border-border-dark hover:border-primary/50 text-xs text-text-subtle hover:text-text-theme transition-all" data-query="Build a machine learning model to predict protein solubility from a CSV containing sequence features. Use XGBoost and provide feature importance.">
+                        <button class="example-chip flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-card border border-border-dark hover:border-primary/50 text-xs text-text-subtle hover:text-text-theme transition-all" data-query="Download the public MoleculeNet ESOL aqueous solubility dataset, featurize SMILES with RDKit descriptors and Morgan fingerprints, split using biokit.chem.scaffold_split, and train a scikit-learn RandomForestRegressor to predict measured log solubility (excluding target and precomputed prediction columns from features). Report held-out test RMSE, R², and the top feature importances.">
                             <span class="material-symbols-outlined text-sm text-purple-500">psychology</span>
                             ML Solubility Predictor
                         </button>
