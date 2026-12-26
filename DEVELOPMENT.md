@@ -77,7 +77,7 @@ provider replaced by a deterministic scripted model (`tests/e2e/scripted_model.p
 2. **Live server (`tests/e2e/test_server.py`)**: runs Uvicorn on a loopback port over real HTTP and WebSockets, checking streaming frames, downloads, mid-run steering, crash recovery, and `/api/query` fallback.
 3. **Browser (`tests/e2e/test_browser.py`)**: drives headless Chromium via `pytest-playwright`, verifying query submission, rendered output, artifact preview/download, Escape dismissal, steering, REST fallback, and zero console/page/HTTP errors.
 
-Override the image tag with `BIOAGENTS_E2E_IMAGE` (or `make e2e E2E_IMAGE=bioagents-sandbox:e2e` after `make e2e-image`, which builds the ~300 MB E2E sandbox in ~10s). Passing `--rune2e` without a reachable Docker daemon or image **fails** rather than silently skipping. In CI, every PR runs the full 3-layer E2E suite against `docker/e2e.Dockerfile` as a blocking check, while the ~15 GB `docker/coder.Dockerfile` builds on `main`, nightly schedules, and PRs touching Docker, sandbox requirements/environments, or `biokit/`.
+Override the image tag with `BIOAGENTS_E2E_IMAGE` (or `make e2e E2E_IMAGE=bioagents-sandbox:e2e` after `make e2e-image`, which builds the ~300 MB E2E sandbox in ~10s). Passing `--rune2e` without a reachable Docker daemon or image **fails** rather than silently skipping. In CI, every PR runs the full 3-layer E2E suite against `docker/e2e.Dockerfile` as a blocking check, while the ~15 GB `docker/coder.Dockerfile` builds on `main`, manual `workflow_dispatch` runs, and PRs touching Docker, sandbox requirements/environments, or `biokit/`.
 
 ### Mutation Testing (`make mutation` / `make mutation-gate`)
 
