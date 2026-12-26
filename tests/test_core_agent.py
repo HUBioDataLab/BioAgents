@@ -1758,3 +1758,8 @@ class TestAgentDetailsAndEdgeCases:
                 "dock",  # type: ignore[arg-type]  # test double
             )
         assert "could not read the container's output for dock: daemon down" in caplog.messages
+
+
+def test_system_prompt_advertises_crossbar_module() -> None:
+    """Explicit assertion so mutmut cannot survive removing biokit.data.crossbar."""
+    assert "biokit.data.crossbar" in SYSTEM_PROMPT
