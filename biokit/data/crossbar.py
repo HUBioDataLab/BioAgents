@@ -9,13 +9,16 @@ labels, :meth:`Crossbar.search_entities` to resolve names to CURIEs, and
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
+import socket
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from biokit._http import HttpClient, HttpError, Page, _HostLimiter
+from biokit._http import RETRYABLE_STATUS, HttpClient, HttpError, Page, _HostLimiter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -197,6 +200,78 @@ class CypherResult:
         )
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP/1.1 connection over a local Unix domain socket."""
+
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._socket_path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+class _UnixSocketHttp:
+    """Minimal HttpClient-compatible transport speaking to the host CROssBAR proxy."""
+
+    def __init__(self, socket_path: str) -> None:
+        self.socket_path = socket_path
+        self.allowed_hosts: frozenset[str] = frozenset()
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json_body: Any = None,
+        timeout: float,
+    ) -> Any:
+        target = f"{path}?{urllib.parse.urlencode(params, doseq=True)}" if params else path
+        headers = {"Accept": "application/json"}
+        body: bytes | None = None
+        if json_body is not None:
+            body = json.dumps(json_body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
+        try:
+            conn.request(method, target, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = resp.status
+        except (OSError, http.client.HTTPException) as exc:
+            raise HttpError(
+                f"CROssBAR proxy error on {method} {path}: {exc}", transient=True
+            ) from exc
+        finally:
+            conn.close()
+        if status >= 400:
+            raise HttpError(
+                f"{status} from proxy {path}: {raw[:300]}",
+                status=status,
+                transient=status in RETRYABLE_STATUS,
+            )
+        try:
+            return json.loads(raw)
+        except ValueError as exc:
+            raise HttpError(f"Unparseable body from proxy {path}: {exc}", transient=True) from exc
+
+    def get_json(self, url: str, params: Mapping[str, Any] | None = None, **kwargs: Any) -> Any:
+        return self._send("GET", url, params=params, timeout=float(kwargs.get("timeout", 60.0)))
+
+    def post_json(self, url: str, json_body: Any = None, **kwargs: Any) -> Any:
+        return self._send(
+            "POST", url, json_body=json_body, timeout=float(kwargs.get("timeout", 60.0))
+        )
+
+
 class Crossbar:
     """Client for the CROssBAR v2 biomedical knowledge graph REST API."""
 
@@ -206,10 +281,28 @@ class Crossbar:
         *,
         api_key: str | None = None,
         base_url: str | None = None,
+        socket_path: Path | str | None = None,
         http: HttpClient | None = None,
     ) -> None:
+        raw_sock = (
+            str(socket_path).strip()
+            if socket_path is not None
+            else (os.getenv("CROSSBAR_SOCKET") or "").strip()
+        )
+        use_proxy = (
+            http is None
+            and bool(raw_sock)
+            and (socket_path is not None or (api_key is None and base_url is None))
+        )
+        self._socket_path: str | None = raw_sock if use_proxy else None
+        if use_proxy:
+            self._api_key: str | None = None
+            self.base_url = ""
+            self._host = ""
+            self.http: Any = _UnixSocketHttp(raw_sock)
+            return
         raw_key = api_key if api_key is not None else os.getenv("CROSSBAR_API_KEY")
-        self._api_key: str | None = (raw_key or "").strip() or None
+        self._api_key = (raw_key or "").strip() or None
         raw_base = (
             base_url
             if base_url is not None
@@ -219,9 +312,13 @@ class Crossbar:
         self.http = http or HttpClient(allowed_hosts=[self._host], cache_dir=cache_dir)
 
     def __repr__(self) -> str:
+        if self._socket_path is not None:
+            return f"Crossbar(socket_path={self._socket_path!r}, authenticated=True)"
         return f"Crossbar(base_url={self.base_url!r}, authenticated={self._api_key is not None})"
 
     def _auth_headers(self) -> dict[str, str]:
+        if self._socket_path is not None:
+            return {"Accept": "application/json"}
         if not self._api_key:
             raise ValueError(
                 "CROSSBAR_API_KEY is not set. Pass api_key=... or set CROSSBAR_API_KEY."
