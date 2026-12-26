@@ -381,8 +381,9 @@ def test_a_shared_usage_counter_sees_every_tier(
 
 
 def test_environment_variables_reach_the_container(
-    tmp_path: Path, sandboxes: list[FakeSandbox]
+    tmp_path: Path, sandboxes: list[FakeSandbox], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("CROSSBAR_API_KEY", raising=False)
     # Arrange: an NCBI key belongs in the sandbox, never in the code.
     config = RunConfig(workspace=tmp_path, environment={"NCBI_API_KEY": "k"})
 
@@ -391,6 +392,7 @@ def test_environment_variables_reach_the_container(
 
     # Assert
     assert sandboxes[0].config.environment == {"NCBI_API_KEY": "k"}
+    assert sandboxes[0].config.crossbar_socket_dir is None
 
 
 def test_a_supplied_blackboard_is_the_one_the_run_uses(
@@ -636,3 +638,80 @@ def test_run_task_forwards_budget_to_planner(tmp_path: Path, sandboxes: list[Fak
     assert result.ok
     assert result.graph.critical_path_sec == 60.0
     assert result.usage.calls == 4  # 2 plan attempts + 1 execute + 1 report
+
+
+def test_crossbar_proxy_starts_mounts_and_closes_without_leaking_secrets(
+    tmp_path: Path, sandboxes: list[FakeSandbox], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CROSSBAR_API_KEY and LLM/admin secrets must never enter SandboxConfig.environment."""
+    monkeypatch.setenv("CROSSBAR_API_KEY", "cb_host_secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-secret")
+    monkeypatch.setenv("BIOAGENTS_ADMIN_PASSWORD", "admin-pw")
+
+    started_proxies: list[Any] = []
+
+    class FakeProxy:
+        def __init__(self, *, api_key: str, base_url: str | None = None) -> None:
+            self.api_key = api_key
+            self.base_url = base_url
+            self.socket_dir = tmp_path / "proxy_sock"
+            self.started = 0
+            self.closed = 0
+            started_proxies.append(self)
+
+        def start(self) -> Path:
+            self.started += 1
+            return self.socket_dir / "crossbar.sock"
+
+        def close(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setattr("bioagents.core.run.CrossbarProxy", FakeProxy)
+
+    result = run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    assert result.ok
+    assert len(started_proxies) == 1
+    assert started_proxies[0].api_key == "cb_host_secret"
+    assert started_proxies[0].started == 1
+    assert started_proxies[0].closed == 1
+    assert sandboxes[0].config.crossbar_socket_dir == tmp_path / "proxy_sock"
+    for forbidden in (
+        "CROSSBAR_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "BIOAGENTS_ADMIN_PASSWORD",
+    ):
+        assert forbidden not in sandboxes[0].config.environment
+
+
+def test_crossbar_proxy_closes_when_sandbox_start_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CROSSBAR_API_KEY", "cb_host_secret")
+    closed = []
+
+    class FakeProxy:
+        def __init__(self, *, api_key: str, base_url: str | None = None) -> None:
+            del api_key, base_url
+            self.socket_dir = tmp_path / "proxy_sock"
+
+        def start(self) -> Path:
+            return self.socket_dir / "crossbar.sock"
+
+        def close(self) -> None:
+            closed.append(1)
+
+    def failing_sandbox(config: Any) -> FakeSandbox:
+        box = FakeSandbox(config)
+        box.fail_on_start = True
+        return box
+
+    monkeypatch.setattr("bioagents.core.run.CrossbarProxy", FakeProxy)
+    monkeypatch.setattr("bioagents.core.run.Sandbox", failing_sandbox)
+
+    with pytest.raises(RuntimeError, match="docker is not running"):
+        run_task("task", RunConfig(workspace=tmp_path), chat=ScriptedChat(plan=_plan_json()))
+
+    assert closed == [1]
