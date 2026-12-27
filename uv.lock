@@ -371,6 +371,9 @@ dev = [
     { name = "types-pyyaml" },
     { name = "types-requests" },
 ]
+lint = [
+    { name = "ruff" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -416,6 +419,7 @@ dev = [
     { name = "types-pyyaml", specifier = ">=6.0.12.20260408" },
     { name = "types-requests", specifier = ">=2.33.0.20260408" },
 ]
+lint = [{ name = "ruff", specifier = ">=0.14.4" }]
 
 [[package]]
 name = "biopython"
