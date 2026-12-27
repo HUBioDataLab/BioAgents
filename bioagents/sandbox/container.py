@@ -63,6 +63,10 @@ MODEL_CACHE_ENVIRONMENT = {
 #: because the directory lives on the host, so does the next run's.
 TOOLBOX_MOUNT = "/opt/toolbox/toolbox"
 
+#: Where the host-side read-only CROssBAR Unix socket directory is mounted.
+CROSSBAR_SOCKET_MOUNT = "/run/bioagents-crossbar"
+CROSSBAR_SOCKET_PATH = f"{CROSSBAR_SOCKET_MOUNT}/crossbar.sock"
+
 #: The host directory holding it, shared by every run.
 DEFAULT_TOOLBOX = Path(
     os.environ.get("BIOAGENTS_TOOLBOX") or Path.home() / ".cache" / "bioagents" / "toolbox"
@@ -281,6 +285,10 @@ class SandboxConfig:
     #: run. Left at the image's default (root), every artifact comes back
     #: root-owned and the user cannot delete their own results without sudo.
     user: str | None = None
+    #: Host directory holding the read-only CROssBAR Unix socket proxy, when
+    #: enabled. Mounted into the container so ``CROSSBAR_API_KEY`` stays on
+    #: the host.
+    crossbar_socket_dir: Path | str | None = None
 
     def gpu_choice(self) -> str:
         """This sandbox's GPU mode, resolved."""
@@ -351,6 +359,11 @@ class SandboxConfig:
         volumes[str(cache)] = {"bind": MODEL_CACHE_MOUNT, "mode": "rw"}
         tools = self.toolbox_dir()
         volumes[str(tools)] = {"bind": TOOLBOX_MOUNT, "mode": "rw"}
+        crossbar_env: dict[str, str] = {}
+        if self.crossbar_socket_dir is not None:
+            sock_dir = Path(self.crossbar_socket_dir).resolve()
+            volumes[str(sock_dir)] = {"bind": CROSSBAR_SOCKET_MOUNT, "mode": "rw"}
+            crossbar_env["CROSSBAR_SOCKET"] = CROSSBAR_SOCKET_PATH
 
         options: dict[str, Any] = {
             "detach": True,
@@ -367,6 +380,7 @@ class SandboxConfig:
             "environment": {
                 **MODEL_CACHE_ENVIRONMENT,
                 **self._toolbox_environment(),
+                **crossbar_env,
                 **self.environment,
             },
             "user": self.runtime_user(),
