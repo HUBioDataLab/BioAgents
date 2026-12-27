@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from typing import Any
@@ -12,6 +13,7 @@ import torch
 
 import biokit.selformer as selformer_mod
 from biokit.selformer import (
+    DEFAULT_BATCH_SIZE,
     MAX_TOKENS,
     MODELS,
     MoleculeEmbedding,
@@ -223,18 +225,22 @@ def test_device_detection_and_override(monkeypatch: pytest.MonkeyPatch) -> None:
     assert SelformerEncoder(device="cpu").device == "cpu"
 
 
-def test_load_uses_revision_env_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_uses_revision_env_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     _, model, loaded = _install_fake_transformers(monkeypatch)
     monkeypatch.setenv("BIOKIT_SELFORMER_REVISION", "deadbeef1234")
 
     enc = SelformerEncoder("selformer", device="cpu")
-    enc.load()
-    enc.load()
+    with caplog.at_level(logging.INFO, logger="biokit.selformer"):
+        enc.load()
+        enc.load()
 
     assert loaded == [
         ("tokenizer", MODELS["selformer"], "deadbeef1234"),
         ("model", MODELS["selformer"], "deadbeef1234"),
     ]
+    assert f"loading {MODELS['selformer']} (deadbeef) on cpu" in caplog.text
     assert model.is_eval is True
     assert model.device == "cpu"
 
@@ -310,3 +316,74 @@ def test_similarity_returns_cosine_scores(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(ValueError, match="at least one candidate"):
         enc.similarity("CCO", [])
+
+
+def test_load_uses_revisions_dict_and_main_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, loaded = _install_fake_transformers(monkeypatch)
+    monkeypatch.delenv("BIOKIT_SELFORMER_REVISION", raising=False)
+    monkeypatch.setitem(selformer_mod.REVISIONS, MODELS["selformer"], "abc123456789")
+
+    SelformerEncoder("selformer", device="cpu").load()
+    SelformerEncoder("org/unpinned", device="cpu").load()
+
+    assert loaded == [
+        ("tokenizer", MODELS["selformer"], "abc123456789"),
+        ("model", MODELS["selformer"], "abc123456789"),
+        ("tokenizer", "org/unpinned", "main"),
+        ("model", "org/unpinned", "main"),
+    ]
+
+
+def test_init_defaults_whitespace_and_zero_mask_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_fake_selfies(monkeypatch)
+    tokenizer, _, _ = _install_fake_transformers(monkeypatch)
+    monkeypatch.setattr(selformer_mod, "canonical", lambda s: "CCO" if s == "OCC" else s)
+
+    default_enc = SelformerEncoder()
+    assert default_enc.model_name == MODELS["selformer"]
+    assert default_enc.batch_size == DEFAULT_BATCH_SIZE
+    assert default_enc.max_length == MAX_TOKENS
+
+    assert smiles_to_selfies("  OCC  ") == "[C][C][O]"
+    assert selfies_to_smiles("  [C][C][O]  ") == "CCO"
+
+    enc = SelformerEncoder("selformer", device="cpu")
+    enc.embed(["  [C][C][O]  "], pooling="cls", already_selfies=True)
+    assert tokenizer.calls[0]["texts"] == ["[C][C][O]"]
+
+    # All-zero attention mask must not produce NaN (tests clamp(min=1.0)).
+    pooled = SelformerEncoder._pool(
+        torch.ones((1, 2, 3), dtype=torch.float32),
+        torch.zeros((1, 2), dtype=torch.long),
+        "mean",
+    )
+    assert torch.all(pooled == 0.0)
+
+
+def test_similarity_exact_geometry_and_forwarding(monkeypatch: pytest.MonkeyPatch) -> None:
+    enc = SelformerEncoder("selformer", device="cpu")
+    seen: list[tuple[list[str], str, bool]] = []
+
+    def fake_embed(
+        molecules: list[str], *, pooling: str = "mean", already_selfies: bool = False
+    ) -> np.ndarray:
+        seen.append((list(molecules), pooling, already_selfies))
+        return np.array(
+            [[2.0, 0.0], [2.0, 0.0], [0.0, 3.0], [-5.0, 0.0], [0.0, 0.0]],
+            dtype=np.float32,
+        )
+
+    monkeypatch.setattr(enc, "embed", fake_embed)
+    scores = enc.similarity("Q", ["A", "B", "C", "Z"], pooling="cls", already_selfies=True)
+
+    assert seen == [(["Q", "A", "B", "C", "Z"], "cls", True)]
+    np.testing.assert_allclose(scores, np.array([1.0, 0.0, -1.0, 0.0], dtype=np.float32), atol=1e-6)
+
+    # Zero-norm query must not divide by zero or return NaN.
+    monkeypatch.setattr(
+        enc,
+        "embed",
+        lambda *_a, **_kw: np.array([[0.0, 0.0], [1.0, 0.0]], dtype=np.float32),
+    )
+    zero_scores = enc.similarity("Q", ["A"])
+    np.testing.assert_allclose(zero_scores, np.array([0.0], dtype=np.float32), atol=1e-6)
