@@ -16,6 +16,7 @@ from biokit.selformer import (
     DEFAULT_BATCH_SIZE,
     MAX_TOKENS,
     MODELS,
+    REVISIONS,
     MoleculeEmbedding,
     SelformerEncoder,
     selfies_to_smiles,
@@ -387,3 +388,25 @@ def test_similarity_exact_geometry_and_forwarding(monkeypatch: pytest.MonkeyPatc
     )
     zero_scores = enc.similarity("Q", ["A"])
     np.testing.assert_allclose(zero_scores, np.array([0.0], dtype=np.float32), atol=1e-6)
+
+
+def test_every_model_has_pinned_revision() -> None:
+    for alias, repo_id in MODELS.items():
+        assert repo_id in REVISIONS, f"{alias} ({repo_id}) is missing from REVISIONS"
+        rev = REVISIONS[repo_id]
+        assert len(rev) == 40
+        assert all(ch in "0123456789abcdef" for ch in rev)
+
+
+def test_load_uses_pinned_revision_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, loaded = _install_fake_transformers(monkeypatch)
+    monkeypatch.delenv("BIOKIT_SELFORMER_REVISION", raising=False)
+
+    enc = SelformerEncoder("selformer", device="cpu")
+    enc.load()
+
+    expected = REVISIONS[MODELS["selformer"]]
+    assert loaded == [
+        ("tokenizer", MODELS["selformer"], expected),
+        ("model", MODELS["selformer"], expected),
+    ]

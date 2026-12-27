@@ -34,7 +34,10 @@ Pooling = Literal["mean", "cls"]
 
 #: Pinned Hub revisions (commit SHAs). Pin every entry in MODELS before merging
 #: so Hub updates cannot silently change downstream outputs.
-REVISIONS: dict[str, str] = {}
+REVISIONS = {
+    "HUBioDataLab/SELFormer": "177d98b158e999a6cb7fc9743dbfe1e8a17c57e5",
+    "HUBioDataLab/SELFormer-Lite": "9cb00ca24cdd7211da74b1708f5999dd56dcfcbd",
+}
 
 #: Maximum token length accepted by the RoBERTa positional embeddings.
 MAX_TOKENS = 512
