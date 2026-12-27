@@ -613,3 +613,287 @@ def test_shared_gate_bounds_concurrent_requests_across_instances(
 
     assert peak <= MAX_CONCURRENT_REQUESTS
     assert len(reset_gate) == 4
+
+
+# -- Unix domain socket proxy transport -------------------------------------
+
+
+def test_crossbar_uses_crossbar_socket_env_and_handles_proxy_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    missing_sock = tmp_path / "missing.sock"
+    monkeypatch.setenv("CROSSBAR_SOCKET", str(missing_sock))
+    monkeypatch.delenv("CROSSBAR_API_KEY", raising=False)
+
+    cb = Crossbar()
+
+    assert f"socket_path={str(missing_sock)!r}" in repr(cb)
+    assert "authenticated=True" in repr(cb)
+    assert cb._auth_headers() == {"Accept": "application/json"}
+    with pytest.raises(HttpError, match="CROssBAR proxy error") as exc_info:
+        cb.info()
+    assert exc_info.value.transient is True
+
+
+def test_crossbar_unix_socket_reports_unparseable_body(tmp_path: Path) -> None:
+    import socket as _socket
+
+    sock_path = tmp_path / "bad.sock"
+    srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    srv.listen(1)
+
+    def serve_once() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{{{")
+        srv.close()
+
+    t = threading.Thread(target=serve_once, daemon=True)
+    t.start()
+    cb = Crossbar(socket_path=sock_path)
+    with pytest.raises(HttpError, match="Unparseable body from proxy") as exc_info:
+        cb.info()
+    t.join(timeout=2.0)
+    assert exc_info.value.transient is True
+
+
+def test_crossbar_unix_socket_handles_get_post_and_http_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import http.server
+    import json as _json
+    import socket as _socket
+
+    received: list[dict[str, Any]] = []
+    responses: list[tuple[int, str]] = [
+        (200, _json.dumps({"query": "imatinib", "hits": [{"id": "drugbank:DB00619"}]})),
+        (
+            200,
+            _json.dumps(
+                {"columns": ["id"], "rows": [{"id": "drugbank:DB00619"}], "truncated": False}
+            ),
+        ),
+        (404, _json.dumps({"detail": "missing"})),
+        (503, _json.dumps({"detail": "overloaded"})),
+        (400, _json.dumps({"detail": "bad query"})),
+    ]
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            del fmt, args
+
+        def _reply(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length).decode("utf-8") if length else ""
+            received.append(
+                {
+                    "method": method,
+                    "path": self.path,
+                    "accept": self.headers.get("Accept"),
+                    "content_type": self.headers.get("Content-Type"),
+                    "body": body,
+                }
+            )
+            status, text = responses.pop(0)
+            raw = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            self._reply("GET")
+
+        def do_POST(self) -> None:
+            self._reply("POST")
+
+    class _UnixSrv(http.server.HTTPServer):
+        address_family = _socket.AF_UNIX
+
+    sock_path = tmp_path / "mini.sock"
+    srv = _UnixSrv(str(sock_path), _Handler)  # type: ignore[arg-type]  # AF_UNIX binds str
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        cb = Crossbar(socket_path=sock_path)
+        assert cb.http.socket_path == str(sock_path)
+        assert cb.http.allowed_hosts == frozenset()
+
+        hits = cb.search_entities("imatinib", label="SmallMolecule", limit=2)
+        assert hits.records == [{"id": "drugbank:DB00619"}]
+
+        cypher_res = cb.cypher(
+            "MATCH (n) RETURN n.id", parameters={"id": "uniprot:P00519"}, limit=5
+        )
+        assert cypher_res.columns == ("id",)
+        assert cypher_res.rows == [{"id": "drugbank:DB00619"}]
+
+        assert cb.get_node("Protein", "uniprot:MISSING") is None
+
+        with pytest.raises(HttpError, match="503 from proxy /info") as exc_503:
+            cb.info()
+        assert exc_503.value.status == 503
+        assert exc_503.value.transient is True
+
+        with pytest.raises(HttpError, match="400 from proxy /info") as exc_400:
+            cb.info()
+        assert exc_400.value.status == 400
+        assert exc_400.value.transient is False
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+    assert received[0]["method"] == "GET"
+    assert received[0]["path"] == "/entities/search?q=imatinib&limit=2&label=SmallMolecule"
+    assert received[0]["accept"] == "application/json"
+    assert received[1]["method"] == "POST"
+    assert received[1]["path"] == "/cypher"
+    assert received[1]["content_type"] == "application/json"
+    assert _json.loads(received[1]["body"]) == {
+        "query": "MATCH (n) RETURN n.id",
+        "parameters": {"id": "uniprot:P00519"},
+        "limit": 5,
+    }
+
+    # Explicit api_key or base_url bypasses CROSSBAR_SOCKET env var.
+    monkeypatch.setenv("CROSSBAR_SOCKET", str(sock_path))
+    direct = Crossbar(api_key="cb_direct")
+    assert direct.base_url == DEFAULT_BASE_URL
+    assert "socket_path=" not in repr(direct)
+    direct_url = Crossbar(base_url="https://crossbar.hubiodatalab.com/v1/kg")
+    assert direct_url.base_url == "https://crossbar.hubiodatalab.com/v1/kg"
+    assert "socket_path=" not in repr(direct_url)
+    monkeypatch.setenv("CROSSBAR_SOCKET", "   ")
+    monkeypatch.delenv("CROSSBAR_API_KEY", raising=False)
+    monkeypatch.delenv("CROSSBAR_BASE_URL", raising=False)
+    blank_sock = Crossbar()
+    assert blank_sock.base_url == DEFAULT_BASE_URL
+
+
+def test_unix_socket_http_timeout_doseq_truncation_and_utf8(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import http.server
+    import json as _json
+    import socket as _socket
+
+    from biokit.data.crossbar import _UnixHTTPConnection
+
+    received: list[dict[str, Any]] = []
+    raw_responses: list[tuple[int, bytes]] = [
+        (200, _json.dumps({"hits": []}).encode("utf-8")),
+        (400, b"x" * 350),
+        (400, b"bad \xff byte"),
+    ]
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            del fmt, args
+
+        def do_GET(self) -> None:
+            received.append(
+                {
+                    "path": self.path,
+                    "content_type": self.headers.get("Content-Type"),
+                }
+            )
+            status, raw = raw_responses.pop(0)
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    class _UnixSrv(http.server.HTTPServer):
+        address_family = _socket.AF_UNIX
+
+    sock_path = tmp_path / "edge.sock"
+    srv = _UnixSrv(str(sock_path), _Handler)  # type: ignore[arg-type]  # AF_UNIX binds str
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        cb = Crossbar(socket_path=sock_path)
+        assert cb.base_url == ""
+        assert cb._host == ""
+        assert cb._api_key is None
+
+        # Multi-value params use doseq=True and GET carries no Content-Type.
+        assert cb.http.get_json("/entities/search", params={"label": ["Gene", "Protein"]}) == {
+            "hits": []
+        }
+        assert received[0]["path"] == "/entities/search?label=Gene&label=Protein"
+        assert received[0]["content_type"] is None
+
+        # Error body is sliced to exactly 300 chars.
+        with pytest.raises(HttpError) as exc_long:
+            cb.info()
+        assert "x" * 300 in str(exc_long.value)
+        assert "x" * 301 not in str(exc_long.value)
+
+        # Invalid UTF-8 bytes are decoded with errors="replace".
+        with pytest.raises(HttpError) as exc_utf8:
+            cb.info()
+        assert "\ufffd" in str(exc_utf8.value)
+
+        # _UnixHTTPConnection sets host="localhost" and applies timeout on the socket.
+        conn = _UnixHTTPConnection(str(sock_path), timeout=12.5)
+        try:
+            assert conn.host == "localhost"
+            assert conn.timeout == 12.5
+            conn.connect()
+            assert conn.sock is not None
+            assert conn.sock.gettimeout() == 12.5
+        finally:
+            conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+    # Spy on _UnixHTTPConnection to verify timeout forwarding and close() on error.
+    spy_calls: list[dict[str, Any]] = []
+
+    class _SpyConn:
+        def __init__(self, path: str, timeout: float) -> None:
+            self.entry: dict[str, Any] = {"path": path, "timeout": timeout, "closed": False}
+            spy_calls.append(self.entry)
+
+        def request(
+            self,
+            method: str,
+            target: str,
+            body: bytes | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> None:
+            self.entry["method"] = method
+            self.entry["target"] = target
+            self.entry["body"] = body
+            self.entry["headers"] = headers
+            if target == "/boom":
+                raise OSError("boom")
+
+        def getresponse(self) -> Any:
+            class _Resp:
+                status = 200
+
+                def read(self) -> bytes:
+                    return b'{"ok": true}'
+
+            return _Resp()
+
+        def close(self) -> None:
+            self.entry["closed"] = True
+
+    monkeypatch.setattr("biokit.data.crossbar._UnixHTTPConnection", _SpyConn)
+    cb_spy = Crossbar(socket_path=sock_path)
+    assert cb_spy.http.get_json("/info") == {"ok": True}
+    assert cb_spy.http.get_json("/info", timeout=12.5) == {"ok": True}
+    assert cb_spy.http.post_json("/cypher", {"q": 1}) == {"ok": True}
+    assert cb_spy.http.post_json("/cypher", {"q": 1}, timeout=15.0) == {"ok": True}
+    with pytest.raises(HttpError, match="CROssBAR proxy error on GET /boom: boom"):
+        cb_spy.http.get_json("/boom")
+
+    assert [c["timeout"] for c in spy_calls] == [60.0, 12.5, 60.0, 15.0, 60.0]
+    assert all(c["closed"] is True for c in spy_calls)
