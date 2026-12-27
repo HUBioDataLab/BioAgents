@@ -124,10 +124,13 @@ jobs:
       # Audits the lock, not an installed environment, so it needs no 10 GB
       # of CUDA wheels. torch comes from PyTorch's own index and cannot be
       # audited against PyPI's advisories; it is listed as skipped.
+      # CVE-2026-137940 (pillow, via rdkit): an ImageMath divide/modulo crash with
+      # no fixed release yet. We never import Pillow. Drop the ignore here and in
+      # the Makefile once a fixed pillow ships.
       - name: Known vulnerabilities in locked dependencies
         run: |
           uv export --all-groups --no-hashes --no-emit-project -o requirements.txt
-          uvx pip-audit==2.10.1 -r requirements.txt --disable-pip --no-deps --progress-spinner off
+          uvx pip-audit==2.10.1 -r requirements.txt --disable-pip --no-deps --progress-spinner off --ignore-vuln CVE-2026-137940
 
   tests:
     name: Tests, types, coverage, mutation
