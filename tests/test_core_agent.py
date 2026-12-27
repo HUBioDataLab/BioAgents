@@ -1321,8 +1321,10 @@ class TestAgentDetailsAndEdgeCases:
         )
 
     def test_events_payloads_broken_listener_and_chat_timeout(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # Frozen clock: a slow runner must not eat into the budgets asserted below.
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: 100.0)
         # Track chat timeouts and sandbox budgets as well as emitted event payloads.
         timeouts: list[float] = []
         cell_budgets: list[float] = []
@@ -1353,7 +1355,7 @@ class TestAgentDetailsAndEdgeCases:
         assert 0.0 <= usage.sandbox_sec < 60.0
         # Default budget is 900.0 -> chat timeout capped at 180.0, cell budget == 900 - reserve.
         assert timeouts == [180.0, 180.0]
-        assert cell_budgets[0] == pytest.approx(900.0 - REPORTING_RESERVE_SEC, abs=0.2)
+        assert cell_budgets == [900.0 - REPORTING_RESERVE_SEC]
         assert sandbox.ran == ["final_answer(None)"]
 
         # Smaller budget (<180s) caps chat timeout to remaining budget instead of 180s default.
@@ -1368,7 +1370,7 @@ class TestAgentDetailsAndEdgeCases:
             _ShortChat(["```python\nfinal_answer(1)\n```"]),
             _Sandbox([_Exec(status="final_answer", value=1)]),
         ).run(_node(), budget=100.0)
-        assert short_timeouts[0] == pytest.approx(100.0, abs=1.0)
+        assert short_timeouts == [100.0]
         # First reply had no code: assistant message preserved, exact nudge sent, thought emitted.
         assert chat.seen[1][1].content == "Task: dock the ligands"
         assert chat.seen[1][2] == Message("assistant", "just thinking")
@@ -1503,9 +1505,7 @@ class TestAgentDetailsAndEdgeCases:
         class _LostSandbox(_Sandbox):
             def execute(self, code: str, **kwargs: Any) -> _Exec:
                 err = RuntimeError("broken pipe")
-                err.interpreter_lost = (
-                    True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
-                )
+                err.interpreter_lost = True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
                 raise err
 
         lost = CodeAgent(_Chat(["```python\nwork()\n```"]), _LostSandbox([])).run(_node())
@@ -1678,8 +1678,13 @@ class TestAgentDetailsAndEdgeCases:
         assert CodeAgent._observe(_Exec(value=None)) == "(the cell produced no output)"
 
     def test_code_executor_wiring_and_report_container_output_diagnostics(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # Frozen clock: a slow runner must not eat into the budgets asserted below.
+        monkeypatch.setattr("bioagents.core.agent.time.monotonic", lambda: 100.0)
         # Verify code_executor forwards workspace, max_steps, on_event, and budget.
         events: list[tuple[str, dict[str, Any]]] = []
         seen_budgets: list[float] = []
@@ -1703,7 +1708,7 @@ class TestAgentDetailsAndEdgeCases:
         result = executor(_node(deliverables=("res.csv",)), "", budget=200.0)
 
         assert result.ok is True
-        assert seen_budgets[0] == pytest.approx(200.0 - reporting_reserve(200.0), abs=1.0)
+        assert seen_budgets[0] == 200.0 - reporting_reserve(200.0)
         assert any(k == "code" for k, _ in events)
         # Workspace was wired so the deliverable nudge fired after step 1.
         assert "/workspace now holds every file" in chat.seen[1][-1].content

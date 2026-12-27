@@ -324,8 +324,10 @@ def check_title(title: str) -> list[str]:
         return [f"title is {len(title)} characters; keep it within {MAX_TITLE_LENGTH}"]
     if not CONVENTIONAL_TITLE.match(title):
         return [
-            f"title {title!r} is not a conventional commit, e.g. "
-            "'fix(planner): respect the run budget in the fallback plan'"
+            (
+                f"title {title!r} is not a conventional commit, e.g. "
+                "'fix(planner): respect the run budget in the fallback plan'"
+            )
         ]
     return []
 
@@ -357,9 +359,11 @@ def check_tests_accompany_code(changes: list[FileChange], labels: set[str]) -> l
     touches_tests = any(is_test(c.path) for c in changes)
     if adds_code and not touches_tests and LABEL_NO_TESTS not in labels:
         return [
-            "production code changed but no test did. Add the test that would have "
-            f"caught the bug or pins the feature, or a maintainer adds '{LABEL_NO_TESTS}' "
-            "(pure refactors, with the reason in the description)."
+            (
+                "production code changed but no test did. Add the test that would have "
+                f"caught the bug or pins the feature, or a maintainer adds '{LABEL_NO_TESTS}' "
+                "(pure refactors, with the reason in the description)."
+            )
         ]
     return []
 

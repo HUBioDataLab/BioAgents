@@ -26,9 +26,10 @@ arch:  ## Check the import-layer contracts in pyproject.toml
 security:  ## Static security analysis
 	uv run bandit -r bioagents biokit scripts -c pyproject.toml
 
+# CVE-2026-137940 (pillow, via rdkit) has no fixed release; see ci.yml. Drop once one ships.
 audit:  ## Known vulnerabilities in the locked dependencies
 	uv export --frozen --all-groups --no-hashes --no-emit-project -o .audit-requirements.txt
-	uv run pip-audit -r .audit-requirements.txt --disable-pip --no-deps; status=$$?; rm -f .audit-requirements.txt; exit $$status
+	uv run pip-audit -r .audit-requirements.txt --disable-pip --no-deps --ignore-vuln CVE-2026-137940; status=$$?; rm -f .audit-requirements.txt; exit $$status
 
 test:  ## Run the offline unit/integration suite
 	uv run pytest

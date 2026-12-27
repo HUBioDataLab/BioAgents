@@ -191,7 +191,7 @@ def judge_run_result(
                 agent_flow=agent_flow_str,
                 tools_summary=tools_summary,
                 error_section=error_section,
-                raw_output=raw_output if raw_output else "(No output captured)",
+                raw_output=raw_output or "(No output captured)",
             )
             + _SCHEMA_INSTRUCTION,
         ),

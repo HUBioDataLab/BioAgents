@@ -112,14 +112,14 @@ class RunRecorder:
                     for outcome in result.report.outcomes
                 ],
             )
-        except Exception:  # never let bookkeeping sink a finished run  # noqa: BLE001
+        except Exception:  # never let bookkeeping sink a finished run
             logger.warning("could not record run %s", self.run_id, exc_info=True)
 
     def crashed(self, error: str) -> None:
         """Record a run that raised."""
         try:
             self.store.crash_run(self.run_id, error)
-        except Exception:  # bookkeeping must not mask the crash  # noqa: BLE001
+        except Exception:  # bookkeeping must not mask the crash
             logger.warning("could not record crash of run %s", self.run_id, exc_info=True)
 
 
