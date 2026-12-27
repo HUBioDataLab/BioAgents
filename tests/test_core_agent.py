@@ -1505,9 +1505,7 @@ class TestAgentDetailsAndEdgeCases:
         class _LostSandbox(_Sandbox):
             def execute(self, code: str, **kwargs: Any) -> _Exec:
                 err = RuntimeError("broken pipe")
-                err.interpreter_lost = (
-                    True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
-                )
+                err.interpreter_lost = True  # dynamic test attribute  # type: ignore[attr-defined]  # test double
                 raise err
 
         lost = CodeAgent(_Chat(["```python\nwork()\n```"]), _LostSandbox([])).run(_node())

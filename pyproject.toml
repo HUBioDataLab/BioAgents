@@ -82,10 +82,12 @@ exclude = ["tests*", "docs*", "data*", "config*", "notebooks*"]
 "bioagents.sandbox" = ["requirements/*.txt"]
 
 [dependency-groups]
+# On its own so the pre-commit hooks can run the locked ruff without the full env.
+lint = ["ruff>=0.14.4"]
 dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
-    "ruff>=0.14.4",
+    { include-group = "lint" },
     "pre-commit>=4.0.1",
     "mypy>=1.14.1",
     "bandit>=1.8.0",

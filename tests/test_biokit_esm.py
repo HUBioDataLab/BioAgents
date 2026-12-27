@@ -360,7 +360,7 @@ def test_load_uses_pinned_revision_moves_model_to_eval_and_is_idempotent(
     fake_transformers.AutoTokenizer = _FakeAutoTokenizer  # type: ignore[attr-defined]  # test double
     fake_transformers.AutoModelForMaskedLM = _FakeAutoModel  # type: ignore[attr-defined]  # test double
     monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
-    monkeypatch.setattr(torch, "set_grad_enabled", lambda flag: grad_calls.append(flag))
+    monkeypatch.setattr(torch, "set_grad_enabled", grad_calls.append)
     monkeypatch.delenv("BIOKIT_ESM_REVISION", raising=False)
 
     client = EsmScorer("esm2-tiny", device="cpu")

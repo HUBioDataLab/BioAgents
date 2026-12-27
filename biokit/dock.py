@@ -365,9 +365,7 @@ def _split_models(pdbqt: str) -> list[str]:
 
 def rank(results: Sequence[DockingResult]) -> list[DockingResult]:
     """Sort docking results: most favourable affinity first, failures last."""
-    ok = sorted(
-        (r for r in results if r.ok), key=lambda r: r.best_affinity if r.best_affinity else 0.0
-    )
+    ok = sorted((r for r in results if r.ok), key=lambda r: r.best_affinity or 0.0)
     return [*ok, *(r for r in results if not r.ok)]
 
 

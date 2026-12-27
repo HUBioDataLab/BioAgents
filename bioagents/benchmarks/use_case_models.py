@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from datetime import datetime
 
 
-class FailureMode(str, Enum):
+class FailureMode(StrEnum):
     """Failure mode classification for a use-case run."""
 
     COMPLETED = "completed"

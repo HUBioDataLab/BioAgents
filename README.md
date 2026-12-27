@@ -147,7 +147,7 @@ result = run_task(
     RunConfig(budget_sec=900),
 )
 print(result.answer)
-print(result.workspace)   # everything the run wrote
+print(result.workspace)  # everything the run wrote
 ```
 
 ## The web UI

@@ -221,7 +221,7 @@ class AdminStore:
                     "INSERT INTO events (run_id, at, kind, payload) VALUES (?, ?, ?, ?)",
                     (run_id, time.time(), kind, text),
                 )
-        except Exception:  # a telemetry failure is not a run failure  # noqa: BLE001
+        except Exception:  # a telemetry failure is not a run failure
             logger.debug("could not record event %r", kind, exc_info=True)
 
     def see_client(self, client_id: str, *, user_agent: str = "") -> None:
