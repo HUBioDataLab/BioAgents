@@ -328,3 +328,23 @@ biokit.selformer.selfies_to_smiles(selfies_str: 'str') -> 'str'
     Decode a SELFIES string back to a SMILES string
 biokit.selformer.smiles_to_selfies(smiles: 'str', *, canonicalize: 'bool' = True) -> 'str'
     Convert a SMILES string into its SELFIES representation.
+biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, http: 'HttpClient | None' = None) -> 'None'
+    Client for the CROssBAR v2 biomedical knowledge graph REST API.
+    Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 50, timeout: 'float' = 60.0) -> 'CypherResult'
+        Execute a parameterised read-only Cypher query against CROssBAR v2.
+    Crossbar.get_node(self, label: 'str', node_id: 'str') -> 'dict[str, Any] | None'
+        Fetch one node and its properties by label and CURIE, or ``None`` if absent.
+    Crossbar.info(self) -> 'dict[str, Any]'
+        Return public server metadata, rate limits and query ceilings (no API key needed).
+    Crossbar.neighbors(self, label: 'str', node_id: 'str', *, relationship_type: 'str | None' = None, neighbor_label: 'str | None' = None, direction: 'str' = 'both', limit: 'int' = 20) -> 'Page'
+        Walk a node's incident relationships, filtered by type, neighbour label and direction.
+    Crossbar.schema(self) -> 'dict[str, Any]'
+        Return the full CROssBAR graph schema (node types, relationships, indexes).
+    Crossbar.schema_summary(self) -> 'str'
+        Return a compact text summary of labels, relationships and vector indexes.
+    Crossbar.search_entities(self, query: 'str', *, label: 'str | None' = None, limit: 'int' = 20) -> 'Page'
+        Full-text search turning an entity name into Bioregistry CURIEs.
+biokit.data.crossbar.CypherResult(columns: 'tuple[str, ...]', rows: 'list[dict[str, Any]]', truncated: 'bool' = False) -> None
+    Structured result from a read-only CROssBAR Cypher query.
+    CypherResult.summary(self) -> 'str'
+        One-line description suitable for showing to a model.

@@ -39,6 +39,7 @@ REFERENCED_MODULES = (
     "biokit.data.pubmed",
     "biokit.data.variants",
     "biokit.selformer",
+    "biokit.data.crossbar",
 )
 
 HEADER = """# biokit, this project's library. These signatures are real: call them as
