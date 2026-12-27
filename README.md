@@ -420,6 +420,7 @@ perf | ci`.
 | --- | --- |
 | Mert Ergun | [@mert-ergun](https://github.com/mert-ergun) |
 | Doğukan Dinçoğuz | [@dogukandincoguz](https://github.com/dogukandincoguz) |
+| Nilsu Doğancı | [@nilsu-exe](https://github.com/nilsu-exe) |
 
 ## License
 
