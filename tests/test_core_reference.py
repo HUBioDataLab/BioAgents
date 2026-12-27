@@ -272,3 +272,12 @@ class TestReferenceGenerationEdgeCases:
         assert out_path.read_text(encoding="utf-8") == "header\nbody\n"
         captured = capsys.readouterr().out
         assert f"wrote {out_path} ({len('header\nbody\n'):,} bytes)" in captured
+
+
+def test_crossbar_is_registered_in_reference_and_digest() -> None:
+    """Explicit assertion so mutmut cannot survive removing biokit.data.crossbar."""
+    from bioagents.core.reference import capability_digest
+
+    assert "biokit.data.crossbar" in REFERENCED_MODULES
+    assert "biokit.data.crossbar.Crossbar(" in api_reference()
+    assert "biokit.data.crossbar" in capability_digest()
