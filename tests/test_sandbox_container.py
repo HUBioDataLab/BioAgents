@@ -620,3 +620,26 @@ def test_host_config_clamps_nano_cpus_to_host_cpu_count(
         cpu_count=3.5, model_cache=tmp_path / "m", toolbox=tmp_path / "t"
     ).host_config(10000)
     assert cfg_unknown["nano_cpus"] == 3_500_000_000
+
+
+def test_host_config_mounts_crossbar_socket_dir_when_configured(tmp_path: Path) -> None:
+    sock_dir = tmp_path / "cb_sock"
+    sock_dir.mkdir()
+
+    with_proxy = SandboxConfig(
+        model_cache=tmp_path / "m",
+        toolbox=tmp_path / "t",
+        crossbar_socket_dir=sock_dir,
+    ).host_config(10000)
+    assert with_proxy["volumes"][str(sock_dir.resolve())] == {
+        "bind": mod.CROSSBAR_SOCKET_MOUNT,
+        "mode": "rw",
+    }
+    assert with_proxy["environment"]["CROSSBAR_SOCKET"] == mod.CROSSBAR_SOCKET_PATH
+
+    without_proxy = SandboxConfig(
+        model_cache=tmp_path / "m",
+        toolbox=tmp_path / "t",
+    ).host_config(10000)
+    assert "CROSSBAR_SOCKET" not in without_proxy["environment"]
+    assert str(sock_dir.resolve()) not in without_proxy["volumes"]

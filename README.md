@@ -223,6 +223,7 @@ with no model in it, which means every capability is testable on its own.
 | `biokit.data.blast` | NCBI BLAST, submit/poll/fetch |
 | `biokit.data.pubmed` | PubMed, batched |
 | `biokit.data.variants` | ClinVar, matched on protein change |
+| `biokit.data.crossbar` | CROssBAR v2 biomedical knowledge graph (via read-only host proxy) |
 
 `biokit.fold` is the clearest case for the library existing at all. Boltz is
 installed in the image, in its own virtualenv because its pins conflict with
@@ -253,6 +254,7 @@ Everything has a default; see `.env.example` for the full list.
 | `BIOAGENTS_GPUS` | `auto` | `auto`, `on` or `off` |
 | `BIOAGENTS_ADMIN_PASSWORD` | — | unset keeps `/admin` closed |
 | `NCBI_API_KEY` | — | raises NCBI's rate limit from 3/s to 10/s |
+| `CROSSBAR_API_KEY` | — | enables `biokit.data.crossbar` via a read-only host Unix socket proxy |
 
 Model names are LiteLLM's `provider/model`, so set whichever provider key
 matches what you choose.

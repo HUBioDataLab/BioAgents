@@ -26,6 +26,7 @@ from bioagents.core.planner import plan_run, synthesize
 from bioagents.core.scheduler import DEFAULT_MAX_WORKERS, DEFAULT_RUN_BUDGET_SEC, Scheduler
 from bioagents.core.verify import deliverables_verifier
 from bioagents.sandbox.container import DEFAULT_IMAGE, Sandbox, SandboxConfig
+from bioagents.sandbox.crossbar_proxy import CrossbarProxy
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -171,6 +172,17 @@ def task_with_requirements(task: str, deliverables: Sequence[str]) -> str:
     return task + requirements_block(deliverables)
 
 
+def _start_crossbar_proxy() -> CrossbarProxy | None:
+    """Start the host-side read-only CROssBAR proxy when ``CROSSBAR_API_KEY`` is set."""
+    api_key = (os.getenv("CROSSBAR_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    base_url = (os.getenv("CROSSBAR_BASE_URL") or "").strip() or None
+    proxy = CrossbarProxy(api_key=api_key, base_url=base_url)
+    proxy.start()
+    return proxy
+
+
 def run_task(
     task: str,
     config: RunConfig | None = None,
@@ -211,31 +223,39 @@ def run_task(
         on_event("plan_ready", {"plan": graph.to_dict(), "summary": graph.summary()})
 
     board = blackboard if blackboard is not None else Blackboard()
-    sandbox = Sandbox(
-        SandboxConfig(
-            image=settings.image,
-            workspace=workspace,
-            environment=dict(settings.environment),
-            gpus=settings.gpus,
-        )
-    )
+    crossbar_proxy = _start_crossbar_proxy()
     try:
-        sandbox.start()
-        report = Scheduler(
-            graph,
-            code_executor(
-                model, sandbox, usage=usage, max_steps=settings.max_steps, on_event=on_event
-            ),
-            verifier=deliverables_verifier(workspace),
-            blackboard=board,
-            budget_sec=settings.budget_sec,
-            max_workers=settings.max_workers,
-            workspace=workspace,
-            on_event=on_event,
-        ).run()
+        sandbox = Sandbox(
+            SandboxConfig(
+                image=settings.image,
+                workspace=workspace,
+                environment=dict(settings.environment),
+                gpus=settings.gpus,
+                crossbar_socket_dir=(
+                    crossbar_proxy.socket_dir if crossbar_proxy is not None else None
+                ),
+            )
+        )
+        try:
+            sandbox.start()
+            report = Scheduler(
+                graph,
+                code_executor(
+                    model, sandbox, usage=usage, max_steps=settings.max_steps, on_event=on_event
+                ),
+                verifier=deliverables_verifier(workspace),
+                blackboard=board,
+                budget_sec=settings.budget_sec,
+                max_workers=settings.max_workers,
+                workspace=workspace,
+                on_event=on_event,
+            ).run()
+        finally:
+            # The container goes away; the workspace is what the run leaves behind.
+            sandbox.close()
     finally:
-        # The container goes away; the workspace is what the run leaves behind.
-        sandbox.close()
+        if crossbar_proxy is not None:
+            crossbar_proxy.close()
 
     answer = synthesize(
         model,
