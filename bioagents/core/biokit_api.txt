@@ -328,7 +328,7 @@ biokit.selformer.selfies_to_smiles(selfies_str: 'str') -> 'str'
     Decode a SELFIES string back to a SMILES string
 biokit.selformer.smiles_to_selfies(smiles: 'str', *, canonicalize: 'bool' = True) -> 'str'
     Convert a SMILES string into its SELFIES representation.
-biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, http: 'HttpClient | None' = None) -> 'None'
+
 biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, socket_path: 'Path | str | None' = None, http: 'HttpClient | None' = None) -> 'None'
     Client for the CROssBAR v2 biomedical knowledge graph REST API.
     Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 50, timeout: 'float' = 60.0) -> 'CypherResult'
