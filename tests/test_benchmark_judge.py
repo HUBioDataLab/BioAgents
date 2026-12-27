@@ -16,6 +16,7 @@ import pytest
 from bioagents.benchmarks.judge import (
     _JUDGE_HUMAN_PROMPT,
     _JUDGE_SYSTEM_PROMPT,
+    _SCHEMA_INSTRUCTION,
     MAX_JUDGE_ATTEMPTS,
     JudgeError,
     heuristic_score,
@@ -153,6 +154,43 @@ def test_a_very_long_answer_is_truncated_before_it_is_judged() -> None:
     prompt = chat.seen[0][-1].content
     assert "[truncated]" in prompt
     assert len(prompt) < 12_000
+
+
+def test_the_judge_sees_every_fact_of_the_run_in_its_prompt() -> None:
+    # Arrange
+    chat = StubChat(_evaluation())
+
+    # Act
+    judge_run_result(_case(), _result(agent_flow=["planner", "docking"]), chat)
+
+    # Assert
+    message = chat.seen[0][-1]
+    assert message.role == "user"
+    assert message.content.startswith("## User Prompt\nDock aspirin.\n")
+    assert (
+        "- Workflow completed: Yes\n"
+        "- Steps taken: 2\n"
+        "- Execution time: 12.0s\n"
+        "- Agent flow: planner → docking\n"
+        "- Tools called: (no tools called)\n"
+    ) in message.content
+    assert "## Agent Response\nBest score -9.4.\n" in message.content
+    assert message.content.endswith(_SCHEMA_INSTRUCTION)
+
+
+def test_the_judge_is_told_when_a_run_produced_no_output() -> None:
+    # Arrange
+    chat = StubChat(_evaluation())
+
+    # Act
+    judge_run_result(
+        _case(), _result(raw_output=None, final_messages=[], workflow_completed=False), chat
+    )
+
+    # Assert
+    prompt = chat.seen[0][-1].content
+    assert "- Workflow completed: No\n" in prompt
+    assert "## Agent Response\n(No output captured)\n" in prompt
 
 
 def test_the_judge_runs_on_the_cheaper_report_tier() -> None:
