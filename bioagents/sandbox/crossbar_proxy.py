@@ -20,24 +20,32 @@ import shutil
 import socket
 import tempfile
 import threading
+import time
 import urllib.parse
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from biokit._http import HttpClient, HttpError, _HostLimiter
 from biokit.data.crossbar import (
     DEFAULT_BASE_URL,
     DEFAULT_RATE_LIMIT_SEC,
     MAX_CONCURRENT_REQUESTS,
+    READ_CACHE_TTL,
+    SCHEMA_CACHE_TTL,
     _redact_secret,
     _validate_base_url,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 SOCKET_FILENAME = "crossbar.sock"
 ALLOWED_GET_PATHS = frozenset({"/info", "/schema", "/entities/search", "/node", "/neighbors"})
 ALLOWED_POST_PATHS = frozenset({"/cypher"})
 MAX_POST_BODY_BYTES = 65_536
+MAX_CACHE_ENTRIES = 512
 
 
 @dataclass
@@ -56,6 +64,63 @@ class _ProxyGate:
 
 
 _PROXY_GATE = _ProxyGate()
+
+_CacheKey = tuple[str, tuple[tuple[str, str], ...]]
+
+
+class _TtlCache:
+    """Small thread-safe LRU of successful GET responses, so repeats skip the rate limit."""
+
+    def __init__(self, clock: Callable[[], float], max_entries: int = MAX_CACHE_ENTRIES) -> None:
+        self._clock = clock
+        self._max = max_entries
+        self._lock = threading.Lock()
+        self._items: OrderedDict[_CacheKey, tuple[float, Any]] = OrderedDict()
+
+    @staticmethod
+    def key(path: str, params: dict[str, Any]) -> _CacheKey:
+        """Order-independent key for *path* and its query *params*."""
+        return path, tuple(sorted((k, json.dumps(v, sort_keys=True)) for k, v in params.items()))
+
+    def get(self, key: _CacheKey) -> tuple[bool, Any]:
+        """Return ``(True, value)`` for a fresh entry, else ``(False, None)``."""
+        with self._lock:
+            entry = self._items.get(key)
+            if entry is None:
+                return False, None
+            expires, value = entry
+            if self._clock() >= expires:
+                del self._items[key]
+                return False, None
+            self._items.move_to_end(key)
+            return True, value
+
+    def put(self, key: _CacheKey, value: Any, ttl: float) -> None:
+        """Store *value* for *ttl* seconds, evicting the least recently used entry when full."""
+        with self._lock:
+            self._items[key] = (self._clock() + ttl, value)
+            self._items.move_to_end(key)
+            while len(self._items) > self._max:
+                self._items.popitem(last=False)
+
+
+def _cache_ttl(path: str) -> float:
+    """How long a GET on *path* stays fresh, mirroring the direct client's cache policy."""
+    return SCHEMA_CACHE_TTL if path == "/schema" else READ_CACHE_TTL
+
+
+def _upstream_detail(message: str) -> str:
+    """Strip ``"<status> from <url>: "`` and unwrap a JSON ``detail`` from an upstream error."""
+    _, sep, body = message.partition(": ")
+    if not sep:
+        return message
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(parsed, dict) and isinstance(parsed.get("detail"), str):
+        return str(parsed["detail"])
+    return body
 
 
 _FORBIDDEN_PATH_TOKENS = ("..", "\\", "//", "\x00", "%")
@@ -174,7 +239,7 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             payload = self.server.proxy.forward(method, path, params, body)
         except HttpError as exc:
-            self._write_json(exc.status or 502, {"detail": str(exc)})
+            self._write_json(exc.status or 502, {"detail": _upstream_detail(str(exc))})
             return
         self._write_json(200, payload)
 
@@ -189,6 +254,7 @@ class CrossbarProxy:
         base_url: str | None = None,
         http: HttpClient | None = None,
         socket_dir: Path | str | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         cleaned_key = api_key.strip()
         if not cleaned_key:
@@ -200,6 +266,7 @@ class CrossbarProxy:
         self._owns_dir = socket_dir is None
         self._server: _UnixThreadingServer | None = None
         self._thread: threading.Thread | None = None
+        self._cache = _TtlCache(clock)
 
     def __repr__(self) -> str:
         return f"CrossbarProxy(base_url={self.base_url!r}, running={self._server is not None})"
@@ -263,7 +330,24 @@ class CrossbarProxy:
         self.close()
 
     def forward(self, method: str, path: str, params: dict[str, Any], body: Any) -> Any:
-        """Forward an already-allowlisted KG request upstream with host credentials."""
+        """Forward an already-allowlisted KG request upstream with host credentials.
+
+        Successful GETs are cached in memory (schema for a day, reads for an hour)
+        so repeated lookups from parallel nodes neither wait on nor spend the
+        CROssBAR rate limit.
+        """
+        if method != "GET":
+            return self._fetch(method, path, params, body)
+        key = self._cache.key(path, params)
+        hit, cached = self._cache.get(key)
+        if hit:
+            return cached
+        payload = self._fetch(method, path, params, body)
+        self._cache.put(key, payload, _cache_ttl(path))
+        return payload
+
+    def _fetch(self, method: str, path: str, params: dict[str, Any], body: Any) -> Any:
+        """Send one request upstream under the host-wide gate."""
         url = f"{self.base_url}{path}"
         headers = (
             None

@@ -20,8 +20,10 @@ from biokit.data.crossbar import (
     MAX_ROWS,
     READ_CACHE_TTL,
     SCHEMA_CACHE_TTL,
+    SEARCH_LABEL_ALIASES,
     Crossbar,
     CypherResult,
+    _error_detail,
     _format_schema_summary,
     _validate_base_url,
     _validate_curie,
@@ -359,6 +361,58 @@ def test_search_entities_returns_page_and_detects_truncation() -> None:
     assert http.calls[1]["params"] == {"q": "imatinib", "limit": DEFAULT_SEARCH_LIMIT}
 
 
+def test_search_label_aliases_route_unindexed_labels_to_small_molecule() -> None:
+    assert SEARCH_LABEL_ALIASES == {"Drug": "SmallMolecule", "Compound": "SmallMolecule"}
+
+
+def test_search_entities_drug_label_searches_small_molecule_and_filters_hits() -> None:
+    drug = {"id": "drugbank:DB00619", "labels": ["Drug", "SmallMolecule"], "name": "Imatinib"}
+    compound = {"id": "chembl:CHEMBL941", "labels": ["Compound", "SmallMolecule"], "name": "x"}
+    unlabeled = {"id": "chembl:CHEMBL1", "name": "y"}
+    cb, http = _client({"hits": [compound, drug, unlabeled]})
+
+    page = cb.search_entities("imatinib", label=" Drug ", limit=3)
+
+    assert http.calls[0]["params"] == {"q": "imatinib", "limit": 15, "label": "SmallMolecule"}
+    assert page.records == [drug]
+    assert page.truncated is False
+    assert page.cap_reason is None
+
+
+def test_search_entities_alias_trims_to_limit_and_flags_truncation() -> None:
+    drugs = [{"id": f"drugbank:DB{i:05d}", "labels": ["Drug"]} for i in range(3)]
+    cb, http = _client({"hits": drugs}, {"hits": drugs[:2]})
+
+    trimmed = cb.search_entities("kinase", label="Drug", limit=2)
+    exact = cb.search_entities("kinase", label="Drug", limit=2)
+
+    assert http.calls[0]["params"]["limit"] == 10
+    assert trimmed.records == drugs[:2]
+    assert trimmed.truncated is True
+    assert trimmed.cap_reason == "limit=2"
+    assert exact.records == drugs[:2]
+    assert exact.truncated is False
+
+
+def test_search_entities_alias_flags_truncation_when_server_page_is_full() -> None:
+    compounds = [{"id": f"chembl:C{i}", "labels": ["Compound"]} for i in range(5)]
+    cb, http = _client({"hits": compounds})
+
+    page = cb.search_entities("x", label="Drug", limit=1)
+
+    assert http.calls[0]["params"]["limit"] == 5
+    assert page.records == []
+    assert page.truncated is True
+
+
+def test_search_entities_alias_overfetch_is_capped_at_max_rows() -> None:
+    cb, http = _client({"hits": []})
+
+    cb.search_entities("x", label="Compound", limit=MAX_ROWS)
+
+    assert http.calls[0]["params"]["limit"] == MAX_ROWS
+
+
 def test_search_entities_limit_boundaries_and_non_dict() -> None:
     cb, http = _client({"hits": None}, {"hits": []}, ["bad"])
     assert list(cb.search_entities("tp53", limit=1)) == []
@@ -618,6 +672,37 @@ def test_shared_gate_bounds_concurrent_requests_across_instances(
 # -- Unix domain socket proxy transport -------------------------------------
 
 
+def test_socket_mode_skips_client_rate_limiter_but_keeps_semaphore(
+    reset_gate: list[int], tmp_path: Path
+) -> None:
+    cb = Crossbar(socket_path=tmp_path / "proxy.sock")
+    cb.http = FakeHttp({"enabled": True})
+
+    assert cb.info() == {"enabled": True}
+    assert reset_gate == []
+
+
+def test_direct_mode_waits_on_client_rate_limiter(reset_gate: list[int]) -> None:
+    cb, _ = _client({"enabled": True})
+
+    cb.info()
+
+    assert reset_gate == [1]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('{"detail": "No full-text index for Drug."}', "No full-text index for Drug."),
+        ('{"detail": {"loc": 1}}', '{"detail": {"loc": 1}}'),
+        ('["detail"]', '["detail"]'),
+        ("plain text", "plain text"),
+    ],
+)
+def test_error_detail_unwraps_only_string_detail(body: str, expected: str) -> None:
+    assert _error_detail(body) == expected
+
+
 def test_crossbar_uses_crossbar_socket_env_and_handles_proxy_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -732,12 +817,12 @@ def test_crossbar_unix_socket_handles_get_post_and_http_errors(
 
         assert cb.get_node("Protein", "uniprot:MISSING") is None
 
-        with pytest.raises(HttpError, match="503 from proxy /info") as exc_503:
+        with pytest.raises(HttpError, match="503 from CROssBAR proxy /info") as exc_503:
             cb.info()
         assert exc_503.value.status == 503
         assert exc_503.value.transient is True
 
-        with pytest.raises(HttpError, match="400 from proxy /info") as exc_400:
+        with pytest.raises(HttpError, match="400 from CROssBAR proxy /info") as exc_400:
             cb.info()
         assert exc_400.value.status == 400
         assert exc_400.value.transient is False

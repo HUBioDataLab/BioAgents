@@ -37,6 +37,10 @@ SCHEMA_CACHE_TTL = 86_400.0
 READ_CACHE_TTL = 3_600.0
 VALID_DIRECTIONS = frozenset({"in", "out", "both"})
 _MAX_PROPS_PER_NODE = 6
+#: Labels without their own full-text index, searched through a parent label's
+#: index and then filtered back down to the label the caller asked for.
+SEARCH_LABEL_ALIASES = {"Drug": "SmallMolecule", "Compound": "SmallMolecule"}
+_ALIAS_OVERFETCH = 5
 _MAX_TARGETS_PER_REL = 4
 
 
@@ -103,6 +107,17 @@ def _validate_curie(node_id: str) -> str:
             f"Expected a CURIE like 'uniprot:P00519', got {node_id!r}; call search_entities() first."
         )
     return cleaned
+
+
+def _error_detail(body: str) -> str:
+    """Pull the human-readable ``detail`` out of a JSON error body, else return it as-is."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body
+    if isinstance(parsed, dict) and isinstance(parsed.get("detail"), str):
+        return str(parsed["detail"])
+    return body
 
 
 def _redact_secret(message: str, secret: str | None) -> str:
@@ -254,7 +269,7 @@ class _UnixSocketHttp:
             conn.close()
         if status >= 400:
             raise HttpError(
-                f"{status} from proxy {path}: {raw[:300]}",
+                f"{status} from CROssBAR proxy {path}: {_error_detail(raw)[:300]}",
                 status=status,
                 transient=status in RETRYABLE_STATUS,
             )
@@ -330,7 +345,10 @@ class Crossbar:
 
     def _call_gated(self, fn: Callable[[], Any]) -> Any:
         with _GATE.semaphore:
-            _GATE.limiter.wait()
+            if self._socket_path is None:
+                # Through the proxy, the host spaces requests for every sandbox
+                # at once, so a second wait here would only slow cache hits.
+                _GATE.limiter.wait()
             try:
                 return fn()
             except HttpError as exc:
@@ -379,16 +397,24 @@ class Crossbar:
     def search_entities(
         self, query: str, *, label: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT
     ) -> Page:
-        """Full-text search turning an entity name into Bioregistry CURIEs."""
+        """Full-text search turning an entity name into CURIEs (``label`` e.g. Protein, Drug)."""
         checked_limit = _validate_limit(limit)
-        params: dict[str, Any] = {"q": _require_non_empty(query, "query"), "limit": checked_limit}
-        if label is not None:
-            params["label"] = _require_non_empty(label, "label")
+        wanted = _require_non_empty(label, "label") if label is not None else None
+        index_label = SEARCH_LABEL_ALIASES.get(wanted, wanted) if wanted else None
+        fetch = checked_limit
+        if wanted is not None and index_label != wanted:
+            fetch = min(checked_limit * _ALIAS_OVERFETCH, MAX_ROWS)
+        params: dict[str, Any] = {"q": _require_non_empty(query, "query"), "limit": fetch}
+        if index_label is not None:
+            params["label"] = index_label
         data = self._get("/entities/search", params=params, cache_ttl=READ_CACHE_TTL)
         hits = list(data.get("hits") or [])
-        truncated = len(hits) >= checked_limit
+        server_full = len(hits) >= fetch
+        if wanted is not None and index_label != wanted:
+            hits = [hit for hit in hits if wanted in (hit.get("labels") or ())]
+        truncated = server_full or len(hits) > checked_limit
         return Page(
-            records=hits,
+            records=hits[:checked_limit],
             truncated=truncated,
             pages_fetched=1,
             cap_reason=f"limit={checked_limit}" if truncated else None,
@@ -474,6 +500,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_HOST",
     "MAX_ROWS",
+    "SEARCH_LABEL_ALIASES",
     "Crossbar",
     "CypherResult",
 ]

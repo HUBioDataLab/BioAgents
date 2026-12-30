@@ -13,16 +13,22 @@ import pytest
 
 from bioagents.sandbox.crossbar_proxy import (
     _PROXY_GATE,
+    MAX_CACHE_ENTRIES,
     MAX_POST_BODY_BYTES,
     SOCKET_FILENAME,
     CrossbarProxy,
+    _cache_ttl,
     _normalize_route,
     _ProxyHandler,
+    _TtlCache,
+    _upstream_detail,
 )
 from biokit._http import HttpError
 from biokit.data.crossbar import (
     DEFAULT_BASE_URL,
     MAX_CONCURRENT_REQUESTS,
+    READ_CACHE_TTL,
+    SCHEMA_CACHE_TTL,
     Crossbar,
     _UnixHTTPConnection,
 )
@@ -456,3 +462,114 @@ def test_normalize_route_rejects_bad_paths_and_parses_query() -> None:
         "/entities/search",
         {"label": ["Gene", "Protein"]},
     )
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_proxy_caches_get_responses_without_spending_rate_limit(
+    reset_proxy_gate: list[int],
+) -> None:
+    clock = _Clock()
+    upstream = FakeUpstreamHttp({"hits": [1]}, {"hits": [2]}, {"node_types": []})
+    proxy = CrossbarProxy(api_key="k", http=upstream, clock=clock)  # type: ignore[arg-type]  # test double
+
+    first = proxy.forward("GET", "/entities/search", {"q": "a", "limit": "2"}, None)
+    again = proxy.forward("GET", "/entities/search", {"limit": "2", "q": "a"}, None)
+    clock.now += READ_CACHE_TTL - 1
+    still = proxy.forward("GET", "/entities/search", {"q": "a", "limit": "2"}, None)
+    clock.now += 1
+    refreshed = proxy.forward("GET", "/entities/search", {"q": "a", "limit": "2"}, None)
+    schema = proxy.forward("GET", "/schema", {}, None)
+    clock.now += READ_CACHE_TTL * 2
+    schema_again = proxy.forward("GET", "/schema", {}, None)
+
+    assert first == again == still == {"hits": [1]}
+    assert refreshed == {"hits": [2]}
+    assert schema == schema_again == {"node_types": []}
+    assert len(upstream.calls) == 3
+    assert reset_proxy_gate == [1, 1, 1]
+
+
+def test_proxy_never_caches_cypher_or_failed_gets() -> None:
+    body = {"query": "MATCH (n) RETURN n", "parameters": {}, "limit": 1}
+    upstream = FakeUpstreamHttp(
+        {"rows": [1]},
+        {"rows": [2]},
+        HttpError("503 from x", status=503, transient=True),
+        {"enabled": True},
+    )
+    proxy = CrossbarProxy(api_key="k", http=upstream)  # type: ignore[arg-type]  # test double
+
+    assert proxy.forward("POST", "/cypher", {}, body) == {"rows": [1]}
+    assert proxy.forward("POST", "/cypher", {}, body) == {"rows": [2]}
+    with pytest.raises(HttpError, match="503"):
+        proxy.forward("GET", "/info", {}, None)
+    assert proxy.forward("GET", "/info", {}, None) == {"enabled": True}
+    assert len(upstream.calls) == 4
+
+
+def test_cache_ttl_keeps_schema_for_a_day_and_reads_for_an_hour() -> None:
+    assert _cache_ttl("/schema") == SCHEMA_CACHE_TTL
+    assert _cache_ttl("/node") == READ_CACHE_TTL
+    assert _cache_ttl("/info") == READ_CACHE_TTL
+
+
+def test_ttl_cache_evicts_least_recently_used_entry() -> None:
+    clock = _Clock()
+    cache = _TtlCache(clock, max_entries=2)
+    a, b, c = (_TtlCache.key(p, {}) for p in ("/a", "/b", "/c"))
+
+    cache.put(a, "A", 10)
+    cache.put(b, "B", 10)
+    assert cache.get(a) == (True, "A")
+    cache.put(c, "C", 10)
+
+    assert cache.get(b) == (False, None)
+    assert cache.get(a) == (True, "A")
+    assert cache.get(c) == (True, "C")
+    clock.now += 10
+    assert cache.get(a) == (False, None)
+    assert MAX_CACHE_ENTRIES == 512
+
+
+def test_ttl_cache_key_distinguishes_values_and_list_params() -> None:
+    assert _TtlCache.key("/n", {"id": "a"}) != _TtlCache.key("/n", {"id": "b"})
+    assert _TtlCache.key("/n", {"id": ["a", "b"]}) == ("/n", (("id", '["a", "b"]'),))
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ('400 from https://h/cypher: {"detail":"read-only"}', "read-only"),
+        ('400 from https://h/cypher: {"detail": 3}', '{"detail": 3}'),
+        ("400 from https://h/cypher: <html>oops", "<html>oops"),
+        ("502 upstream exploded", "502 upstream exploded"),
+    ],
+)
+def test_upstream_detail_strips_url_prefix_and_unwraps_json(message: str, expected: str) -> None:
+    assert _upstream_detail(message) == expected
+
+
+def test_proxy_error_reaches_sandbox_client_as_one_readable_line() -> None:
+    upstream = FakeUpstreamHttp(
+        HttpError(
+            "400 from https://crossbarv2.hubiodatalab.com/x/cypher: "
+            '{"detail":"\'CREATE\' is not allowed: the API is read-only."}',
+            status=400,
+        )
+    )
+    with CrossbarProxy(api_key="k", http=upstream) as proxy:  # type: ignore[arg-type]  # test double
+        cb = Crossbar(socket_path=proxy.socket_path)
+        with pytest.raises(HttpError) as exc_info:
+            cb.cypher("CREATE (n)")
+
+    assert str(exc_info.value) == (
+        "400 from CROssBAR proxy /cypher: 'CREATE' is not allowed: the API is read-only."
+    )
+    assert exc_info.value.status == 400

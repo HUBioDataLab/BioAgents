@@ -323,7 +323,7 @@ biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key:
     Crossbar.schema_summary(self) -> 'str'
         Return a compact text summary of labels, relationships and vector indexes.
     Crossbar.search_entities(self, query: 'str', *, label: 'str | None' = None, limit: 'int' = 20) -> 'Page'
-        Full-text search turning an entity name into Bioregistry CURIEs.
+        Full-text search turning an entity name into CURIEs (``label`` e.g. Protein, Drug).
 biokit.data.crossbar.CypherResult(columns: 'tuple[str, ...]', rows: 'list[dict[str, Any]]', truncated: 'bool' = False) -> None
     Structured result from a read-only CROssBAR Cypher query.
     CypherResult.summary(self) -> 'str'
