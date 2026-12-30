@@ -24,6 +24,7 @@ from biokit.data.crossbar import (
     Crossbar,
     CypherResult,
     _error_detail,
+    _format_label_detail,
     _format_schema_summary,
     _validate_base_url,
     _validate_curie,
@@ -248,45 +249,52 @@ def test_unexpected_non_dict_response_raises_type_error() -> None:
 # -- schema & schema_summary ------------------------------------------------
 
 
-def test_schema_and_schema_summary_format_all_sections() -> None:
-    sample_schema = {
-        "node_types": [
-            {
-                "label": "Protein",
-                "search_property": "primary_protein_name",
-                "properties": [{"name": f"p{i}"} for i in range(8)],
-            },
-            {
-                "label": "Gene",
-                "search_property": None,
-                "properties": [{"name": f"g{i}"} for i in range(6)],
-            },
-            {"label": "   ", "properties": []},
-        ],
-        "relationships": [
-            {"source": "Drug", "type": "Z_rel", "target": "Protein"},
-            {"source": "Drug", "type": "Z_rel", "target": "Protein"},
-            {"source": "SmallMolecule", "type": "Z_rel", "target": "Protein"},
-            {"source": "A", "type": "A_rel", "target": "T1"},
-            {"source": "A", "type": "A_rel", "target": "T2"},
-            {"source": "A", "type": "A_rel", "target": "T3"},
-            {"source": "A", "type": "A_rel", "target": "T4"},
-            {"source": "A", "type": "A_rel", "target": "T5"},
-            {"source": "", "type": "Broken", "target": "Protein"},
-            {"source": "A", "type": "", "target": "Protein"},
-            {"source": "A", "type": "Broken", "target": ""},
-        ],
-        "vector_indexes": [
-            {
-                "index_name": "SelformerEmbeddings",
-                "label": "SmallMolecule",
-                "property": "selformer_embedding",
-                "dimensions": 768,
-            }
-        ],
-        "notes": ["Use CURIEs like uniprot:P00519."],
-    }
-    cb, http = _client(sample_schema)
+SAMPLE_SCHEMA: dict[str, Any] = {
+    "node_types": [
+        {
+            "label": "Protein",
+            "search_property": "primary_protein_name",
+            "properties": [
+                {"name": "id", "type": "STRING"},
+                {"name": "primary_protein_name", "type": "STRING"},
+                {"name": "esm2_embedding", "type": "LIST"},
+                {"name": ""},
+            ],
+        },
+        {
+            "label": "Drug",
+            "search_property": None,
+            "properties": [{"name": f"d{i}", "type": "STRING"} for i in range(8)],
+        },
+        {"label": "SmallMolecule", "search_property": "name", "properties": []},
+        {"label": "Reaction", "properties": [{"name": "id"}]},
+        {"label": "   ", "properties": []},
+    ],
+    "relationships": [
+        {"source": "Drug", "type": "Drug_targets_protein", "target": "Protein"},
+        {"source": "SmallMolecule", "type": "Drug_targets_protein", "target": "Protein"},
+        {"source": "Protein", "type": "Protein_interacts_with_protein", "target": "Protein"},
+        {"source": "Drug", "type": "", "target": "Protein"},
+        {"source": "Gene", "type": "Gene_encodes_protein", "target": "Protein"},
+    ],
+    "relationship_types": [
+        {"type": "Drug_targets_protein", "properties": [{"name": "pchembl", "type": "FLOAT"}]},
+        {"type": "Gene_encodes_protein", "properties": []},
+    ],
+    "vector_indexes": [
+        {
+            "index_name": "Esm2Embeddings",
+            "label": "Protein",
+            "property": "esm2_embedding",
+            "dimensions": 1280,
+        }
+    ],
+    "notes": ["Use CURIEs like uniprot:P00519."],
+}
+
+
+def test_schema_summary_lists_every_property_and_relationship_type() -> None:
+    cb, http = _client(SAMPLE_SCHEMA)
 
     text = cb.schema_summary()
 
@@ -296,19 +304,82 @@ def test_schema_and_schema_summary_format_all_sections() -> None:
         "Authorization": "Bearer cb_test_secret_key",
         "Accept": "application/json",
     }
-    expected = (
-        "Node labels:\n"
-        "  Protein [search: primary_protein_name]: p0, p1, p2, p3, p4, p5, +2\n"
-        "  Gene: g0, g1, g2, g3, g4, g5\n\n"
-        "Relationship types (2):\n"
-        "  A_rel: A->T1, A->T2, A->T3, A->T4, +1\n"
-        "  Z_rel: Drug->Protein, SmallMolecule->Protein\n\n"
-        "Vector indexes:\n"
-        "  SelformerEmbeddings (SmallMolecule.selformer_embedding, 768d)\n\n"
+    assert text == (
+        "Node labels (every node has a CURIE `id`; * = findable with search_entities):\n"
+        "  Protein *: primary_protein_name\n"
+        "  Drug *(via SmallMolecule): d0, d1, d2, d3, d4, d5, d6, d7\n"
+        "  SmallMolecule *: (id only)\n"
+        "  Reaction: (id only)\n\n"
+        "Relationship types (3):\n"
+        "  Drug_targets_protein, Gene_encodes_protein, Protein_interacts_with_protein\n\n"
         "Notes:\n"
-        "  - Use CURIEs like uniprot:P00519."
+        "  - Use CURIEs like uniprot:P00519.\n\n"
+        "schema_summary('<Label>') shows one label's property types, its relationships "
+        "with endpoints and edge properties, and its vector indexes."
     )
-    assert text == expected
+
+
+def test_schema_summary_wraps_relationship_names_without_splitting_them() -> None:
+    rels = [{"source": "A", "type": f"Type_{i:02d}_" + "x" * 30, "target": "B"} for i in range(5)]
+
+    text = _format_schema_summary({"relationships": rels})
+
+    lines = text.splitlines()
+    assert lines[0] == "Relationship types (5):"
+    assert all(len(line) <= 100 for line in lines[1:-2])
+    assert lines[1].startswith("  Type_00_")
+    assert lines[2].startswith("  Type_02_")
+    assert "Type_04_" + "x" * 30 in text
+
+
+def test_schema_summary_label_detail_shows_types_edges_and_vectors() -> None:
+    cb, _ = _client(SAMPLE_SCHEMA)
+
+    text = cb.schema_summary(" Protein ")
+
+    assert text == (
+        "Protein (search_entities(label='Protein') matches on primary_protein_name)\n"
+        "Properties: id: STRING, primary_protein_name: STRING, esm2_embedding: LIST\n"
+        "Relationships {edge properties}:\n"
+        "  (:Drug)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}\n"
+        "  (:SmallMolecule)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}\n"
+        "  (:Protein)-[:Protein_interacts_with_protein]->(:Protein)\n"
+        "  (:Gene)-[:Gene_encodes_protein]->(:Protein)\n"
+        "Vector index: Esm2Embeddings (esm2_embedding, 1280d)"
+    )
+
+
+def test_schema_summary_label_detail_explains_alias_and_unsearchable_labels() -> None:
+    drug = _format_label_detail(SAMPLE_SCHEMA, "Drug")
+    reaction = _format_label_detail(SAMPLE_SCHEMA, "Reaction")
+
+    assert drug.splitlines()[0] == (
+        "Drug (search_entities(label='Drug') searches the SmallMolecule index)"
+    )
+    assert "  (:Drug)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}" in drug
+    assert reaction == (
+        "Reaction (not full-text searchable; reach it through relationships or Cypher)\n"
+        "Properties: id: ?\n"
+        "Relationships: none"
+    )
+
+
+def test_schema_summary_label_detail_rejects_unknown_or_blank_labels() -> None:
+    cb, _ = _client(SAMPLE_SCHEMA, SAMPLE_SCHEMA)
+
+    with pytest.raises(ValueError, match=r"Unknown CROssBAR label 'Dug'; known labels: *, Drug"):
+        cb.schema_summary("Dug")
+    with pytest.raises(ValueError, match="label must not be empty"):
+        cb.schema_summary("  ")
+
+
+def test_label_detail_tolerates_missing_relationship_type_table() -> None:
+    schema = {**SAMPLE_SCHEMA, "relationship_types": None}
+
+    text = _format_label_detail(schema, "Drug")
+
+    assert "  (:Drug)-[:Drug_targets_protein]->(:Protein)\n" in text + "\n"
+    assert "pchembl" not in text
 
 
 def test_format_schema_summary_handles_empty_or_invalid_sections() -> None:

@@ -320,8 +320,8 @@ biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key:
         Walk a node's incident relationships, filtered by type, neighbour label and direction.
     Crossbar.schema(self) -> 'dict[str, Any]'
         Return the full CROssBAR graph schema (node types, relationships, indexes).
-    Crossbar.schema_summary(self) -> 'str'
-        Return a compact text summary of labels, relationships and vector indexes.
+    Crossbar.schema_summary(self, label: 'str | None' = None) -> 'str'
+        Compact index of every label's properties and relationship type; pass ``label`` for detail.
     Crossbar.search_entities(self, query: 'str', *, label: 'str | None' = None, limit: 'int' = 20) -> 'Page'
         Full-text search turning an entity name into CURIEs (``label`` e.g. Protein, Drug).
 biokit.data.crossbar.CypherResult(columns: 'tuple[str, ...]', rows: 'list[dict[str, Any]]', truncated: 'bool' = False) -> None

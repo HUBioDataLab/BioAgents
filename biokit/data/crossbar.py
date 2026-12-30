@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 import socket
+import textwrap
 import threading
 import urllib.parse
 from dataclasses import dataclass, field
@@ -36,12 +37,15 @@ DEFAULT_CYPHER_LIMIT = 50
 SCHEMA_CACHE_TTL = 86_400.0
 READ_CACHE_TTL = 3_600.0
 VALID_DIRECTIONS = frozenset({"in", "out", "both"})
-_MAX_PROPS_PER_NODE = 6
+_SUMMARY_WIDTH = 100
+_DETAIL_HINT = (
+    "schema_summary('<Label>') shows one label's property types, its relationships "
+    "with endpoints and edge properties, and its vector indexes."
+)
 #: Labels without their own full-text index, searched through a parent label's
 #: index and then filtered back down to the label the caller asked for.
 SEARCH_LABEL_ALIASES = {"Drug": "SmallMolecule", "Compound": "SmallMolecule"}
 _ALIAS_OVERFETCH = 5
-_MAX_TARGETS_PER_REL = 4
 
 
 @dataclass
@@ -127,48 +131,58 @@ def _redact_secret(message: str, secret: str | None) -> str:
     return message
 
 
+def _property_names(item: Mapping[str, Any]) -> list[str]:
+    """Property names worth showing: everything but ``id`` and embedding vectors."""
+    names = (str(p.get("name", "")).strip() for p in (item.get("properties") or []))
+    return [n for n in names if n and n != "id" and not n.endswith("_embedding")]
+
+
+def _search_tag(label: str, item: Mapping[str, Any], searchable: set[str]) -> str:
+    """Mark labels ``search_entities`` can resolve, directly or through an alias."""
+    if item.get("search_property"):
+        return " *"
+    alias = SEARCH_LABEL_ALIASES.get(label)
+    return f" *(via {alias})" if alias in searchable else ""
+
+
+def _searchable_labels(node_types: list[dict[str, Any]]) -> set[str]:
+    return {str(item.get("label", "")) for item in node_types if item.get("search_property")}
+
+
 def _format_node_lines(node_types: list[dict[str, Any]]) -> list[str]:
-    """Summarise node labels, search property and top properties."""
-    lines = ["Node labels:"]
+    """One line per label listing every filterable property, so none hide behind a cap."""
+    searchable = _searchable_labels(node_types)
+    lines = ["Node labels (every node has a CURIE `id`; * = findable with search_entities):"]
     for item in node_types:
         label = str(item.get("label", "")).strip()
         if not label:
             continue
-        search_prop = item.get("search_property")
-        tag = f" [search: {search_prop}]" if search_prop else ""
-        props = [str(p.get("name", "")) for p in (item.get("properties") or []) if p.get("name")]
-        shown = ", ".join(props[:_MAX_PROPS_PER_NODE])
-        extra = f", +{len(props) - _MAX_PROPS_PER_NODE}" if len(props) > _MAX_PROPS_PER_NODE else ""
-        lines.append(f"  {label}{tag}: {shown}{extra}")
+        props = ", ".join(_property_names(item)) or "(id only)"
+        lines.append(f"  {label}{_search_tag(label, item, searchable)}: {props}")
     return lines
+
+
+def _relationship_type_names(relationships: list[dict[str, Any]]) -> list[str]:
+    names = {str(rel.get("type", "")).strip() for rel in relationships}
+    return sorted(name for name in names if name)
 
 
 def _format_relationship_lines(relationships: list[dict[str, Any]]) -> list[str]:
-    """Group relationship triples by type so the full graph fits in one cell."""
-    grouped: dict[str, list[str]] = {}
-    for rel in relationships:
-        rel_type = str(rel.get("type", "")).strip()
-        src = str(rel.get("source", "")).strip()
-        dst = str(rel.get("target", "")).strip()
-        if not rel_type or not src or not dst:
-            continue
-        pair = f"{src}->{dst}"
-        bucket = grouped.setdefault(rel_type, [])
-        if pair not in bucket:
-            bucket.append(pair)
-    lines = [f"Relationship types ({len(grouped)}):"]
-    for rel_type in sorted(grouped):
-        pairs = grouped[rel_type]
-        shown = ", ".join(pairs[:_MAX_TARGETS_PER_REL])
-        extra = (
-            f", +{len(pairs) - _MAX_TARGETS_PER_REL}" if len(pairs) > _MAX_TARGETS_PER_REL else ""
-        )
-        lines.append(f"  {rel_type}: {shown}{extra}")
-    return lines
+    """Every relationship type by name; endpoints live in the per-label view."""
+    names = _relationship_type_names(relationships)
+    wrapped = textwrap.fill(
+        ", ".join(names),
+        width=_SUMMARY_WIDTH,
+        initial_indent="  ",
+        subsequent_indent="  ",
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return [f"Relationship types ({len(names)}):", wrapped]
 
 
 def _format_schema_summary(schema: Mapping[str, Any]) -> str:
-    """Format the CROssBAR ``/schema`` payload into a compact, agent-readable index."""
+    """Format ``/schema`` into an index short enough to survive observation clipping."""
     sections: list[str] = []
     node_types = schema.get("node_types")
     if isinstance(node_types, list) and node_types:
@@ -176,20 +190,72 @@ def _format_schema_summary(schema: Mapping[str, Any]) -> str:
     relationships = schema.get("relationships")
     if isinstance(relationships, list) and relationships:
         sections.append("\n".join(_format_relationship_lines(relationships)))
-    vector_indexes = schema.get("vector_indexes")
-    if isinstance(vector_indexes, list) and vector_indexes:
-        v_lines = ["Vector indexes:"]
-        for idx in vector_indexes:
-            name = idx.get("index_name", "")
-            label = idx.get("label", "")
-            prop = idx.get("property", "")
-            dims = idx.get("dimensions", "")
-            v_lines.append(f"  {name} ({label}.{prop}, {dims}d)")
-        sections.append("\n".join(v_lines))
     notes = schema.get("notes")
     if isinstance(notes, list) and notes:
         sections.append("Notes:\n" + "\n".join(f"  - {note}" for note in notes))
+    if sections:
+        sections.append(_DETAIL_HINT)
     return "\n\n".join(sections)
+
+
+def _typed(props: Any) -> str:
+    items = [f"{p.get('name')}: {p.get('type', '?')}" for p in (props or []) if p.get("name")]
+    return ", ".join(items)
+
+
+def _relationship_props(schema: Mapping[str, Any]) -> dict[str, str]:
+    rel_types = schema.get("relationship_types")
+    if not isinstance(rel_types, list):
+        return {}
+    return {str(r.get("type", "")): _typed(r.get("properties")) for r in rel_types}
+
+
+def _format_edges(schema: Mapping[str, Any], label: str) -> list[str]:
+    """Relationships touching *label*, each with its far endpoint and edge properties."""
+    rel_props = _relationship_props(schema)
+    lines: list[str] = []
+    for rel in schema.get("relationships") or []:
+        rel_type = str(rel.get("type", "")).strip()
+        src = str(rel.get("source", "")).strip()
+        dst = str(rel.get("target", "")).strip()
+        if not rel_type:
+            continue
+        if src == label:
+            edge = f"  (:{label})-[:{rel_type}]->(:{dst})"
+        elif dst == label:
+            edge = f"  (:{src})-[:{rel_type}]->(:{label})"
+        else:
+            continue
+        extra = rel_props.get(rel_type)
+        lines.append(f"{edge}  {{{extra}}}" if extra else edge)
+    return lines
+
+
+def _format_label_detail(schema: Mapping[str, Any], label: str) -> str:
+    """Everything the schema says about one label: typed properties, edges, vectors."""
+    node_types = [n for n in schema.get("node_types") or [] if isinstance(n, dict)]
+    item = next((n for n in node_types if str(n.get("label", "")) == label), None)
+    if item is None:
+        known = ", ".join(sorted(str(n.get("label", "")) for n in node_types))
+        raise ValueError(f"Unknown CROssBAR label {label!r}; known labels: {known}")
+    search_prop = item.get("search_property")
+    alias = SEARCH_LABEL_ALIASES.get(label)
+    if search_prop:
+        search = f"search_entities(label={label!r}) matches on {search_prop}"
+    elif alias in _searchable_labels(node_types):
+        search = f"search_entities(label={label!r}) searches the {alias} index"
+    else:
+        search = "not full-text searchable; reach it through relationships or Cypher"
+    lines = [f"{label} ({search})", f"Properties: {_typed(item.get('properties'))}"]
+    edges = _format_edges(schema, label)
+    lines.append("Relationships {edge properties}:" if edges else "Relationships: none")
+    lines.extend(edges)
+    vectors = [v for v in schema.get("vector_indexes") or [] if v.get("label") == label]
+    lines.extend(
+        f"Vector index: {v.get('index_name')} ({v.get('property')}, {v.get('dimensions')}d)"
+        for v in vectors
+    )
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -390,9 +456,12 @@ class Crossbar:
         """Return the full CROssBAR graph schema (node types, relationships, indexes)."""
         return self._get("/schema", cache_ttl=SCHEMA_CACHE_TTL)
 
-    def schema_summary(self) -> str:
-        """Return a compact text summary of labels, relationships and vector indexes."""
-        return _format_schema_summary(self.schema())
+    def schema_summary(self, label: str | None = None) -> str:
+        """Compact index of every label's properties and relationship type; pass ``label`` for detail."""
+        schema = self.schema()
+        if label is None:
+            return _format_schema_summary(schema)
+        return _format_label_detail(schema, _require_non_empty(label, "label"))
 
     def search_entities(
         self, query: str, *, label: str | None = None, limit: int = DEFAULT_SEARCH_LIMIT
