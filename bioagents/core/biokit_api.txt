@@ -310,7 +310,7 @@ biokit.data.variants.reported(variants: 'Iterable[Variant]', changes: 'Sequence[
 
 biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, socket_path: 'Path | str | None' = None, http: 'HttpClient | None' = None) -> 'None'
     Client for the CROssBAR v2 biomedical knowledge graph REST API.
-    Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 50, timeout: 'float' = 60.0) -> 'CypherResult'
+    Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 500, timeout: 'float' = 60.0) -> 'CypherResult'
         Execute a parameterised read-only Cypher query against CROssBAR v2.
     Crossbar.get_node(self, label: 'str', node_id: 'str') -> 'dict[str, Any] | None'
         Fetch one node and its properties by label and CURIE, or ``None`` if absent.
@@ -320,10 +320,10 @@ biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key:
         Walk a node's incident relationships, filtered by type, neighbour label and direction.
     Crossbar.schema(self) -> 'dict[str, Any]'
         Return the full CROssBAR graph schema (node types, relationships, indexes).
-    Crossbar.schema_summary(self) -> 'str'
-        Return a compact text summary of labels, relationships and vector indexes.
+    Crossbar.schema_summary(self, label: 'str | None' = None) -> 'str'
+        Compact index of every label's properties and relationship type; pass ``label`` for detail.
     Crossbar.search_entities(self, query: 'str', *, label: 'str | None' = None, limit: 'int' = 20) -> 'Page'
-        Full-text search turning an entity name into Bioregistry CURIEs.
+        Full-text search turning an entity name into CURIEs (``label`` e.g. Protein, Drug).
 biokit.data.crossbar.CypherResult(columns: 'tuple[str, ...]', rows: 'list[dict[str, Any]]', truncated: 'bool' = False) -> None
     Structured result from a read-only CROssBAR Cypher query.
     CypherResult.summary(self) -> 'str'
