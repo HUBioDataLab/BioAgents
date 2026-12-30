@@ -20,8 +20,11 @@ from biokit.data.crossbar import (
     MAX_ROWS,
     READ_CACHE_TTL,
     SCHEMA_CACHE_TTL,
+    SEARCH_LABEL_ALIASES,
     Crossbar,
     CypherResult,
+    _error_detail,
+    _format_label_detail,
     _format_schema_summary,
     _validate_base_url,
     _validate_curie,
@@ -246,45 +249,52 @@ def test_unexpected_non_dict_response_raises_type_error() -> None:
 # -- schema & schema_summary ------------------------------------------------
 
 
-def test_schema_and_schema_summary_format_all_sections() -> None:
-    sample_schema = {
-        "node_types": [
-            {
-                "label": "Protein",
-                "search_property": "primary_protein_name",
-                "properties": [{"name": f"p{i}"} for i in range(8)],
-            },
-            {
-                "label": "Gene",
-                "search_property": None,
-                "properties": [{"name": f"g{i}"} for i in range(6)],
-            },
-            {"label": "   ", "properties": []},
-        ],
-        "relationships": [
-            {"source": "Drug", "type": "Z_rel", "target": "Protein"},
-            {"source": "Drug", "type": "Z_rel", "target": "Protein"},
-            {"source": "SmallMolecule", "type": "Z_rel", "target": "Protein"},
-            {"source": "A", "type": "A_rel", "target": "T1"},
-            {"source": "A", "type": "A_rel", "target": "T2"},
-            {"source": "A", "type": "A_rel", "target": "T3"},
-            {"source": "A", "type": "A_rel", "target": "T4"},
-            {"source": "A", "type": "A_rel", "target": "T5"},
-            {"source": "", "type": "Broken", "target": "Protein"},
-            {"source": "A", "type": "", "target": "Protein"},
-            {"source": "A", "type": "Broken", "target": ""},
-        ],
-        "vector_indexes": [
-            {
-                "index_name": "SelformerEmbeddings",
-                "label": "SmallMolecule",
-                "property": "selformer_embedding",
-                "dimensions": 768,
-            }
-        ],
-        "notes": ["Use CURIEs like uniprot:P00519."],
-    }
-    cb, http = _client(sample_schema)
+SAMPLE_SCHEMA: dict[str, Any] = {
+    "node_types": [
+        {
+            "label": "Protein",
+            "search_property": "primary_protein_name",
+            "properties": [
+                {"name": "id", "type": "STRING"},
+                {"name": "primary_protein_name", "type": "STRING"},
+                {"name": "esm2_embedding", "type": "LIST"},
+                {"name": ""},
+            ],
+        },
+        {
+            "label": "Drug",
+            "search_property": None,
+            "properties": [{"name": f"d{i}", "type": "STRING"} for i in range(8)],
+        },
+        {"label": "SmallMolecule", "search_property": "name", "properties": []},
+        {"label": "Reaction", "properties": [{"name": "id"}]},
+        {"label": "   ", "properties": []},
+    ],
+    "relationships": [
+        {"source": "Drug", "type": "Drug_targets_protein", "target": "Protein"},
+        {"source": "SmallMolecule", "type": "Drug_targets_protein", "target": "Protein"},
+        {"source": "Protein", "type": "Protein_interacts_with_protein", "target": "Protein"},
+        {"source": "Drug", "type": "", "target": "Protein"},
+        {"source": "Gene", "type": "Gene_encodes_protein", "target": "Protein"},
+    ],
+    "relationship_types": [
+        {"type": "Drug_targets_protein", "properties": [{"name": "pchembl", "type": "FLOAT"}]},
+        {"type": "Gene_encodes_protein", "properties": []},
+    ],
+    "vector_indexes": [
+        {
+            "index_name": "Esm2Embeddings",
+            "label": "Protein",
+            "property": "esm2_embedding",
+            "dimensions": 1280,
+        }
+    ],
+    "notes": ["Use CURIEs like uniprot:P00519."],
+}
+
+
+def test_schema_summary_lists_every_property_and_relationship_type() -> None:
+    cb, http = _client(SAMPLE_SCHEMA)
 
     text = cb.schema_summary()
 
@@ -294,19 +304,82 @@ def test_schema_and_schema_summary_format_all_sections() -> None:
         "Authorization": "Bearer cb_test_secret_key",
         "Accept": "application/json",
     }
-    expected = (
-        "Node labels:\n"
-        "  Protein [search: primary_protein_name]: p0, p1, p2, p3, p4, p5, +2\n"
-        "  Gene: g0, g1, g2, g3, g4, g5\n\n"
-        "Relationship types (2):\n"
-        "  A_rel: A->T1, A->T2, A->T3, A->T4, +1\n"
-        "  Z_rel: Drug->Protein, SmallMolecule->Protein\n\n"
-        "Vector indexes:\n"
-        "  SelformerEmbeddings (SmallMolecule.selformer_embedding, 768d)\n\n"
+    assert text == (
+        "Node labels (every node has a CURIE `id`; * = findable with search_entities):\n"
+        "  Protein *: primary_protein_name\n"
+        "  Drug *(via SmallMolecule): d0, d1, d2, d3, d4, d5, d6, d7\n"
+        "  SmallMolecule *: (id only)\n"
+        "  Reaction: (id only)\n\n"
+        "Relationship types (3):\n"
+        "  Drug_targets_protein, Gene_encodes_protein, Protein_interacts_with_protein\n\n"
         "Notes:\n"
-        "  - Use CURIEs like uniprot:P00519."
+        "  - Use CURIEs like uniprot:P00519.\n\n"
+        "schema_summary('<Label>') shows one label's property types, its relationships "
+        "with endpoints and edge properties, and its vector indexes."
     )
-    assert text == expected
+
+
+def test_schema_summary_wraps_relationship_names_without_splitting_them() -> None:
+    rels = [{"source": "A", "type": f"Type_{i:02d}_" + "x" * 30, "target": "B"} for i in range(5)]
+
+    text = _format_schema_summary({"relationships": rels})
+
+    lines = text.splitlines()
+    assert lines[0] == "Relationship types (5):"
+    assert all(len(line) <= 100 for line in lines[1:-2])
+    assert lines[1].startswith("  Type_00_")
+    assert lines[2].startswith("  Type_02_")
+    assert "Type_04_" + "x" * 30 in text
+
+
+def test_schema_summary_label_detail_shows_types_edges_and_vectors() -> None:
+    cb, _ = _client(SAMPLE_SCHEMA)
+
+    text = cb.schema_summary(" Protein ")
+
+    assert text == (
+        "Protein (search_entities(label='Protein') matches on primary_protein_name)\n"
+        "Properties: id: STRING, primary_protein_name: STRING, esm2_embedding: LIST\n"
+        "Relationships {edge properties}:\n"
+        "  (:Drug)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}\n"
+        "  (:SmallMolecule)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}\n"
+        "  (:Protein)-[:Protein_interacts_with_protein]->(:Protein)\n"
+        "  (:Gene)-[:Gene_encodes_protein]->(:Protein)\n"
+        "Vector index: Esm2Embeddings (esm2_embedding, 1280d)"
+    )
+
+
+def test_schema_summary_label_detail_explains_alias_and_unsearchable_labels() -> None:
+    drug = _format_label_detail(SAMPLE_SCHEMA, "Drug")
+    reaction = _format_label_detail(SAMPLE_SCHEMA, "Reaction")
+
+    assert drug.splitlines()[0] == (
+        "Drug (search_entities(label='Drug') searches the SmallMolecule index)"
+    )
+    assert "  (:Drug)-[:Drug_targets_protein]->(:Protein)  {pchembl: FLOAT}" in drug
+    assert reaction == (
+        "Reaction (not full-text searchable; reach it through relationships or Cypher)\n"
+        "Properties: id: ?\n"
+        "Relationships: none"
+    )
+
+
+def test_schema_summary_label_detail_rejects_unknown_or_blank_labels() -> None:
+    cb, _ = _client(SAMPLE_SCHEMA, SAMPLE_SCHEMA)
+
+    with pytest.raises(ValueError, match=r"Unknown CROssBAR label 'Dug'; known labels: *, Drug"):
+        cb.schema_summary("Dug")
+    with pytest.raises(ValueError, match="label must not be empty"):
+        cb.schema_summary("  ")
+
+
+def test_label_detail_tolerates_missing_relationship_type_table() -> None:
+    schema = {**SAMPLE_SCHEMA, "relationship_types": None}
+
+    text = _format_label_detail(schema, "Drug")
+
+    assert "  (:Drug)-[:Drug_targets_protein]->(:Protein)\n" in text + "\n"
+    assert "pchembl" not in text
 
 
 def test_format_schema_summary_handles_empty_or_invalid_sections() -> None:
@@ -357,6 +430,62 @@ def test_search_entities_returns_page_and_detects_truncation() -> None:
     assert page_partial.truncated is False
     assert page_partial.cap_reason is None
     assert http.calls[1]["params"] == {"q": "imatinib", "limit": DEFAULT_SEARCH_LIMIT}
+
+
+def test_cypher_default_limit_is_the_server_maximum() -> None:
+    assert DEFAULT_CYPHER_LIMIT == MAX_ROWS == 500
+
+
+def test_search_label_aliases_route_unindexed_labels_to_small_molecule() -> None:
+    assert SEARCH_LABEL_ALIASES == {"Drug": "SmallMolecule", "Compound": "SmallMolecule"}
+
+
+def test_search_entities_drug_label_searches_small_molecule_and_filters_hits() -> None:
+    drug = {"id": "drugbank:DB00619", "labels": ["Drug", "SmallMolecule"], "name": "Imatinib"}
+    compound = {"id": "chembl:CHEMBL941", "labels": ["Compound", "SmallMolecule"], "name": "x"}
+    unlabeled = {"id": "chembl:CHEMBL1", "name": "y"}
+    cb, http = _client({"hits": [compound, drug, unlabeled]})
+
+    page = cb.search_entities("imatinib", label=" Drug ", limit=3)
+
+    assert http.calls[0]["params"] == {"q": "imatinib", "limit": 15, "label": "SmallMolecule"}
+    assert page.records == [drug]
+    assert page.truncated is False
+    assert page.cap_reason is None
+
+
+def test_search_entities_alias_trims_to_limit_and_flags_truncation() -> None:
+    drugs = [{"id": f"drugbank:DB{i:05d}", "labels": ["Drug"]} for i in range(3)]
+    cb, http = _client({"hits": drugs}, {"hits": drugs[:2]})
+
+    trimmed = cb.search_entities("kinase", label="Drug", limit=2)
+    exact = cb.search_entities("kinase", label="Drug", limit=2)
+
+    assert http.calls[0]["params"]["limit"] == 10
+    assert trimmed.records == drugs[:2]
+    assert trimmed.truncated is True
+    assert trimmed.cap_reason == "limit=2"
+    assert exact.records == drugs[:2]
+    assert exact.truncated is False
+
+
+def test_search_entities_alias_flags_truncation_when_server_page_is_full() -> None:
+    compounds = [{"id": f"chembl:C{i}", "labels": ["Compound"]} for i in range(5)]
+    cb, http = _client({"hits": compounds})
+
+    page = cb.search_entities("x", label="Drug", limit=1)
+
+    assert http.calls[0]["params"]["limit"] == 5
+    assert page.records == []
+    assert page.truncated is True
+
+
+def test_search_entities_alias_overfetch_is_capped_at_max_rows() -> None:
+    cb, http = _client({"hits": []})
+
+    cb.search_entities("x", label="Compound", limit=MAX_ROWS)
+
+    assert http.calls[0]["params"]["limit"] == MAX_ROWS
 
 
 def test_search_entities_limit_boundaries_and_non_dict() -> None:
@@ -546,8 +675,9 @@ def test_cypher_posts_idempotent_json_and_builds_result() -> None:
     assert len(result) == 1
     assert result.truncated is True
     assert result.summary() == (
-        "1 rows (id, name) — TRUNCATED at server limit. "
-        "Narrow the Cypher query (add filters or lower limit)."
+        "1 rows (id, name) — TRUNCATED at the row limit; these rows are NOT the full answer. "
+        "Page through it in one query: add ORDER BY and SKIP $skip LIMIT 500, "
+        "and repeat with skip += 500 until a page is short."
     )
     assert http.calls[0]["method"] == "POST"
     assert http.calls[0]["url"] == f"{DEFAULT_BASE_URL}/cypher"
@@ -573,7 +703,7 @@ def test_cypher_defaults_validation_and_non_dict() -> None:
     assert http.calls[0]["json_body"]["parameters"] == {}
     assert http.calls[0]["timeout"] == 60.0
     assert "TRUNCATED" not in result.summary()
-    assert result.summary() == "0 rows ((no columns))"
+    assert result.summary().startswith("0 rows ((no columns)) — if you expected matches")
 
     with pytest.raises(ValueError, match="query must not be empty"):
         cb.cypher("   ")
@@ -616,6 +746,37 @@ def test_shared_gate_bounds_concurrent_requests_across_instances(
 
 
 # -- Unix domain socket proxy transport -------------------------------------
+
+
+def test_socket_mode_skips_client_rate_limiter_but_keeps_semaphore(
+    reset_gate: list[int], tmp_path: Path
+) -> None:
+    cb = Crossbar(socket_path=tmp_path / "proxy.sock")
+    cb.http = FakeHttp({"enabled": True})
+
+    assert cb.info() == {"enabled": True}
+    assert reset_gate == []
+
+
+def test_direct_mode_waits_on_client_rate_limiter(reset_gate: list[int]) -> None:
+    cb, _ = _client({"enabled": True})
+
+    cb.info()
+
+    assert reset_gate == [1]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('{"detail": "No full-text index for Drug."}', "No full-text index for Drug."),
+        ('{"detail": {"loc": 1}}', '{"detail": {"loc": 1}}'),
+        ('["detail"]', '["detail"]'),
+        ("plain text", "plain text"),
+    ],
+)
+def test_error_detail_unwraps_only_string_detail(body: str, expected: str) -> None:
+    assert _error_detail(body) == expected
 
 
 def test_crossbar_uses_crossbar_socket_env_and_handles_proxy_errors(
@@ -732,12 +893,12 @@ def test_crossbar_unix_socket_handles_get_post_and_http_errors(
 
         assert cb.get_node("Protein", "uniprot:MISSING") is None
 
-        with pytest.raises(HttpError, match="503 from proxy /info") as exc_503:
+        with pytest.raises(HttpError, match="503 from CROssBAR proxy /info") as exc_503:
             cb.info()
         assert exc_503.value.status == 503
         assert exc_503.value.transient is True
 
-        with pytest.raises(HttpError, match="400 from proxy /info") as exc_400:
+        with pytest.raises(HttpError, match="400 from CROssBAR proxy /info") as exc_400:
             cb.info()
         assert exc_400.value.status == 400
         assert exc_400.value.transient is False
@@ -897,3 +1058,20 @@ def test_unix_socket_http_timeout_doseq_truncation_and_utf8(
 
     assert [c["timeout"] for c in spy_calls] == [60.0, 12.5, 60.0, 15.0, 60.0]
     assert all(c["closed"] is True for c in spy_calls)
+
+
+def test_cypher_summary_of_complete_rows_is_just_the_count() -> None:
+    result = CypherResult(columns=("id",), rows=[{"id": "uniprot:P00519"}] * 1200)
+
+    assert result.summary() == "1,200 rows (id)"
+
+
+def test_cypher_summary_of_no_rows_points_at_the_schema() -> None:
+    # A misspelled property such as `d.approved` matches nothing without an error.
+    result = CypherResult(columns=("id",), rows=[], truncated=True)
+
+    assert result.summary() == (
+        "0 rows (id) — if you expected matches, check every label, relationship type "
+        "and property against schema_summary(label): Cypher matches nothing, "
+        "without an error, for names the graph does not have."
+    )

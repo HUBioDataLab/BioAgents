@@ -22,6 +22,22 @@
     --tok-function: #0e7490;
     --tok-decorator: #b45309;
     --tok-plain: #1e293b;
+
+    /* One hue per kind of knowledge-graph entity, legible on white. */
+    --kg-protein: #0369a1;
+    --kg-gene: #047857;
+    --kg-drug: #b45309;
+    --kg-compound: #c2410c;
+    --kg-disease: #be123c;
+    --kg-phenotype: #a21caf;
+    --kg-sideeffect: #9f1239;
+    --kg-pathway: #6d28d9;
+    --kg-go: #0f766e;
+    --kg-domain: #4338ca;
+    --kg-enzyme: #0e7490;
+    --kg-organism: #4d7c0f;
+    --kg-structure: #475569;
+    --kg-reference: #475569;
 }
 
 html.dark {
@@ -33,6 +49,21 @@ html.dark {
     --tok-function: #5ad6d6;
     --tok-decorator: #f0c674;
     --tok-plain: #cdd6e4;
+
+    --kg-protein: #7cc4f8;
+    --kg-gene: #6ee7b7;
+    --kg-drug: #fcd34d;
+    --kg-compound: #fdba74;
+    --kg-disease: #fda4af;
+    --kg-phenotype: #f0abfc;
+    --kg-sideeffect: #fb7185;
+    --kg-pathway: #c4b5fd;
+    --kg-go: #5eead4;
+    --kg-domain: #a5b4fc;
+    --kg-enzyme: #67e8f9;
+    --kg-organism: #bef264;
+    --kg-structure: #cbd5e1;
+    --kg-reference: #cbd5e1;
 }
 
 /* ----- code ----- */
@@ -96,6 +127,91 @@ html.dark {
     background: var(--tw-border-subtle-inv);
 }
 
+/* ----- knowledge-graph entities ----- *
+
+   A CURIE is an address, not prose: the chip says what kind of thing it is
+   (hue), where it lives (source), what it is called and its local ID, and
+   is itself the link out.
+*/
+.kg-chip {
+    --kg: var(--kg-reference);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    max-width: 100%;
+    margin: 0.05rem 0.1rem;
+    padding: 0.05rem 0.45rem 0.05rem 0.4rem;
+    border: 1px solid color-mix(in srgb, var(--kg) 35%, transparent);
+    border-radius: 0.375rem;
+    background: color-mix(in srgb, var(--kg) 10%, transparent);
+    color: var(--kg);
+    font-size: 0.75rem;
+    line-height: 1.35rem;
+    text-decoration: none;
+    vertical-align: baseline;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+.kg-chip:hover,
+.kg-chip:focus-visible {
+    background: color-mix(in srgb, var(--kg) 20%, transparent);
+    border-color: var(--kg);
+    text-decoration: none;
+}
+.kg-chip:focus-visible { outline: 2px solid var(--kg); outline-offset: 1px; }
+.kg-chip-source {
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    opacity: 0.85;
+}
+.kg-chip-name {
+    max-width: 18rem;
+    overflow: hidden;
+    color: var(--tw-text-primary, currentColor);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.kg-chip-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; }
+.kg-chip-name + .kg-chip-id { opacity: 0.75; }
+.kg-chip::after { content: "\2197"; font-size: 0.625rem; opacity: 0.6; }
+
+.kg-protein { --kg: var(--kg-protein); }
+.kg-gene { --kg: var(--kg-gene); }
+.kg-drug { --kg: var(--kg-drug); }
+.kg-compound { --kg: var(--kg-compound); }
+.kg-disease { --kg: var(--kg-disease); }
+.kg-phenotype { --kg: var(--kg-phenotype); }
+.kg-sideeffect { --kg: var(--kg-sideeffect); }
+.kg-pathway { --kg: var(--kg-pathway); }
+.kg-go { --kg: var(--kg-go); }
+.kg-domain { --kg: var(--kg-domain); }
+.kg-enzyme { --kg: var(--kg-enzyme); }
+.kg-organism { --kg: var(--kg-organism); }
+.kg-structure { --kg: var(--kg-structure); }
+.kg-reference { --kg: var(--kg-reference); }
+
+.kg-chips { display: flex; flex-wrap: wrap; gap: 0.15rem; }
+.kg-more { color: var(--tw-text-muted, currentColor); font-size: 0.6875rem; align-self: center; }
+
+.kg-rows { max-width: 100%; overflow-x: auto; }
+.kg-rows table { border-collapse: collapse; font-size: 0.75rem; }
+.kg-rows th {
+    padding: 0.25rem 0.5rem;
+    color: var(--tw-text-muted, currentColor);
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-align: left;
+    text-transform: uppercase;
+}
+.kg-rows td {
+    padding: 0.15rem 0.5rem;
+    border-top: 1px solid var(--tw-border-subtle-inv);
+    vertical-align: top;
+}
+
 /* ----- liveness ----- */
 
 /* A node waiting on the model used to look exactly like a node whose
@@ -130,4 +246,5 @@ html.dark {
 @media (prefers-reduced-motion: reduce) {
     .status-pill.thinking .dot { animation: none; opacity: 0.9; }
     .code-expand { transition: none; }
+    .kg-chip { transition: none; }
 }
