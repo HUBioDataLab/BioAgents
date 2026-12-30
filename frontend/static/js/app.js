@@ -3145,7 +3145,11 @@ const KG_CARD_WIDTH = 360;
 const KG_CARD_GAP = 6;
 const KG_CARD_MARGIN = 16;
 
+// The chip the open card belongs to, so a scroll can move the card with it.
+let kgCardChip = null;
+
 function closeEntityCard() {
+    kgCardChip = null;
     document.querySelectorAll('.kg-card').forEach(card => card.remove());
 }
 
@@ -3176,6 +3180,7 @@ async function openEntityCard(chip) {
     card.setAttribute('aria-label', curie);
     card.innerHTML = renderEntityCardMessage(curie, 'Loading…');
     document.body.appendChild(card);
+    kgCardChip = chip;
     placeEntityCard(card, chip);
     try {
         const data = await fetchEntityCard(curie);
@@ -3194,14 +3199,26 @@ document.addEventListener('click', (e) => {
         openEntityCard(chip);
         return;
     }
+    const description = target && target.closest ? target.closest('.kg-card-desc') : null;
+    if (description) description.classList.toggle('kg-card-desc-open');
     if (!(target && target.closest && target.closest('.kg-card'))) closeEntityCard();
 });
 
-// The card is placed against the viewport; once the page under it moves it
-// points at nothing, so it goes.
+// The card is placed against the viewport, so when the page under it moves
+// (a run streaming messages scrolls the chat) it follows its chip, and only
+// goes once the chip itself is out of sight.
 document.addEventListener('scroll', (e) => {
     const target = e.target;
-    if (!(target && target.closest && target.closest('.kg-card'))) closeEntityCard();
+    if (target && target.closest && target.closest('.kg-card')) return;
+    const card = document.querySelector('.kg-card');
+    if (!card || !kgCardChip) return;
+    // What is drawn at the chip's centre: the chip, unless it scrolled out of
+    // its panel or under the panel's header.
+    const rect = kgCardChip.getBoundingClientRect();
+    const atCentre = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const visible = kgCardChip.isConnected && Boolean(atCentre) && kgCardChip.contains(atCentre);
+    if (visible) placeEntityCard(card, kgCardChip);
+    else closeEntityCard();
 }, true);
 
 // =====================================================

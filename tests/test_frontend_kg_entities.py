@@ -513,6 +513,11 @@ def test_the_run_view_opens_cards_from_chips_and_escape_closes_them() -> None:
     )
     assert "card.innerHTML = renderEntityCard(data);" in source
     assert "document.querySelectorAll('.modal-overlay, .kg-card," in source
+    # A run scrolls the chat as messages stream; the card follows its chip
+    # rather than closing on every scroll.
+    assert "if (visible) placeEntityCard(card, kgCardChip);" in source
+    assert "kgCardChip.contains(atCentre)" in source
+    assert "description.classList.toggle('kg-card-desc-open');" in source
 
 
 def test_the_card_styles_exist() -> None:
@@ -520,3 +525,6 @@ def test_the_card_styles_exist() -> None:
 
     for selector in ("kg-card", "kg-card-body", "kg-card-title", "kg-card-facts", "kg-card-link"):
         assert f".{selector} {{" in css
+    # A long description is clamped so the facts and the link stay in view.
+    assert ".kg-card-desc:not(.kg-card-desc-open) {" in css
+    assert "-webkit-line-clamp: 6;" in css

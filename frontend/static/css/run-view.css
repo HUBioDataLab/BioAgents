@@ -259,6 +259,15 @@ html.dark {
     text-transform: uppercase;
 }
 .kg-card-desc { margin: 0.6rem 0 0; line-height: 1.5; }
+/* Six lines keep the facts and the link out in view; a click shows the rest. */
+.kg-card-desc:not(.kg-card-desc-open) {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    line-clamp: 6;
+    cursor: pointer;
+}
 .kg-card-facts {
     display: grid;
     grid-template-columns: max-content 1fr;
