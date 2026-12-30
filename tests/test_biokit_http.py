@@ -293,6 +293,14 @@ def test_caching_is_opt_in_per_request(tmp_path: Path) -> None:
     assert client._cache_read(path, ttl=None) is None
 
 
+def test_page_rows_is_the_same_list_as_records() -> None:
+    records = [{"id": 1}, {"id": 2}]
+
+    page = Page(records=records)
+
+    assert page.rows is records
+
+
 def test_page_defaults_are_an_empty_untruncated_result() -> None:
     # Act
     page = Page(records=[])

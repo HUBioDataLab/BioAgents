@@ -33,7 +33,7 @@ MAX_CONCURRENT_REQUESTS = 2
 MAX_ROWS = 500
 DEFAULT_SEARCH_LIMIT = 20
 DEFAULT_NEIGHBORS_LIMIT = 20
-DEFAULT_CYPHER_LIMIT = 50
+DEFAULT_CYPHER_LIMIT = 500  # the server's max_rows; a lower default silently cut joins
 SCHEMA_CACHE_TTL = 86_400.0
 READ_CACHE_TTL = 3_600.0
 VALID_DIRECTIONS = frozenset({"in", "out", "both"})
@@ -276,8 +276,8 @@ class CypherResult:
         if not self.truncated:
             return head
         return (
-            f"{head} — TRUNCATED at server limit. "
-            "Narrow the Cypher query (add filters or lower limit)."
+            f"{head} — TRUNCATED at the row limit; these rows are NOT the full answer. "
+            f"Raise limit (max {MAX_ROWS}), narrow the query, or split it (e.g. one query per id)."
         )
 
 

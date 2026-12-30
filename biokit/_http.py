@@ -112,6 +112,11 @@ class Page:
     def __iter__(self) -> Iterator[Any]:
         return iter(self.records)
 
+    @property
+    def rows(self) -> list[Any]:
+        """Alias of :attr:`records`, matching row-shaped results such as Cypher output."""
+        return self.records
+
     def summary(self) -> str:
         """A one-line description suitable for putting in front of a model."""
         total = "unknown" if self.total is None else f"{self.total:,}"

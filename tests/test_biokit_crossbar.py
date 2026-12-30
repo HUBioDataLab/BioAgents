@@ -432,6 +432,10 @@ def test_search_entities_returns_page_and_detects_truncation() -> None:
     assert http.calls[1]["params"] == {"q": "imatinib", "limit": DEFAULT_SEARCH_LIMIT}
 
 
+def test_cypher_default_limit_is_the_server_maximum() -> None:
+    assert DEFAULT_CYPHER_LIMIT == MAX_ROWS == 500
+
+
 def test_search_label_aliases_route_unindexed_labels_to_small_molecule() -> None:
     assert SEARCH_LABEL_ALIASES == {"Drug": "SmallMolecule", "Compound": "SmallMolecule"}
 
@@ -671,8 +675,8 @@ def test_cypher_posts_idempotent_json_and_builds_result() -> None:
     assert len(result) == 1
     assert result.truncated is True
     assert result.summary() == (
-        "1 rows (id, name) — TRUNCATED at server limit. "
-        "Narrow the Cypher query (add filters or lower limit)."
+        "1 rows (id, name) — TRUNCATED at the row limit; these rows are NOT the full answer. "
+        "Raise limit (max 500), narrow the query, or split it (e.g. one query per id)."
     )
     assert http.calls[0]["method"] == "POST"
     assert http.calls[0]["url"] == f"{DEFAULT_BASE_URL}/cypher"

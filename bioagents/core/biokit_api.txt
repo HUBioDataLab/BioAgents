@@ -310,7 +310,7 @@ biokit.data.variants.reported(variants: 'Iterable[Variant]', changes: 'Sequence[
 
 biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, socket_path: 'Path | str | None' = None, http: 'HttpClient | None' = None) -> 'None'
     Client for the CROssBAR v2 biomedical knowledge graph REST API.
-    Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 50, timeout: 'float' = 60.0) -> 'CypherResult'
+    Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 500, timeout: 'float' = 60.0) -> 'CypherResult'
         Execute a parameterised read-only Cypher query against CROssBAR v2.
     Crossbar.get_node(self, label: 'str', node_id: 'str') -> 'dict[str, Any] | None'
         Fetch one node and its properties by label and CURIE, or ``None`` if absent.
