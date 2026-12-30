@@ -573,3 +573,25 @@ def test_proxy_error_reaches_sandbox_client_as_one_readable_line() -> None:
         "400 from CROssBAR proxy /cypher: 'CREATE' is not allowed: the API is read-only."
     )
     assert exc_info.value.status == 400
+
+
+class _HungUpStream:
+    def __init__(self, error: type[OSError]) -> None:
+        self.error = error
+
+    def write(self, data: bytes) -> int:
+        raise self.error(32, "client went away")
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError])
+def test_proxy_drops_answers_to_clients_that_hung_up(error: type[OSError]) -> None:
+    handler = _ProxyHandler.__new__(_ProxyHandler)
+    handler.request_version = "HTTP/1.1"
+    handler.requestline = "GET /info HTTP/1.1"
+    handler.command = "GET"
+    handler.wfile = _HungUpStream(error)  # type: ignore[assignment]  # stand-in socket stream
+    handler.close_connection = False
+
+    handler._write_json(200, {"ok": True})
+
+    assert handler.close_connection is True

@@ -676,7 +676,8 @@ def test_cypher_posts_idempotent_json_and_builds_result() -> None:
     assert result.truncated is True
     assert result.summary() == (
         "1 rows (id, name) — TRUNCATED at the row limit; these rows are NOT the full answer. "
-        "Raise limit (max 500), narrow the query, or split it (e.g. one query per id)."
+        "Page through it in one query: add ORDER BY and SKIP $skip LIMIT 500, "
+        "and repeat with skip += 500 until a page is short."
     )
     assert http.calls[0]["method"] == "POST"
     assert http.calls[0]["url"] == f"{DEFAULT_BASE_URL}/cypher"
@@ -702,7 +703,7 @@ def test_cypher_defaults_validation_and_non_dict() -> None:
     assert http.calls[0]["json_body"]["parameters"] == {}
     assert http.calls[0]["timeout"] == 60.0
     assert "TRUNCATED" not in result.summary()
-    assert result.summary() == "0 rows ((no columns))"
+    assert result.summary().startswith("0 rows ((no columns)) — if you expected matches")
 
     with pytest.raises(ValueError, match="query must not be empty"):
         cb.cypher("   ")
@@ -1057,3 +1058,20 @@ def test_unix_socket_http_timeout_doseq_truncation_and_utf8(
 
     assert [c["timeout"] for c in spy_calls] == [60.0, 12.5, 60.0, 15.0, 60.0]
     assert all(c["closed"] is True for c in spy_calls)
+
+
+def test_cypher_summary_of_complete_rows_is_just_the_count() -> None:
+    result = CypherResult(columns=("id",), rows=[{"id": "uniprot:P00519"}] * 1200)
+
+    assert result.summary() == "1,200 rows (id)"
+
+
+def test_cypher_summary_of_no_rows_points_at_the_schema() -> None:
+    # A misspelled property such as `d.approved` matches nothing without an error.
+    result = CypherResult(columns=("id",), rows=[], truncated=True)
+
+    assert result.summary() == (
+        "0 rows (id) — if you expected matches, check every label, relationship type "
+        "and property against schema_summary(label): Cypher matches nothing, "
+        "without an error, for names the graph does not have."
+    )

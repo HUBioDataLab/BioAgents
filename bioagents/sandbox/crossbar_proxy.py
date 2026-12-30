@@ -166,11 +166,16 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def _write_json(self, status: int, payload: Any) -> None:
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # The sandbox client timed out and hung up while this request waited
+            # on the gate; there is no one to answer, so drop it without a traceback.
+            self.close_connection = True
 
     def _reject_method(self) -> None:
         self._write_json(403, {"detail": "Method blocked by BioAgents read-only CROssBAR proxy"})

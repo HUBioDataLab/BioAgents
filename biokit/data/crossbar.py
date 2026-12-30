@@ -273,11 +273,18 @@ class CypherResult:
         """One-line description suitable for showing to a model."""
         cols = ", ".join(self.columns) if self.columns else "(no columns)"
         head = f"{len(self.rows):,} rows ({cols})"
+        if not self.rows:
+            return (
+                f"{head} — if you expected matches, check every label, relationship type "
+                "and property against schema_summary(label): Cypher matches nothing, "
+                "without an error, for names the graph does not have."
+            )
         if not self.truncated:
             return head
         return (
             f"{head} — TRUNCATED at the row limit; these rows are NOT the full answer. "
-            f"Raise limit (max {MAX_ROWS}), narrow the query, or split it (e.g. one query per id)."
+            f"Page through it in one query: add ORDER BY and SKIP $skip LIMIT {MAX_ROWS}, "
+            f"and repeat with skip += {MAX_ROWS} until a page is short."
         )
 
 
