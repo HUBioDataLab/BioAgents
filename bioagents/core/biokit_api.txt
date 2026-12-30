@@ -308,6 +308,27 @@ biokit.data.variants.normalise_change(text: 'str') -> 'str'
 biokit.data.variants.reported(variants: 'Iterable[Variant]', changes: 'Sequence[str]') -> 'dict[str, tuple[Variant, ...]]'
     Which of *changes* appear in *variants*, and in which records.
 
+biokit.selformer.MoleculeEmbedding(smiles: 'str', selfies: 'str', embedding: 'np.ndarray') -> None
+    One molecule encoded by SELFormer.
+    MoleculeEmbedding.as_dict(self) -> 'dict[str, Any]'
+        Serialize to a JSON-friendly dictionary for results tables.
+    MoleculeEmbedding.dim -> int  (property)
+        Dimensionality of the embedding vector.
+biokit.selformer.SelformerEncoder(model: 'str' = 'selformer', *, device: 'str | None' = None, batch_size: 'int' = 32, max_length: 'int' = 512) -> 'None'
+    Batched molecular inference with a SELFormer language model.
+    SelformerEncoder.device -> str  (property)
+        Target compute device (``cuda`` when available, otherwise ``cpu``).
+    SelformerEncoder.embed(self, molecules: 'Sequence[str]', *, pooling: 'Pooling' = 'mean', already_selfies: 'bool' = False) -> 'np.ndarray'
+        Compute SELFormer embeddings of shape ( len(molecules), hidden_size)
+    SelformerEncoder.load(self) -> 'None'
+        Load tokenizer and model weights if they are not loaded yet.
+    SelformerEncoder.similarity(self, query: 'str', candidates: 'Sequence[str]', *, pooling: 'Pooling' = 'mean', already_selfies: 'bool' = False) -> 'np.ndarray'
+        Cosine similarity between query and each molecule in candidates.
+biokit.selformer.selfies_to_smiles(selfies_str: 'str') -> 'str'
+    Decode a SELFIES string back to a SMILES string
+biokit.selformer.smiles_to_selfies(smiles: 'str', *, canonicalize: 'bool' = True) -> 'str'
+    Convert a SMILES string into its SELFIES representation.
+
 biokit.data.crossbar.Crossbar(cache_dir: 'Path | str | None' = None, *, api_key: 'str | None' = None, base_url: 'str | None' = None, socket_path: 'Path | str | None' = None, http: 'HttpClient | None' = None) -> 'None'
     Client for the CROssBAR v2 biomedical knowledge graph REST API.
     Crossbar.cypher(self, query: 'str', *, parameters: 'Mapping[str, Any] | None' = None, limit: 'int' = 500, timeout: 'float' = 60.0) -> 'CypherResult'

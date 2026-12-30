@@ -38,6 +38,7 @@ REFERENCED_MODULES = (
     "biokit.data.blast",
     "biokit.data.pubmed",
     "biokit.data.variants",
+    "biokit.selformer",
     "biokit.data.crossbar",
 )
 

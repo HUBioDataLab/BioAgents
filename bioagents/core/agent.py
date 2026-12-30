@@ -143,7 +143,7 @@ Available to you:
   `biokit.fold`, `biokit.homology`,
   `biokit.data.pdb`, `biokit.data.chembl`, `biokit.data.uniprot`,
   `biokit.data.blast`, `biokit.data.pubmed`, `biokit.data.variants`,
-  `biokit.data.crossbar`.
+  `biokit.data.crossbar`, `biokit.selformer`.
   For AlphaFold DB structures, query
   `https://alphafold.ebi.ac.uk/api/prediction/<ACCESSION>` and read its
   `pdbUrl` or `cifUrl` rather than guessing a `model_vN` filename.
