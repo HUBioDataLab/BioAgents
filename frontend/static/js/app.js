@@ -3134,6 +3134,94 @@ function sleep(ms) {
 }
 
 // =====================================================
+// KNOWLEDGE-GRAPH ENTITY CARDS
+// =====================================================
+
+// A chip is a link out; a plain click opens a card with what CROssBAR and
+// the source database say about the entity instead. Modifier clicks still
+// open the source database directly, as a link should.
+const kgCardCache = new Map();
+const KG_CARD_WIDTH = 360;
+const KG_CARD_GAP = 6;
+const KG_CARD_MARGIN = 16;
+
+// The chip the open card belongs to, so a scroll can move the card with it.
+let kgCardChip = null;
+
+function closeEntityCard() {
+    kgCardChip = null;
+    document.querySelectorAll('.kg-card').forEach(card => card.remove());
+}
+
+function placeEntityCard(card, chip) {
+    const rect = chip.getBoundingClientRect();
+    const width = Math.min(KG_CARD_WIDTH, window.innerWidth - 2 * KG_CARD_MARGIN);
+    const left = Math.max(KG_CARD_MARGIN, Math.min(rect.left, window.innerWidth - width - KG_CARD_MARGIN));
+    card.style.width = `${width}px`;
+    card.style.left = `${left}px`;
+    card.style.top = `${rect.bottom + KG_CARD_GAP}px`;
+}
+
+async function fetchEntityCard(curie) {
+    if (kgCardCache.has(curie)) return kgCardCache.get(curie);
+    const response = await fetch(`${CONFIG.apiBaseUrl}/api/kg/entity?id=${encodeURIComponent(curie)}`);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || response.statusText || 'request failed');
+    kgCardCache.set(curie, data);
+    return data;
+}
+
+async function openEntityCard(chip) {
+    const curie = chip.dataset.curie || '';
+    closeEntityCard();
+    const card = document.createElement('div');
+    card.className = 'kg-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', curie);
+    card.innerHTML = renderEntityCardMessage(curie, 'Loading…');
+    document.body.appendChild(card);
+    kgCardChip = chip;
+    placeEntityCard(card, chip);
+    try {
+        const data = await fetchEntityCard(curie);
+        if (card.isConnected) card.innerHTML = renderEntityCard(data);
+    } catch (err) {
+        if (card.isConnected) card.innerHTML = renderEntityCardMessage(curie, `Details unavailable: ${err.message}`);
+    }
+}
+
+document.addEventListener('click', (e) => {
+    const target = e.target;
+    const chip = target && target.closest ? target.closest('.kg-chip') : null;
+    if (chip) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        openEntityCard(chip);
+        return;
+    }
+    const description = target && target.closest ? target.closest('.kg-card-desc') : null;
+    if (description) description.classList.toggle('kg-card-desc-open');
+    if (!(target && target.closest && target.closest('.kg-card'))) closeEntityCard();
+});
+
+// The card is placed against the viewport, so when the page under it moves
+// (a run streaming messages scrolls the chat) it follows its chip, and only
+// goes once the chip itself is out of sight.
+document.addEventListener('scroll', (e) => {
+    const target = e.target;
+    if (target && target.closest && target.closest('.kg-card')) return;
+    const card = document.querySelector('.kg-card');
+    if (!card || !kgCardChip) return;
+    // What is drawn at the chip's centre: the chip, unless it scrolled out of
+    // its panel or under the panel's header.
+    const rect = kgCardChip.getBoundingClientRect();
+    const atCentre = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const visible = kgCardChip.isConnected && Boolean(atCentre) && kgCardChip.contains(atCentre);
+    if (visible) placeEntityCard(card, kgCardChip);
+    else closeEntityCard();
+}, true);
+
+// =====================================================
 // KEYBOARD SHORTCUTS
 // =====================================================
 
@@ -3149,7 +3237,7 @@ document.addEventListener('keydown', (e) => {
     // built as anonymous overlays, so Escape did nothing for them and the
     // only way out was finding the close button.
     if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-overlay, #settingsModal, #notificationsModal')
+        document.querySelectorAll('.modal-overlay, .kg-card, #settingsModal, #notificationsModal')
             .forEach(m => m.remove());
     }
 });

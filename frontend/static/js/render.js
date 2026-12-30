@@ -306,6 +306,62 @@ function linkifyEntities(html) {
     return out;
 }
 
+/* Entity cards ---------------------------------------------------------- */
+
+/*
+ * Clicking a chip opens a card built from /api/kg/entity: what CROssBAR
+ * knows about the node (name, synonyms, key properties) and, where the
+ * source database has one, its own description. Every field is server data
+ * derived from the graph and third-party APIs, so all of it is escaped.
+ */
+
+const KG_MAX_CARD_SYNONYMS = 8;
+
+/** The card's header: source badge, name and local ID, tinted by kind. */
+function renderEntityCardHeader(parsed, name) {
+    return `<header class="kg-card-head"><span class="kg-chip-source">${escapeForHtml(parsed.source)}</span>
+        <h3 class="kg-card-title">${escapeForHtml(name || `${parsed.prefix}:${parsed.local}`)}</h3>
+        <span class="kg-chip-id">${escapeForHtml(`${parsed.prefix}:${parsed.local}`)}</span></header>`;
+}
+
+/** The link out, present in every state so the card never strands a click. */
+function renderEntityCardLink(parsed) {
+    return `<a class="kg-card-link" href="${escapeForHtml(parsed.url)}" target="_blank"
+        rel="noopener noreferrer">Open in ${escapeForHtml(parsed.source)}</a>`;
+}
+
+/** A card that has only a status line to show: loading, or why details are missing. */
+function renderEntityCardMessage(curie, message) {
+    const parsed = parseCurie(curie);
+    if (!parsed) return `<p class="kg-card-note">${escapeForHtml(message)}</p>`;
+    return `<div class="kg-card-body kg-${parsed.kind}">${renderEntityCardHeader(parsed, '')}
+        <p class="kg-card-note">${escapeForHtml(message)}</p>${renderEntityCardLink(parsed)}</div>`;
+}
+
+/** The full card for one entity as /api/kg/entity returned it. */
+function renderEntityCard(card) {
+    const data = card && typeof card === 'object' ? card : {};
+    const parsed = parseCurie(data.id);
+    if (!parsed) return renderEntityCardMessage('', 'No details for this entity.');
+    const kind = entityKind(data) || parsed.kind;
+    const labels = (Array.isArray(data.labels) ? data.labels : []).map(escapeForHtml).join(' · ');
+    const synonyms = (Array.isArray(data.synonyms) ? data.synonyms : [])
+        .slice(0, KG_MAX_CARD_SYNONYMS).map(escapeForHtml).join(', ');
+    const description = typeof data.description === 'string' && data.description
+        ? `<p class="kg-card-desc">${escapeForHtml(data.description)}${data.description_source
+            ? ` <span class="kg-card-cite">— ${escapeForHtml(data.description_source)}</span>` : ''}</p>`
+        : '';
+    const facts = (Array.isArray(data.facts) ? data.facts : [])
+        .filter(fact => Array.isArray(fact) && fact.length === 2)
+        .map(([key, value]) => `<dt>${escapeForHtml(String(key).replace(/_/g, ' '))}</dt>
+            <dd>${escapeForHtml(value)}</dd>`).join('');
+    return `<div class="kg-card-body kg-${kind}">${renderEntityCardHeader(parsed, data.name)}
+        ${labels ? `<p class="kg-card-labels">${labels}</p>` : ''}
+        ${synonyms ? `<p class="kg-card-syn"><span>Also known as</span> ${synonyms}</p>` : ''}
+        ${description}${facts ? `<dl class="kg-card-facts">${facts}</dl>` : ''}
+        ${renderEntityCardLink(parsed)}</div>`;
+}
+
 /** Name columns that belong to an id column: `drug_id` + `drug_name`. */
 function pairedNameColumns(columns) {
     const pairs = {};
@@ -424,6 +480,6 @@ if (typeof module !== 'undefined' && module.exports) {
         escapeForHtml, highlightPython, renderResultTable, renderResultValue,
         formatDuration, formatBytes, parseCurie, asEntity, renderEntityChip,
         renderEntityChips, renderTextWithEntities, linkifyEntities, renderRowsTable,
-        KG_PREFIXES,
+        KG_PREFIXES, renderEntityCard, renderEntityCardMessage,
     };
 }
