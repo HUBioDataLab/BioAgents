@@ -212,6 +212,79 @@ html.dark {
     vertical-align: top;
 }
 
+/* An entity card: the chip's detail, opened in place. */
+.kg-card {
+    position: fixed;
+    z-index: 60;
+    max-height: min(28rem, 70vh);
+    overflow-y: auto;
+    border: 1px solid var(--tw-border);
+    border-radius: 0.75rem;
+    background: var(--tw-bg-card);
+    color: var(--tw-text-primary);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    font-size: 0.8125rem;
+    animation: kg-card-in 140ms ease-out;
+}
+.kg-card-body {
+    --kg: var(--kg-reference);
+    padding: 0.75rem 0.9rem 0.85rem;
+    border-top: 3px solid var(--kg);
+    border-radius: 0.75rem;
+}
+.kg-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.5rem; }
+.kg-card-head .kg-chip-source { color: var(--kg); }
+.kg-card-head .kg-chip-id { color: var(--tw-text-muted); }
+.kg-card-title {
+    flex-basis: 100%;
+    order: 2;
+    margin: 0.1rem 0 0;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.3;
+}
+.kg-card-head .kg-chip-id { order: 1; }
+.kg-card-labels,
+.kg-card-note,
+.kg-card-cite { color: var(--tw-text-muted); font-size: 0.6875rem; }
+.kg-card-labels { margin: 0.15rem 0 0; }
+.kg-card-note { margin: 0.5rem 0; }
+.kg-card-syn { margin: 0.5rem 0 0; color: var(--tw-text-secondary); }
+.kg-card-syn span {
+    margin-right: 0.25rem;
+    color: var(--tw-text-muted);
+    font-size: 0.625rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+.kg-card-desc { margin: 0.6rem 0 0; line-height: 1.5; }
+.kg-card-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.2rem 0.75rem;
+    margin: 0.6rem 0 0;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--tw-border-subtle-inv);
+    font-size: 0.75rem;
+}
+.kg-card-facts dt { color: var(--tw-text-muted); }
+.kg-card-facts dd { margin: 0; overflow-wrap: anywhere; }
+.kg-card-link {
+    display: inline-block;
+    margin-top: 0.7rem;
+    color: var(--kg);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+.kg-card-link::after { content: " \2197"; }
+.kg-card-link:hover { text-decoration: underline; }
+
+@keyframes kg-card-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
 /* ----- liveness ----- */
 
 /* A node waiting on the model used to look exactly like a node whose
@@ -247,4 +320,5 @@ html.dark {
     .status-pill.thinking .dot { animation: none; opacity: 0.9; }
     .code-expand { transition: none; }
     .kg-chip { transition: none; }
+    .kg-card { animation: none; }
 }

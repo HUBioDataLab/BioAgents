@@ -406,3 +406,117 @@ def test_the_run_view_routes_answers_previews_and_csv_cells_through_chips() -> N
     assert "contentHtml = renderTextWithEntities(message.content);" in source
     assert "${linkifyEntities(marked.parse(preview))}" in source
     assert "${renderTextWithEntities(c)}</td>" in source
+
+
+ABL1_CARD = {
+    "id": "uniprot:P00519",
+    "name": "ABL1",
+    "labels": ["Protein"],
+    "synonyms": [f"syn{i}" for i in range(10)],
+    "description": "Non-receptor tyrosine-protein kinase.",
+    "description_source": "UniProt",
+    "facts": [["gene_names", "ABL1, JTK7"], ["length", "1130"], ["broken"]],
+}
+
+
+class TestEntityCard:
+    def test_the_card_shows_name_labels_description_facts_and_a_link_out(self) -> None:
+        html = evaluate("m.renderEntityCard(a[0])", ABL1_CARD)
+
+        assert '<div class="kg-card-body kg-protein">' in html
+        assert '<h3 class="kg-card-title">ABL1</h3>' in html
+        assert '<span class="kg-chip-id">uniprot:P00519</span>' in html
+        assert '<span class="kg-chip-source">UniProt</span>' in html
+        assert '<p class="kg-card-labels">Protein</p>' in html
+        assert "Non-receptor tyrosine-protein kinase." in html
+        assert '<span class="kg-card-cite">— UniProt</span>' in html
+        assert "<dt>gene names</dt>" in html
+        assert "<dd>ABL1, JTK7</dd>" in html
+        assert "<dt>length</dt>" in html
+        assert "broken" not in html
+        assert 'href="https://www.uniprot.org/uniprotkb/P00519"' in html
+        assert "Open in UniProt</a>" in html
+
+    def test_synonyms_stop_at_eight(self) -> None:
+        html = evaluate("m.renderEntityCard(a[0])", ABL1_CARD)
+
+        assert "<span>Also known as</span> syn0, syn1" in html
+        assert "syn7" in html
+        assert "syn8" not in html
+
+    def test_labels_join_with_a_dot_and_the_label_sets_the_tint(self) -> None:
+        card = {"id": "chembl:CHEMBL941", "labels": ["Drug", "SmallMolecule"]}
+
+        html = evaluate("m.renderEntityCard(a[0])", card)
+
+        assert '<p class="kg-card-labels">Drug · SmallMolecule</p>' in html
+        assert '<div class="kg-card-body kg-drug">' in html
+
+    def test_a_bare_card_has_no_empty_sections(self) -> None:
+        html = evaluate("m.renderEntityCard(a[0])", {"id": "go:0006915"})
+
+        assert '<h3 class="kg-card-title">go:0006915</h3>' in html
+        for section in ("kg-card-labels", "kg-card-syn", "kg-card-desc", "kg-card-facts"):
+            assert section not in html
+        assert "kg-card-link" in html
+
+    def test_a_description_without_a_source_has_no_cite(self) -> None:
+        card = {"id": "go:0006915", "description": "Cell death."}
+
+        html = evaluate("m.renderEntityCard(a[0])", card)
+
+        assert '<p class="kg-card-desc">Cell death.</p>' in html
+
+    @pytest.mark.parametrize("card", [None, "x", {}, {"id": "nope"}])
+    def test_an_unusable_payload_says_so_without_a_link(self, card: Any) -> None:
+        html = evaluate("m.renderEntityCard(a[0])", card)
+
+        assert html == '<p class="kg-card-note">No details for this entity.</p>'
+
+    def test_every_field_is_escaped(self) -> None:
+        evil = "<img src=x onerror=alert(1)>"
+        card = {
+            "id": "uniprot:P00519",
+            "name": evil,
+            "labels": [evil],
+            "synonyms": [evil],
+            "description": evil,
+            "description_source": evil,
+            "facts": [[evil, evil]],
+        }
+
+        html = evaluate("m.renderEntityCard(a[0])", card)
+
+        assert "<img" not in html
+        assert html.count("&lt;img src=x onerror=alert(1)&gt;") == 7
+
+    def test_a_message_card_keeps_the_header_and_the_link(self) -> None:
+        html = evaluate("m.renderEntityCardMessage(a[0], a[1])", "ncbigene:25", "Loading <now>")
+
+        assert '<div class="kg-card-body kg-gene">' in html
+        assert '<h3 class="kg-card-title">ncbigene:25</h3>' in html
+        assert '<p class="kg-card-note">Loading &lt;now&gt;</p>' in html
+        assert 'href="https://www.ncbi.nlm.nih.gov/gene/25"' in html
+
+    def test_a_message_for_an_unknown_id_is_only_the_note(self) -> None:
+        html = evaluate("m.renderEntityCardMessage(a[0], a[1])", "foo:bar", "Nope")
+
+        assert html == '<p class="kg-card-note">Nope</p>'
+
+
+def test_the_run_view_opens_cards_from_chips_and_escape_closes_them() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+
+    assert "/api/kg/entity?id=${encodeURIComponent(curie)}" in source
+    assert (
+        "if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;" in source
+    )
+    assert "card.innerHTML = renderEntityCard(data);" in source
+    assert "document.querySelectorAll('.modal-overlay, .kg-card," in source
+
+
+def test_the_card_styles_exist() -> None:
+    css = RUN_VIEW_CSS.read_text(encoding="utf-8")
+
+    for selector in ("kg-card", "kg-card-body", "kg-card-title", "kg-card-facts", "kg-card-link"):
+        assert f".{selector} {{" in css

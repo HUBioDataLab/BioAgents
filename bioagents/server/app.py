@@ -34,6 +34,7 @@ from bioagents.core.run import RunConfig, run_task
 from bioagents.sandbox.container import DEFAULT_IMAGE
 from bioagents.server.admin.panel import build_router
 from bioagents.server.events import EventTranslator
+from bioagents.server.kg import EntityCards, build_kg_router
 
 if TYPE_CHECKING:
     from bioagents.core.llm import Chat
@@ -108,6 +109,7 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
     chat: Chat | None = None,
     image: str = DEFAULT_IMAGE,
     admin: AdminPanel | None = None,
+    kg_cards: EntityCards | None = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -119,11 +121,14 @@ def create_app(  # debt: split before adding to it  # noqa: C901, PLR0915
             ``/api/admin`` routes do not exist — which is what tests want,
             and what keeps a test run out of the deployment's database.
             :meth:`AdminPanel.from_env` is what the real server passes.
+        kg_cards: Knowledge-graph entity cards. Omit it and they are built
+            from ``CROSSBAR_API_KEY`` on first use.
     """
     app = FastAPI(title="BioAgents")
     sessions: dict[str, Session] = {}
     if admin is not None:
         app.include_router(build_router(admin))
+    app.include_router(build_kg_router(kg_cards))
 
     if (FRONTEND_DIR / "static").is_dir():
         app.mount("/static", StaticFiles(directory=FRONTEND_DIR / "static"), name="static")
