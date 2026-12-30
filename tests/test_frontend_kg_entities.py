@@ -528,3 +528,33 @@ def test_the_card_styles_exist() -> None:
     # A long description is clamped so the facts and the link stay in view.
     assert ".kg-card-desc:not(.kg-card-desc-open) {" in css
     assert "-webkit-line-clamp: 6;" in css
+
+
+class TestResultLayout:
+    def test_a_rows_value_sits_under_its_key_at_full_width(self) -> None:
+        result = {"file": "a.csv", "rows": [{"drug_id": "drugbank:DB00619"}]}
+
+        html = evaluate("m.renderResultTable(a[0])", result)
+        file_entry, rows_entry = html.split('<div class="flex ')[1:3]
+
+        assert file_entry.startswith("gap-3 py-1.5")
+        assert '<div class="w-28 flex-shrink-0' in file_entry
+        assert rows_entry.startswith("flex-col gap-1 py-1.5")
+        assert '<div class="flex-shrink-0 break-words' in rows_entry
+        assert "w-28" not in rows_entry
+        assert '<div class="kg-rows">' in rows_entry
+
+    def test_numbers_use_the_theme_aware_colour(self) -> None:
+        html = evaluate("m.renderResultValue('drugs', 43)")
+
+        assert html == '<span class="font-mono result-number">43</span>'
+
+
+def test_chips_keep_their_colour_inside_messages_and_tables_drop_the_source() -> None:
+    css = RUN_VIEW_CSS.read_text(encoding="utf-8")
+
+    assert ".message-content a.kg-chip { color: var(--kg); text-decoration: none; }" in css
+    assert ".kg-rows .kg-chip-source { display: none; }" in css
+    assert ".kg-rows .kg-chip-name { max-width: 14rem; }" in css
+    assert ".result-number { color: var(--result-number); }" in css
+    assert css.count("--result-number:") == 2, "needs a light and a dark colour"

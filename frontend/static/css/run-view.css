@@ -38,6 +38,7 @@
     --kg-organism: #4d7c0f;
     --kg-structure: #475569;
     --kg-reference: #475569;
+    --result-number: #b45309;
 }
 
 html.dark {
@@ -64,6 +65,7 @@ html.dark {
     --kg-organism: #bef264;
     --kg-structure: #cbd5e1;
     --kg-reference: #cbd5e1;
+    --result-number: #fcd34d;
 }
 
 /* ----- code ----- */
@@ -176,6 +178,9 @@ html.dark {
 .kg-chip-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.6875rem; }
 .kg-chip-name + .kg-chip-id { opacity: 0.75; }
 .kg-chip::after { content: "\2197"; font-size: 0.625rem; opacity: 0.6; }
+/* index.html paints every link in a message cyan and underlined, which
+ * outranks .kg-chip and erased the kind colour. */
+.message-content a.kg-chip { color: var(--kg); text-decoration: none; }
 
 .kg-protein { --kg: var(--kg-protein); }
 .kg-gene { --kg: var(--kg-gene); }
@@ -196,6 +201,9 @@ html.dark {
 .kg-more { color: var(--tw-text-muted, currentColor); font-size: 0.6875rem; align-self: center; }
 
 .kg-rows { max-width: 100%; overflow-x: auto; }
+/* In a table the column header already names the source. */
+.kg-rows .kg-chip-source { display: none; }
+.kg-rows .kg-chip-name { max-width: 14rem; }
 .kg-rows table { border-collapse: collapse; font-size: 0.75rem; }
 .kg-rows th {
     padding: 0.25rem 0.5rem;
@@ -331,3 +339,6 @@ html.dark {
     .kg-chip { transition: none; }
     .kg-card { animation: none; }
 }
+
+/* Numbers in a result table; amber-200 vanished on the light theme. */
+.result-number { color: var(--result-number); }

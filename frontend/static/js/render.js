@@ -433,7 +433,7 @@ function renderResultValue(key, value) {
     }
     if (typeof value === 'number') {
         const shown = looksLikeBytes(key) ? formatBytes(value) : String(value);
-        return `<span class="font-mono text-amber-200/90">${escapeForHtml(shown)}</span>`;
+        return `<span class="font-mono result-number">${escapeForHtml(shown)}</span>`;
     }
     const entity = asEntity(value);
     if (entity) return renderEntityChip(entity.curie, entity.name, entity.kind);
@@ -463,10 +463,11 @@ function renderResultTable(result) {
     const entries = Object.entries(result || {});
     if (entries.length === 0) return '';
 
+    // A table of rows needs the full width; beside a key column it overflowed.
     const rows = entries.map(([key, value]) => `
-        <div class="flex gap-3 py-1.5 border-b border-border-subtle-inv/40 last:border-0">
-            <div class="w-40 flex-shrink-0 text-[10px] font-bold uppercase tracking-wider
-                text-text-muted pt-0.5">${escapeForHtml(key)}</div>
+        <div class="flex ${isRowList(value) ? 'flex-col gap-1' : 'gap-3'} py-1.5 border-b border-border-subtle-inv/40 last:border-0">
+            <div class="${isRowList(value) ? '' : 'w-28 '}flex-shrink-0 break-words text-[10px] font-bold uppercase
+                tracking-wider text-text-muted pt-0.5">${escapeForHtml(key)}</div>
             <div class="flex-1 min-w-0 text-xs text-text-theme">
                 ${renderResultValue(key, value)}</div>
         </div>
