@@ -1140,9 +1140,9 @@ function renderAssistantMessage(message) {
     if (message.result && Object.keys(message.result).length > 0) {
         contentHtml = renderResultTable(message.result);
     } else if (typeof marked !== 'undefined') {
-        contentHtml = marked.parse(message.content);
+        contentHtml = linkifyEntities(marked.parse(message.content));
     } else {
-        contentHtml = escapeHtml(message.content);
+        contentHtml = renderTextWithEntities(message.content);
     }
 
     const html = `
@@ -1584,7 +1584,7 @@ function showArtifactPreviewModal(artifact) {
                 previewHtml += '<tr class="hover:bg-hover-bg">';
                 const cells = lines[i].split(',');
                 cells.forEach(c => {
-                    previewHtml += `<td class="border border-border-inverse px-3 py-2 text-text-subtle">${escapeHtml(c)}</td>`;
+                    previewHtml += `<td class="border border-border-inverse px-3 py-2 text-text-subtle">${renderTextWithEntities(c)}</td>`;
                 });
                 previewHtml += '</tr>';
             }
@@ -1613,7 +1613,7 @@ function showArtifactPreviewModal(artifact) {
     } else if (kind === 'md') {
         // Render markdown
         if (typeof marked !== 'undefined') {
-            previewHtml = `<div class="prose prose-sm prose-invert max-w-none overflow-auto max-h-96">${marked.parse(preview)}</div>`;
+            previewHtml = `<div class="prose prose-sm prose-invert max-w-none overflow-auto max-h-96">${linkifyEntities(marked.parse(preview))}</div>`;
         } else {
             previewHtml = `<pre class="text-xs whitespace-pre-wrap overflow-auto max-h-96">${escapeHtml(preview)}</pre>`;
         }
